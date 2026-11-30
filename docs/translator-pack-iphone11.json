@@ -1,9 +1,22 @@
 {
+  "aic": {
+    "aicVersion": 1,
+    "compatible": "aic,1",
+    "deviceType": "aic",
+    "interruptCells": 3,
+    "interruptControllerValue": "master",
+    "name": "aic",
+    "phandle": 4,
+    "regOffset": "0x3B100000",
+    "regSize": "0x8000"
+  },
   "armIo": {
     "addressCells": 2,
     "compatible": "arm-io,t8030",
     "deviceType": "arm-io",
+    "interruptParent": 4,
     "name": "arm-io",
+    "phandle": 2,
     "ranges": [
       {
         "childAddress": "0x0",
@@ -17,7 +30,7 @@
   },
   "bootArgs": {
     "bootFlags": "0x0",
-    "commandLine": "-v",
+    "commandLine": "-v debug=0xa",
     "layout": {
       "bootFlags": 1136,
       "commandLine": 112,
@@ -47,56 +60,126 @@
     "deviceType": "cpu",
     "list": [
       {
+        "accImplReg": ["0x21010F000", "0x50000"],
+        "clusterId": 0,
         "clusterName": "E",
-        "clusterType": 69,
-        "compatible": "apple,thunder",
-        "name": "cpu@0",
+        "compatible": "apple,thunder\u0000ARM,v8",
+        "coresightReg": ["0x211000000", "0x40000"],
+        "cpuId": 0,
+        "cpmImplReg": ["0x21004E400", "0x10000"],
+        "implReg": ["0x210050000", "0x10000"],
+        "interrupts": [576, 60, 577],
+        "l2CacheId": 0,
+        "l2CacheSize": 4194304,
+        "name": "cpu0",
+        "noAicIpiRequired": true,
         "reg": 0,
-        "state": "running"
+        "regPrivate": "0x210010000",
+        "state": "running",
+        "uttdbgReg": ["0x210040000", "0x10000"]
       },
       {
+        "accImplReg": ["0x21010F000", "0x50000"],
+        "clusterId": 0,
         "clusterName": "E",
-        "clusterType": 69,
-        "compatible": "apple,thunder",
-        "name": "cpu@1",
+        "compatible": "apple,thunder\u0000ARM,v8",
+        "coresightReg": ["0x211100000", "0x40000"],
+        "cpuId": 1,
+        "cpmImplReg": ["0x21004E400", "0x10000"],
+        "implReg": ["0x210150000", "0x10000"],
+        "interrupts": [578, 63, 579],
+        "l2CacheId": 0,
+        "l2CacheSize": 4194304,
+        "name": "cpu1",
+        "noAicIpiRequired": true,
         "reg": 1,
-        "state": "idle"
+        "regPrivate": "0x210011000",
+        "state": "waiting",
+        "uttdbgReg": ["0x210140000", "0x10000"]
       },
       {
+        "accImplReg": ["0x21010F000", "0x50000"],
+        "clusterId": 0,
         "clusterName": "E",
-        "clusterType": 69,
-        "compatible": "apple,thunder",
-        "name": "cpu@2",
+        "compatible": "apple,thunder\u0000ARM,v8",
+        "coresightReg": ["0x211200000", "0x40000"],
+        "cpuId": 2,
+        "cpmImplReg": ["0x21004E400", "0x10000"],
+        "implReg": ["0x210250000", "0x10000"],
+        "interrupts": [580, 66, 581],
+        "l2CacheId": 0,
+        "l2CacheSize": 4194304,
+        "name": "cpu2",
+        "noAicIpiRequired": true,
         "reg": 2,
-        "state": "idle"
+        "regPrivate": "0x210021000",
+        "state": "waiting",
+        "uttdbgReg": ["0x210240000", "0x10000"]
       },
       {
+        "accImplReg": ["0x21010F000", "0x50000"],
+        "clusterId": 0,
         "clusterName": "E",
-        "clusterType": 69,
-        "compatible": "apple,thunder",
-        "name": "cpu@3",
+        "compatible": "apple,thunder\u0000ARM,v8",
+        "coresightReg": ["0x211300000", "0x40000"],
+        "cpuId": 3,
+        "cpmImplReg": ["0x21004E400", "0x10000"],
+        "implReg": ["0x210350000", "0x10000"],
+        "interrupts": [582, 69, 583],
+        "l2CacheId": 0,
+        "l2CacheSize": 4194304,
+        "name": "cpu3",
+        "noAicIpiRequired": true,
         "reg": 3,
-        "state": "idle"
+        "regPrivate": "0x210031000",
+        "state": "waiting",
+        "uttdbgReg": ["0x210340000", "0x10000"]
       },
       {
+        "accImplReg": ["0x21110F000", "0x50000"],
+        "clusterId": 1,
         "clusterName": "P",
-        "clusterType": 80,
-        "compatible": "apple,lightning",
-        "name": "cpu@4",
+        "compatible": "apple,lightning\u0000ARM,v8",
+        "coresightReg": ["0x211010000", "0x40000"],
+        "cpuId": 4,
+        "cpmImplReg": ["0x21104E400", "0x10000"],
+        "implReg": ["0x211050000", "0x10000"],
+        "interrupts": [584, 94, 585],
+        "l2CacheId": 0,
+        "l2CacheSize": 8388608,
+        "name": "cpu4",
         "reg": 256,
-        "state": "idle"
+        "regPrivate": "0x211010000",
+        "state": "waiting",
+        "uttdbgReg": ["0x211040000", "0x10000"]
       },
       {
+        "accImplReg": ["0x21110F000", "0x50000"],
+        "clusterId": 1,
         "clusterName": "P",
-        "clusterType": 80,
-        "compatible": "apple,lightning",
-        "name": "cpu@5",
+        "compatible": "apple,lightning\u0000ARM,v8",
+        "coresightReg": ["0x211110000", "0x40000"],
+        "cpuId": 5,
+        "cpmImplReg": ["0x21104E400", "0x10000"],
+        "implReg": ["0x211150000", "0x10000"],
+        "interrupts": [586, 97, 587],
+        "l2CacheId": 0,
+        "l2CacheSize": 8388608,
+        "name": "cpu5",
         "reg": 257,
-        "state": "idle"
+        "regPrivate": "0x211110000",
+        "state": "waiting",
+        "uttdbgReg": ["0x211140000", "0x10000"]
       }
     ],
     "name": "cpus",
     "sizeCells": 0
+  },
+  "defaults": {
+    "name": "defaults"
+  },
+  "options": {
+    "name": "options"
   },
   "description": "FakeDevice translator pack: the complete machine definition for the iPhone 11 (t8030) as DATA. The emulator core (web JS today, native Swift in the apps) contains no machine constants; everything t8030-specific lives here. 64-bit addresses and sizes are hex strings; small enumerations are plain numbers. See PACK.md for the meaning of every field.",
   "deviceTree": {
@@ -107,8 +190,17 @@
     "rootAddressCells": 2,
     "rootCompatible": "apple,t8030",
     "rootName": "/",
-    "rootSizeCells": 2
+    "rootSizeCells": 2,
+    "bootManifestHashHex": "5022f49f5ccfe470e9cc581e0b5c31aece4a542572a39edc9b477f49774109ca9e139c513606f54fa605ce0cbe6e246c",
+    "amfiOnlyPlatformCode": 0
   },
+  "chosenEnv": [
+    {"name": "certificate-production-status", "value": 1},
+    {"name": "certificate-security-mode", "value": 1},
+    {"name": "effective-production-status-ap", "value": 1},
+    {"name": "effective-security-mode-ap", "value": 1},
+    {"name": "mix-n-match-prevention-status", "value": 1}
+  ],
   "machine": "iPhone12,1",
   "machineName": "iPhone 11",
   "memory": {
@@ -121,15 +213,25 @@
   "packVersion": 1,
   "soc": "t8030",
   "socName": "Apple A13 Bionic",
+  "timer": {
+    "compatible": "timer,arm",
+    "deviceType": "timer",
+    "name": "timer",
+    "phandle": 5,
+    "regOffset": "0x3B200000",
+    "regSize": "0x8000"
+  },
   "uart": {
     "base": "0x235200000",
-    "compatible": "samsung,uart",
+    "compatible": "uart-1,samsung",
     "interrupts": [
       0,
       81,
       0
     ],
+    "interruptParent": 4,
     "name": "uart0",
+    "phandle": 3,
     "registers": {
       "urxh": "0x24",
       "utrstat": "0x10",
