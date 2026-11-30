@@ -148,6 +148,7 @@ function createMachine(onUart, onLog) {
   const mmioLog = new Map();
   const breakpoints = new Set();           // PC values (hex strings) — backdoor
   const pcRing = new Array(64).fill(0n);   // last PCs, for fault readouts
+  let cntvDeadline = null;                 // frontier 20: CNTV compare value (ticks) once TVAL/CVAL is written
   let pcRingIdx = 0;
   let zvaSize = 64;                        // DC ZVA block size (matches DCZID_EL0 stub)
 
@@ -382,13 +383,18 @@ function createMachine(onUart, onLog) {
     if ((val >> BigInt(bits - 1)) & 1n) return (val | (M64 ^ ((1n << BigInt(bits)) - 1n))) & M64;
     return val & M64;
   }
+  function sval(val, bits) {   // true signed value (sext returns a bit pattern; ASR/SDIV need the number)
+    const m = bits === 64 ? M64 : 0xFFFFFFFFn, s = bits === 64 ? 0x8000000000000000n : 0x80000000n;
+    const v = val & m;
+    return (v & s) ? v - (m + 1n) : v;
+  }
   function shiftReg(val, type, amt, bits) {
     const mask = bits === 64 ? M64 : 0xFFFFFFFFn;
     val &= mask;
     amt &= (bits - 1);
     if (type === 0) return (val << BigInt(amt)) & mask;                    // LSL
     if (type === 1) return val >> BigInt(amt);                             // LSR
-    if (type === 2) return (sext(val, bits) >> BigInt(amt)) & mask;        // ASR
+    if (type === 2) return (sval(val, bits) >> BigInt(amt)) & mask;        // ASR
     if (amt === 0) return val;                                             // ROR
     return ((val >> BigInt(amt)) | (val << BigInt(bits - amt))) & mask;
   }
@@ -443,6 +449,11 @@ function createMachine(onUart, onLog) {
   }
 
   function sysKey(op0, op1, crn, crm, op2) { return op0 + "," + op1 + "," + crn + "," + crm + "," + op2; }
+  // Frontier 20: the generic-timer timebase. XNU's mach_absolute_time reads
+  // CNTVCT_EL0 (791 read sites in this kernelcache; CNTVOFF_EL0 is 0 on this
+  // fake machine, so virtual count == physical count). One tick = 41ns of
+  // CNTFRQ time per retired instruction, matching the old CNTPCT fake.
+  const ticksNow = () => BigInt(icount) * 41n;
   function mrs(op0, op1, crn, crm, op2) {
     switch (sysKey(op0, op1, crn, crm, op2)) {
       case "3,0,0,0,0": return 0x611F01A0n;              // MIDR_EL1 (stub value)
@@ -450,7 +461,16 @@ function createMachine(onUart, onLog) {
       case "3,0,4,2,2": return 4n;                       // CurrentEL = EL1
       case "3,3,0,0,1": return 0x8444C004n;              // CTR_EL0 (plausible)
       case "3,0,0,4,0": return 0x111111n;                // ID_AA64PFR0_EL1 (plausible)
-      case "3,3,13,0,2": return BigInt(icount) * 41n;    // CNTPCT_EL0: fake timer
+      case "3,3,13,0,2": return ticksNow();              // CNTPCT_EL0
+      case "3,3,14,0,2": return ticksNow();              // CNTVCT_EL0: the kernel's timebase (was unmodelled -> read 0 forever)
+      case "3,3,14,3,0":                                 // CNTV_TVAL_EL0: signed ticks remaining
+        return cntvDeadline === null ? (sysregs.get("3,3,14,3,0") || 0n) : ((cntvDeadline - ticksNow()) & 0xFFFFFFFFn);
+      case "3,3,14,3,2": return cntvDeadline === null ? 0n : cntvDeadline;   // CNTV_CVAL_EL0
+      case "3,3,14,3,1": {                               // CNTV_CTL_EL0: ISTATUS (bit 2) is computed, not stored
+        const stored = sysregs.get("3,3,14,3,1") || 0n;
+        const fired = (stored & 1n) !== 0n && cntvDeadline !== null && ticksNow() >= cntvDeadline;
+        return (stored & 3n) | (fired ? 4n : 0n);
+      }
       case "3,3,0,0,7": return 4n;                       // DCZID_EL0: 64-byte ZVA blocks, allowed
       case "3,3,14,0,0": return 24000000n;               // CNTFRQ_EL0: 24 MHz
       case "3,4,15,0,4":                                 // Apple core register S3_4_C15_C0_4:
@@ -464,6 +484,11 @@ function createMachine(onUart, onLog) {
   function msr(op0, op1, crn, crm, op2, val) {
     const k = sysKey(op0, op1, crn, crm, op2);
     sysregs.set(k, val & M64);
+    if (k === "3,3,14,3,0") {                          // CNTV_TVAL_EL0: deadline = now + sext32(val)
+      let d = val & 0xFFFFFFFFn; if (d & 0x80000000n) d -= 0x100000000n;
+      cntvDeadline = ticksNow() + d;
+    }
+    if (k === "3,3,14,3,2") cntvDeadline = val & M64;  // CNTV_CVAL_EL0: absolute deadline
     if (k === "3,0,2,0,0" || k === "3,0,2,0,1" || k === "3,0,2,0,2") flushTlb();   // TTBR0/TTBR1/TCR changed
     if (k === "3,0,1,0,0") {                                                        // SCTLR_EL1
       const on = (val & 1n) !== 0n;
@@ -854,8 +879,11 @@ function createMachine(onUart, onLog) {
       v[rd] = r & (Q ? M128 : M64);
       pc = nextPc; return true;
     }
-    if ((insn & 0x9F000000) === 0x0E000000 && ((insn >> 21) & 1) === 1 && [8, 9, 10, 11].includes((insn >> 11) & 0x1F)) {
+    if ((insn & 0x9F000000) === 0x0E000000 && ((insn >> 21) & 1) === 1 && ((insn >> 10) & 1) === 1 && [8, 9, 10, 11].includes((insn >> 11) & 0x1F)) {
       // three-same SHIFT BY REGISTER (stage-5 frontier 13): opc5 8 =
+      // (bit 10 is part of this subgroup's fixed template — the AES/SHA
+      // crypto group shares bits 15:11 = 9 with bit 10 = 0 and was being
+      // claimed here as SQSHL until stage-5 frontier 25 separated them.)
       // SSHL/USHL, 9 = SQSHL/UQSHL, 10 = SRSHL/URSHL, 11 = SQRSHL/UQRSHL.
       // Per lane, the shift count is the low byte of the Rm lane as a
       // signed value: >= 0 shifts left, < 0 shifts right by its negation.
@@ -928,6 +956,482 @@ function createMachine(onUart, onLog) {
     if ((insn & 0xFFFFFC00) === 0x1E260000) { setReg(rd, v[rn] & 0xFFFFFFFFn, false); pc = nextPc; return true; } // FMOV Wd, Sn
     if ((insn & 0xFFFFFC00) === 0x1E204000) { v[rd] = v[rn] & 0xFFFFFFFFn; pc = nextPc; return true; }             // FMOV Sd, Sn
     if ((insn & 0xFFFFFC00) === 0x1E604000) { v[rd] = v[rn] & M64; pc = nextPc; return true; }                     // FMOV Dd, Dn
+    if ((insn & 0x7F000000) === 0x1E000000) {
+      // Scalar floating-point (stage-5 frontier 30). JS numbers are IEEE
+      // doubles; singles round through Math.fround (exact for +,-,*,/ and
+      // sqrt). FPCR is modelled at its reset state: round-to-nearest-even,
+      // no traps — the mode the kernel runs in. Encodings calibrated
+      // against capstone's full sweep of the 0x1E space + kernel words
+      // (ucvtf d0, x8 = 0x9E630100, fmul d8, d0, d1 = 0x1E610808,
+      // fdiv d0, d0, d1 = 0x1E611800, fcvtzu w8, d0 = 0x1E790008).
+      const type = (insn >> 22) & 3;
+      if (type === 2 || type === 3) return undef(insn);               // half / reserved
+      const isD = type === 1, sf = (insn >>> 31) & 1;
+      const fdv = new DataView(new ArrayBuffer(8));
+      const getD = (r) => { fdv.setBigUint64(0, v[r] & M64, true); return fdv.getFloat64(0, true); };
+      const getS = (r) => { fdv.setUint32(0, Number(v[r] & 0xFFFFFFFFn), true); return fdv.getFloat32(0, true); };
+      const get = isD ? getD : getS;
+      const putD = (x) => { fdv.setFloat64(0, x, true); return fdv.getBigUint64(0, true); };
+      const putS = (x) => { fdv.setFloat32(0, x, true); return BigInt(fdv.getUint32(0, true)); };
+      const put = isD ? putD : putS;
+      const roundNE = (x) => { const f = Math.floor(x), d = x - f; return d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 === 0 ? f : f + 1); };
+      const roundMode = (x, mode) => mode === 0 ? roundNE(x) : mode === 1 ? Math.ceil(x) : mode === 2 ? Math.floor(x) : mode === 3 ? Math.trunc(x) : Math.sign(x) * Math.round(Math.abs(x));
+      // FP -> integer with rounding mode + saturation. mode: 0 N, 1 P, 2 M, 3 Z, 4 A.
+      const fpToInt = (x, mode, signed, bits) => {
+        if (Number.isNaN(x)) return 0n;
+        const r = roundMode(x, mode);
+        const lo = signed ? -(1n << BigInt(bits - 1)) : 0n, hi = signed ? (1n << BigInt(bits - 1)) - 1n : (1n << BigInt(bits)) - 1n;
+        if (r === Infinity) return hi;
+        if (r === -Infinity) return lo;
+        const b = BigInt(r);
+        return b < lo ? lo : b > hi ? hi : b;
+      };
+      const low = (insn >> 10) & 3, opc4 = (insn >> 12) & 0xF;
+      if (low === 2) {                                                // FP 2-source arithmetic
+        const a = get(rn), b = get(rm);
+        let r;
+        if (opc4 === 0) r = a * b;                                    // FMUL
+        else if (opc4 === 1) r = a / b;                               // FDIV
+        else if (opc4 === 2) r = a + b;                               // FADD
+        else if (opc4 === 3) r = a - b;                               // FSUB
+        else if (opc4 === 4) r = Number.isNaN(a) ? b : Number.isNaN(b) ? a : Math.max(a, b);   // FMAX
+        else if (opc4 === 5) r = Number.isNaN(a) ? b : Number.isNaN(b) ? a : Math.min(a, b);   // FMIN
+        else if (opc4 === 6) r = Math.max(a, b);                      // FMAXNM
+        else if (opc4 === 7) r = Math.min(a, b);                      // FMINNM
+        else if (opc4 === 8) r = -(a * b);                            // FNMUL
+        else return undef(insn);
+        v[rd] = put(r) & M128;
+        pc = nextPc; return true;
+      }
+      if (low === 3) {                                                // FCSEL
+        v[rd] = (condHolds(opc4) ? v[rn] : v[rm]) & (isD ? M64 : 0xFFFFFFFFn);
+        pc = nextPc; return true;
+      }
+      const doCmp = () => {
+        const a = get(rn), b = ((insn >> 3) & 1) === 1 ? 0 : get(rm);
+        if (Number.isNaN(a) || Number.isNaN(b)) { N = 0; Z = 0; C = 1; V = 1; }
+        else if (a === b) { N = 0; Z = 1; C = 1; V = 0; }
+        else if (a < b) { N = 1; Z = 0; C = 0; V = 0; }
+        else { N = 0; Z = 0; C = 1; V = 0; }
+      };
+      if (low === 1) {                                                // FCCMP
+        if (condHolds(opc4)) doCmp();
+        else { const nz = insn & 0xF; N = (nz >> 3) & 1; Z = (nz >> 2) & 1; C = (nz >> 1) & 1; V = nz & 1; }
+        pc = nextPc; return true;
+      }
+      if (opc4 === 2) { doCmp(); pc = nextPc; return true; }          // FCMP / FCMPE
+      // FP 1-source: dispatch on the exact base (bits 31:10). baseN
+      // clears bit 31 (the GPR-width sf bit) for the table lookups whose
+      // entries are keyed on the W-destination forms.
+      const base = (insn & 0xFFFFFC00) >>> 0, baseN = base & 0x7FFFFFFF;
+      const cvtToGpr = { 0x1E200000: [0, 1], 0x1E600000: [0, 1], 0x1E210000: [0, 0], 0x1E610000: [0, 0],
+        0x1E280000: [1, 1], 0x1E680000: [1, 1], 0x1E290000: [1, 0], 0x1E690000: [1, 0],
+        0x1E300000: [2, 1], 0x1E700000: [2, 1], 0x1E310000: [2, 0], 0x1E710000: [2, 0],
+        0x1E380000: [3, 1], 0x1E780000: [3, 1], 0x1E390000: [3, 0], 0x1E790000: [3, 0],
+        0x1E240000: [4, 1], 0x1E640000: [4, 1], 0x1E250000: [4, 0], 0x1E650000: [4, 0] };
+      if (baseN in cvtToGpr) {                                        // FCVTNS/NU/PS/PU/MS/MU/ZS/ZU/AS/AU -> GPR
+        const [mode, signed] = cvtToGpr[baseN];
+        const bits = sf ? 64 : 32;
+        const val = fpToInt(get(rn), mode, signed === 1, bits);
+        setReg(rd, bits === 32 ? val & 0xFFFFFFFFn : val & M64, false);
+        pc = nextPc; return true;
+      }
+      if (base === 0x1E220000 || base === 0x1E620000 || base === 0x9E220000 || base === 0x9E620000) {   // SCVTF (GPR -> FP)
+        const raw = getReg(rn, false);
+        const sv = sf ? (raw >= 0x8000000000000000n ? raw - 0x10000000000000000n : raw)
+                      : (raw & 0x80000000n) !== 0n ? (raw & 0xFFFFFFFFn) - 0x100000000n : raw & 0xFFFFFFFFn;
+        v[rd] = put(Number(sv)) & M128;
+        pc = nextPc; return true;
+      }
+      if (base === 0x1E230000 || base === 0x1E630000 || base === 0x9E230000 || base === 0x9E630000) {   // UCVTF (GPR -> FP)
+        const raw = getReg(rn, false);
+        v[rd] = put(Number(sf ? raw : raw & 0xFFFFFFFFn)) & M128;
+        pc = nextPc; return true;
+      }
+      if (base === 0x1E22C000) { v[rd] = putD(getS(rn)) & M128; pc = nextPc; return true; }   // FCVT Dd, Sn
+      if (base === 0x1E624000) { v[rd] = putS(getD(rn)) & M128; pc = nextPc; return true; }   // FCVT Sd, Dn
+      if (base === 0x1E20C000 || base === 0x1E60C000) { v[rd] = v[rn] & (isD ? 0x7FFFFFFFFFFFFFFFn : 0x7FFFFFFFn); pc = nextPc; return true; }   // FABS
+      if (base === 0x1E214000 || base === 0x1E614000) { v[rd] = (v[rn] ^ (isD ? 0x8000000000000000n : 0x80000000n)) & (isD ? M64 : 0xFFFFFFFFn); pc = nextPc; return true; }   // FNEG
+      if (base === 0x1E21C000 || base === 0x1E61C000) { v[rd] = put(Math.sqrt(get(rn))) & M128; pc = nextPc; return true; }   // FSQRT
+      const frint = { 0x1E244000: 0, 0x1E644000: 0, 0x1E24C000: 1, 0x1E64C000: 1, 0x1E254000: 2, 0x1E654000: 2,
+        0x1E25C000: 3, 0x1E65C000: 3, 0x1E264000: 4, 0x1E664000: 4, 0x1E274000: 0, 0x1E674000: 0, 0x1E27C000: 0, 0x1E67C000: 0 };
+      if (base in frint) { v[rd] = put(roundMode(get(rn), frint[base])) & M128; pc = nextPc; return true; }   // FRINTN/P/M/Z/A/X/I
+      return undef(insn);
+    }
+    if ((insn & 0x7F000000) === 0x1F000000) {
+      // FP 3-source (stage-5 frontier 30): FMADD/FMSUB/FNMADD/FNMSUB.
+      // type at bits 23:22 (0 = S, 1 = D) as in the rest of the FP
+      // space; Ra at bits 14:10; bit 21 negates the whole result,
+      // bit 15 subtracts the addend.
+      const type = (insn >> 22) & 3;
+      if (type !== 0 && type !== 1) return undef(insn);
+      const isD = type === 1, ra = (insn >> 10) & 31;
+      const fdv = new DataView(new ArrayBuffer(8));
+      const getD = (r) => { fdv.setBigUint64(0, v[r] & M64, true); return fdv.getFloat64(0, true); };
+      const getS = (r) => { fdv.setUint32(0, Number(v[r] & 0xFFFFFFFFn), true); return fdv.getFloat32(0, true); };
+      const get = isD ? getD : getS;
+      let r = get(rn) * get(rm) + (((insn >> 15) & 1) === 1 ? -get(ra) : get(ra));
+      if (((insn >> 21) & 1) === 1) r = -r;
+      if (isD) { fdv.setFloat64(0, r, true); v[rd] = fdv.getBigUint64(0, true); }
+      else { fdv.setFloat32(0, r, true); v[rd] = BigInt(fdv.getUint32(0, true)); }
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xFFFFFC00) >>> 0) === 0x7E61D800) { v[rd] = (() => { const d = new DataView(new ArrayBuffer(8)); d.setFloat64(0, Number(v[rn] & M64), true); return d.getBigUint64(0, true); })(); pc = nextPc; return true; }   // UCVTF Dd, Dn (FP-reg source)
+    if (((insn & 0xFFFFFC00) >>> 0) === 0x5E61D800) { const raw = v[rn] & M64; const sv = raw >= 0x8000000000000000n ? raw - 0x10000000000000000n : raw; v[rd] = (() => { const d = new DataView(new ArrayBuffer(8)); d.setFloat64(0, Number(sv), true); return d.getBigUint64(0, true); })(); pc = nextPc; return true; }   // SCVTF Dd, Dn (FP-reg source)
+    if (((insn & 0xFFFFFC00) >>> 0) === 0x4E284800 || ((insn & 0xFFFFFC00) >>> 0) === 0x4E285800 ||
+        ((insn & 0xFFFFFC00) >>> 0) === 0x4E286800 || ((insn & 0xFFFFFC00) >>> 0) === 0x4E287800) {
+      // AES group (stage-5 frontier 25): AESE/AESD/AESMC/AESIMC. S-box is
+      // computed (GF inverse + affine), never a transcribed table.
+      if (!createMachine._sbox) {
+        const exp = new Uint8Array(256), log = new Uint8Array(256);
+        let g = 1;
+        for (let i = 0; i < 255; i++) { exp[i] = g; log[g] = i; g = (((g << 1) & 0xFF) ^ ((g & 0x80) ? 0x1B : 0)) ^ g; }  // next = 3*g (generator)
+        const sb = new Uint8Array(256), isb = new Uint8Array(256);
+        for (let x = 0; x < 256; x++) {
+          const inv = x === 0 ? 0 : exp[(255 - log[x]) % 255];   // exp table is cyclic mod 255 (x=1 -> exp[0])
+          const y = inv ^ ((inv << 1 | inv >> 7) & 0xFF) ^ ((inv << 2 | inv >> 6) & 0xFF) ^ ((inv << 3 | inv >> 5) & 0xFF) ^ ((inv << 4 | inv >> 4) & 0xFF) ^ 0x63;
+          sb[x] = y & 0xFF; isb[y & 0xFF] = x;
+        }
+        createMachine._sbox = sb; createMachine._isb = isb;
+      }
+      const sb = createMachine._sbox, isb = createMachine._isb;
+      const gmul = (a, b) => { let r = 0; while (b) { if (b & 1) r ^= a; a = ((a << 1) & 0xFF) ^ ((a & 0x80) ? 0x1B : 0); b >>= 1; } return r & 0xFF; };
+      const bytesOf = (val) => { const a = []; for (let i = 0; i < 16; i++) a.push(Number((val >> BigInt(8 * i)) & 0xFFn)); return a; };
+      const opc = ((insn >> 12) & 7) - 4;                               // bits 14:12 = 4 AESE, 5 AESD, 6 AESMC, 7 AESIMC
+      let st = bytesOf(v[rd]);
+      const key = bytesOf(v[rn]);
+      if (opc <= 1) {
+        for (let i = 0; i < 16; i++) st[i] ^= key[i];                   // AddRoundKey
+        const box = opc === 0 ? sb : isb;
+        for (let i = 0; i < 16; i++) st[i] = box[st[i]];
+        const sr = opc === 0 ? [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11]
+                             : [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3];
+        const out = st.slice();
+        for (let i = 0; i < 16; i++) out[i] = st[sr[i]];
+        st = out;
+      } else {
+        st = key;                                                       // AESMC/AESIMC operate on Vn
+        const C = opc === 2 ? [2, 3, 1, 1] : [14, 11, 13, 9];
+        const out = new Array(16);
+        for (let c = 0; c < 4; c++) {
+          const a = [st[4 * c], st[4 * c + 1], st[4 * c + 2], st[4 * c + 3]];
+          out[4 * c + 0] = gmul(a[0], C[0]) ^ gmul(a[1], C[1]) ^ gmul(a[2], C[2]) ^ gmul(a[3], C[3]);
+          out[4 * c + 1] = gmul(a[0], C[3]) ^ gmul(a[1], C[0]) ^ gmul(a[2], C[1]) ^ gmul(a[3], C[2]);
+          out[4 * c + 2] = gmul(a[0], C[2]) ^ gmul(a[1], C[3]) ^ gmul(a[2], C[0]) ^ gmul(a[3], C[1]);
+          out[4 * c + 3] = gmul(a[0], C[1]) ^ gmul(a[1], C[2]) ^ gmul(a[2], C[3]) ^ gmul(a[3], C[0]);
+        }
+        st = out;
+      }
+      let r = 0n;
+      for (let i = 15; i >= 0; i--) r = (r << 8n) | BigInt(st[i]);
+      v[rd] = r & M128;
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xBFFFFC00) >>> 0) === 0x0E205800) {                     // CNT (stage-5 frontier 26): per-byte population count
+      const Q = (insn >>> 30) & 1, n = Q ? 16 : 8;
+      let r = 0n;
+      for (let i = n - 1; i >= 0; i--) { let b = Number((v[rn] >> BigInt(8 * i)) & 0xFFn), c = 0; while (b) { c += b & 1; b >>= 1; } r = (r << 8n) | BigInt(c); }
+      v[rd] = r & M128;
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xFF000000) >>> 0) === 0x5E000000 && ((insn >> 10) & 3) === 0) {
+      // SHA1 + SHA256 groups, three-register forms (stage-5 frontiers
+      // 28-29); the top byte 0x5E is constant for the group. Bits 15:12
+      // select: 0 SHA1C, 1 SHA1P, 2 SHA1M, 3 SHA1SU0, 4 SHA256H,
+      // 5 SHA256H2, 6 SHA256SU1. Bits 11:10 = 0 separates these from
+      // SHA256SU0 (0x5E002800, two-register form, guarded below). (The
+      // two-register SHA1 forms SHA1H / SHA1SU1 live at 0x5E28xxxx and
+      // are guarded by their exact bases below; SHA1SU1's second
+      // operand rides in the Rn field.)
+      const sub = (insn >> 12) & 0xF;
+      const L = (val, i) => Number((val >> BigInt(32 * i)) & 0xFFFFFFFFn);
+      const rotl = (x, n) => ((x << n) | (x >>> (32 - n))) >>> 0;
+      if (sub <= 2) {                                                   // SHA1C / SHA1M / SHA1P: four rounds
+        let A = L(v[rd], 0), B = L(v[rd], 1), C = L(v[rd], 2), D = L(v[rd], 3);
+        let E = L(v[rn], 0);
+        const f = sub === 0 ? (b, c, d) => (b & c) | (~b & d)                       // SHA1C: Choose
+                : sub === 1 ? (b, c, d) => b ^ c ^ d                               // SHA1P: Parity
+                            : (b, c, d) => (b & c) | (b & d) | (c & d);            // SHA1M: Majority (sub = 2)
+        for (let i = 0; i < 4; i++) {
+          const T = (rotl(A, 5) + f(B, C, D) + E + L(v[rm], i)) >>> 0;
+          E = D; D = C; C = rotl(B, 30); B = A; A = T;
+        }
+        v[rd] = BigInt(A) | (BigInt(B) << 32n) | (BigInt(C) << 64n) | (BigInt(D) << 96n);
+        pc = nextPc; return true;
+      }
+      if (sub === 3) {                                                  // SHA1SU0: three of the four schedule terms
+        const a = [0, 1, 2, 3].map(i => L(v[rd], i)), b = [0, 1, 2, 3].map(i => L(v[rn], i)), c = [0, 1, 2, 3].map(i => L(v[rm], i));
+        let r = 0n;
+        for (let j = 3; j >= 0; j--) r = (r << 32n) | BigInt((a[j] ^ c[j] ^ (j < 2 ? a[j + 2] : b[j - 2])) >>> 0);
+        v[rd] = r & M128;
+        pc = nextPc; return true;
+      }
+      if (sub === 4 || sub === 5) {                                     // SHA256H / SHA256H2 (stage-5 frontier 29): four rounds
+        // State halves: H takes (A..D) from Qd and (E..H) from Qn and
+        // writes back (A..D); H2 takes (E..H) from Qd and (A..D) from Qn
+        // and writes back (E..H). Both run the same four rounds.
+        const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+        const bsig0 = (x) => (rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)) >>> 0;
+        const bsig1 = (x) => (rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)) >>> 0;
+        let abcd = [0, 1, 2, 3].map(i => L(sub === 4 ? v[rd] : v[rn], i));
+        let efgh = [0, 1, 2, 3].map(i => L(sub === 4 ? v[rn] : v[rd], i));
+        for (let i = 0; i < 4; i++) {
+          const [a, b, c, d] = abcd, [e, f, g, h] = efgh;
+          const t1 = (h + bsig1(e) + ((e & f) ^ (~e & g)) + L(v[rm], i)) >>> 0;
+          const t2 = (bsig0(a) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+          efgh = [((d + t1) >>> 0), e, f, g];
+          abcd = [((t1 + t2) >>> 0), a, b, c];
+        }
+        const out = sub === 4 ? abcd : efgh;
+        let r = 0n;
+        for (let j = 3; j >= 0; j--) r = (r << 32n) | BigInt(out[j]);
+        v[rd] = r & M128;
+        pc = nextPc; return true;
+      }
+      if (sub === 6) {                                                  // SHA256SU1 (frontier 29): schedule, last terms + SSIG1
+        const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+        const ssig1 = (x) => (rotr(x, 17) ^ rotr(x, 19) ^ (x >>> 10)) >>> 0;
+        const a = [0, 1, 2, 3].map(i => L(v[rd], i)), b = [0, 1, 2, 3].map(i => L(v[rn], i)), c = [0, 1, 2, 3].map(i => L(v[rm], i));
+        const out = [0, 0, 0, 0];
+        for (let j = 0; j < 4; j++) out[j] = (a[j] + (j < 3 ? b[j + 1] : c[0]) + ssig1(j < 2 ? c[j + 2] : out[j - 2])) >>> 0;
+        let r = 0n;
+        for (let j = 3; j >= 0; j--) r = (r << 32n) | BigInt(out[j]);
+        v[rd] = r & M128;
+        pc = nextPc; return true;
+      }
+      return undef(insn);
+    }
+    if ((insn & 0xBF000000) === 0x0D000000) {
+      // Advanced SIMD load/store SINGLE structure + replicate
+      // (stage-5 frontier 34). Fields: bit 23 = post-index, bit 22
+      // = L, bit 21 = R (structure-count high bit), Rm = post-index
+      // register (31 = immediate, amount = bytes transferred),
+      // opc = bits 15:12, size = bits 11:10. Lane forms (opc <=
+      // 11): t = opc >> 2 selects esize (0 = B, 1 = H, 2 = S/D by
+      // size bit 0) and (S = opc & 1, size) jointly form the lane
+      // index: index = (S << (2 - t)) | (size >> t), valid only
+      // when size's low t bits are 0 (t = 2: size 0 = S index S,
+      // size 1 = D index 0). nstruct = (opc & 2 ? 2 : 0) + (R ? 2
+      // : 1). Replicate forms (opc 12/14, loads only, S = 0): one
+      // element loaded and spread across every lane of nstruct
+      // registers. Calibrated against capstone sweeps.
+      // Kernel word: ld1r {v7.2s}, [x11], #4 = 0x0DDFC967.
+      const Q = (insn >>> 30) & 1, post = (insn >>> 23) & 1, L = (insn >>> 22) & 1, R = (insn >>> 21) & 1;
+      const rm = (insn >> 16) & 31, opc = (insn >> 12) & 0xF, size = (insn >> 10) & 3;
+      const nstruct = (opc & 2 ? 2 : 0) + (R ? 2 : 1);
+      let addr = getReg(rn, true);
+      let total;
+      if (opc >= 12) {
+        if (!L || (opc & 1)) return undef(insn);
+        const esize = 8 << size, ebytes = esize / 8, lanes = (Q ? 128 : 64) / esize;
+        const val = readV(addr, ebytes);
+        for (let s = 0; s < nstruct; s++) {
+          let r = 0n;
+          for (let i = 0; i < lanes; i++) r |= val << BigInt(i * esize);
+          v[(rd + s) & 31] = r & M128;
+        }
+        total = nstruct * ebytes;
+      } else {
+        const t = opc >> 2, S = opc & 1;
+        let esize, index;
+        if (t < 2) {
+          if ((size & ((1 << t) - 1)) !== 0) return undef(insn);
+          esize = 8 << t; index = (S << (2 - t)) | (size >> t);
+        } else {
+          if (size > 1 || (size === 1 && S)) return undef(insn);
+          esize = size === 1 ? 64 : 32; index = S;
+        }
+        const ebytes = esize / 8, em = (1n << BigInt(esize)) - 1n;
+        for (let s = 0; s < nstruct; s++) {
+          const a2 = addr + BigInt(s * ebytes);
+          if (L) {
+            const val = readV(a2, ebytes), reg = (rd + s) & 31;
+            v[reg] = ((v[reg] & ~(em << BigInt(index * esize))) | ((val & em) << BigInt(index * esize))) & M128;
+          } else writeV(a2, (v[(rd + s) & 31] >> BigInt(index * esize)) & em, ebytes);
+        }
+        total = nstruct * ebytes;
+      }
+      if (post) setReg(rn, addr + (rm === 31 ? BigInt(total) : getReg(rm, false)), true);
+      pc = nextPc; return true;
+    }
+    if ((insn & 0x9F3E0C00) === 0x0E200800 && ((insn >> 12) & 0x1F) !== 0) {
+      // (opc 0 in this template is REV32/REV64 — handled by the
+      // frontier-27 block below, so this guard skips it.)
+      // Advanced SIMD two-register miscellaneous (stage-5 frontier
+      // 33): template bits 21:17 = 10000, bits 11:10 = 10. opc5
+      // (bits 16:12), calibrated against capstone from the actual
+      // words: 8 CMGT/CMGE #0, 9 CMEQ/CMLE #0, 10 CMLT #0 (U=0),
+      // 11 ABS (U=0) / NEG (U=1), 12 FCMGT/FCMGE #0.0, 13 FCMEQ/
+      // FCMLE #0.0, 14 FCMLT #0.0 (U=0), 15 FABS/FNEG, 24 FRINTP
+      // (U=0), 25 FRINTZ/FRINTI, 26 FCVTPS/FCVTPU, 27 FCVTZS/
+      // FCVTZU, 31 FSQRT (U=1). The reciprocal estimates (28
+      // URECPE/URSQRTE, 29 FRECPE/FRSQRTE) stay undefined — they
+      // are defined approximations, to be implemented from the ARM
+      // tables if the kernel demands them, never ad hoc.
+      // Kernel word: neg v4.2s, v4.2s = 0x2EA0B884 (POST timing).
+      const U = (insn >>> 29) & 1, size = (insn >>> 22) & 3, Q = (insn >>> 30) & 1;
+      const opc = (insn >> 12) & 0x1F;
+      if (opc >= 8 && opc <= 11) {
+        // integer members: compares vs 0 (signed), ABS, NEG
+        if (U && opc === 10) return undef(insn);                 // CMLT has no U=1 counterpart
+        const esize = 8 << size, lanes = (Q ? 128 : 64) / esize, em = (1n << BigInt(esize)) - 1n;
+        const signBit = 1n << BigInt(esize - 1);
+        const asS = (val) => (val & signBit) !== 0n ? val - (1n << BigInt(esize)) : val;
+        let r = 0n;
+        for (let i = 0; i < lanes; i++) {
+          const a = (v[rn] >> BigInt(i * esize)) & em, s = asS(a);
+          let out;
+          if (!U) out = opc === 8 ? (s > 0n ? em : 0n) : opc === 9 ? (s === 0n ? em : 0n) : opc === 10 ? (s < 0n ? em : 0n) : (s < 0n ? -s : s) & em;
+          else out = opc === 8 ? (s >= 0n ? em : 0n) : opc === 9 ? (s <= 0n ? em : 0n) : (-s) & em;
+          r |= out << BigInt(i * esize);
+        }
+        v[rd] = r & (Q ? M128 : M64);
+        pc = nextPc; return true;
+      }
+      if (opc >= 12 && opc <= 15) {
+        // FP members: FCMGT/FCMEQ/FCMLT/FCMGE/FCMLE vs 0.0, FABS,
+        // FNEG. FP forms exist only for size 2 (S) and 3 (D, Q=1).
+        if (size < 2 || (size === 3 && !Q)) return undef(insn);
+        if (U && opc === 14) return undef(insn);                 // FCMLT has no U=1 counterpart
+        const isD = size === 3, esize = isD ? 64 : 32, lanes = (Q ? 128 : 64) / esize;
+        const buf = new DataView(new ArrayBuffer(16));
+        const em = isD ? M64 : 0xFFFFFFFFn;
+        let r = 0n;
+        for (let i = 0; i < lanes; i++) {
+          const bits = (v[rn] >> BigInt(i * esize)) & em;
+          let out;
+          if (opc === 15) {                                      // FABS (U=0) / FNEG (U=1)
+            out = U ? bits ^ (1n << BigInt(esize - 1)) : bits & ((1n << BigInt(esize - 1)) - 1n);
+          } else {
+            buf.setBigUint64(0, bits, true);
+            const x = isD ? buf.getFloat64(0, true) : buf.getFloat32(0, true);
+            const t = !U ? (opc === 12 ? x > 0 : opc === 13 ? x === 0 : x < 0)
+                         : (opc === 12 ? x >= 0 : x <= 0);
+            out = t ? em : 0n;
+          }
+          r |= out << BigInt(i * esize);
+        }
+        v[rd] = r & (Q ? M128 : M64);
+        pc = nextPc; return true;
+      }
+      if (opc === 24 || opc === 25 || opc === 26 || opc === 27 || opc === 31) {
+        // FRINTP (24, U=0), FRINTZ (25, U=0), FRINTI (25, U=1),
+        // FCVTPS/FCVTPU (26), FCVTZS/FCVTZU (27), FSQRT (31, U=1).
+        if (size < 2 || (size === 3 && !Q)) return undef(insn);
+        if (opc === 24 && U) return undef(insn);
+        if (opc === 31 && !U) return undef(insn);
+        const isD = size === 3, esize = isD ? 64 : 32, lanes = (Q ? 128 : 64) / esize;
+        const buf = new DataView(new ArrayBuffer(16));
+        const getF = (val, i) => { buf.setBigUint64(0, (val >> BigInt(i * esize)) & (isD ? M64 : 0xFFFFFFFFn), true); return isD ? buf.getFloat64(0, true) : buf.getFloat32(0, true); };
+        const setF = (x) => { if (isD) { buf.setFloat64(0, x, true); return buf.getBigUint64(0, true); } buf.setFloat32(0, Math.fround(x), true); return BigInt(buf.getUint32(0, true)); };
+        const rne = (x) => { const f = Math.floor(x), d = x - f; return d > 0.5 ? f + 1 : d < 0.5 ? f : (Math.abs(f % 2) === 0 ? f : f + 1); };
+        const isCvt = opc === 26 || opc === 27;
+        let r = 0n;
+        for (let i = 0; i < lanes; i++) {
+          const x = getF(v[rn], i);
+          let out;
+          if (isCvt) {
+            const sgn = !U;                                      // PS/ZS signed, PU/ZU unsigned
+            const mode = opc === 26 ? 1 : 3;                     // P = ceil, Z = trunc
+            let q;
+            if (Number.isNaN(x)) q = 0n;
+            else {
+              const fl = mode === 1 ? Math.ceil(x) : Math.trunc(x);
+              if (sgn) { const mn = -(2n ** BigInt(esize - 1)), mx = 2n ** BigInt(esize - 1) - 1n; q = fl === Infinity ? mx : fl === -Infinity ? mn : BigInt(fl); if (q > mx) q = mx; if (q < mn) q = mn; }
+              else { const mx = 2n ** BigInt(esize) - 1n; q = fl === Infinity ? mx : fl < 0 ? 0n : BigInt(fl); if (q > mx) q = mx; }
+            }
+            out = q & (isD ? M64 : 0xFFFFFFFFn);
+          } else if (opc === 31) out = setF(Math.sqrt(x));
+          else {
+            const mode = opc === 24 ? 1 : opc === 25 && !U ? 3 : 0;  // P / Z / I(=N under reset FPCR)
+            const fl = mode === 1 ? Math.ceil(x) : mode === 3 ? Math.trunc(x) : rne(x);
+            out = setF(fl);
+          }
+          r |= out << BigInt(i * esize);
+        }
+        v[rd] = r & (Q ? M128 : M64);
+        pc = nextPc; return true;
+      }
+      return undef(insn);
+    }
+    if ((insn & 0x3F00FC00) === 0x0E00E000) {
+      // PMULL / PMULL2 (stage-5 frontier 32): polynomial (carryless)
+      // multiply. size (bits 23:22): 0 = 8-bit lanes -> 16-bit, 3 =
+      // 64-bit -> 128-bit (1 and 2 unallocated). Q (bit 30) selects
+      // the upper halves of the sources (PMULL2). Kernel words:
+      // pmull2 v1.1q, v0.2d, v2.2d = 0x4EE2E001 (GHASH, aes_gcm POST).
+      const size = (insn >> 22) & 3, hi = ((insn >> 30) & 1) === 1;
+      const clmul = (a, b) => { let r = 0n; while (b !== 0n) { if (b & 1n) r ^= a; a <<= 1n; b >>= 1n; } return r; };
+      if (size === 3) {
+        const a = hi ? (v[rn] >> 64n) & M64 : v[rn] & M64;
+        const b = hi ? (v[rm] >> 64n) & M64 : v[rm] & M64;
+        v[rd] = clmul(a, b) & M128;
+      } else if (size === 0) {
+        const off = hi ? 64n : 0n;
+        let r = 0n;
+        for (let i = 0; i < 8; i++) {
+          const a = (v[rn] >> (off + BigInt(8 * i))) & 0xFFn;
+          const b = (v[rm] >> (off + BigInt(8 * i))) & 0xFFn;
+          r |= clmul(a, b) << BigInt(16 * i);
+        }
+        v[rd] = r & M128;
+      } else return undef(insn);
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xFFFFFC00) >>> 0) === 0x5E282800) {                   // SHA256SU0 (frontier 29): W + SSIG0(next W)
+      const L = (val, i) => Number((val >> BigInt(32 * i)) & 0xFFFFFFFFn);
+      const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+      const ssig0 = (x) => (rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3)) >>> 0;
+      const a = [0, 1, 2, 3].map(i => L(v[rd], i)), b = [0, 1, 2, 3].map(i => L(v[rn], i));
+      let r = 0n;
+      for (let j = 3; j >= 0; j--) r = (r << 32n) | BigInt((a[j] + ssig0(j < 3 ? a[j + 1] : b[0])) >>> 0);
+      v[rd] = r & M128;
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xFFFFFC00) >>> 0) === 0x5E280800) {                   // SHA1H (frontier 28): Sd = ROTL32(Sn, 30)
+      const x = Number(v[rn] & 0xFFFFFFFFn);
+      v[rd] = BigInt(((x << 30) | (x >>> 2)) >>> 0);
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xFFFFFC00) >>> 0) === 0x5E281800) {                   // SHA1SU1 (frontier 28): last schedule term + ROTL1
+      // (the Vm operand is in the Rn field — kernel word 0x5E281860 has Rn = 3)
+      const L = (val, i) => Number((val >> BigInt(32 * i)) & 0xFFFFFFFFn);
+      const rotl1 = (x) => ((x << 1) | (x >>> 31)) >>> 0;
+      const a = [0, 1, 2, 3].map(i => L(v[rd], i)), c = [0, 1, 2, 3].map(i => L(v[rn], i));
+      const o0 = rotl1(a[0] ^ c[1]);
+      const out = [o0, rotl1(a[1] ^ c[2]), rotl1(a[2] ^ c[3]), rotl1(a[3] ^ o0)];
+      let r = 0n;
+      for (let j = 3; j >= 0; j--) r = (r << 32n) | BigInt(out[j]);
+      v[rd] = r & M128;
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xBFF3FC00) >>> 0) === 0x2E200800 || ((insn & 0xBFF3FC00) >>> 0) === 0x0E200800) {
+      // REV32 / REV64 (stage-5 frontier 27): reverse bytes within each
+      // 32-bit (U=1) or 64-bit (U=0) element. size field is the source
+      // view only; the reversal unit is fixed by U.
+      const U = (insn >>> 29) & 1, Q = (insn >>> 30) & 1, size = (insn >> 22) & 3;
+      if (U === 1 && size > 1) return undef(insn);
+      if (U === 0 && size > 2) return undef(insn);
+      const unit = U === 1 ? 4 : 8, total = Q ? 16 : 8;
+      let r = 0n;
+      for (let base = 0; base < total; base += unit)
+        for (let i = 0; i < unit; i++)
+          r |= ((v[rn] >> BigInt(8 * (base + i))) & 0xFFn) << BigInt(8 * (base + unit - 1 - i));
+      v[rd] = r & M128;
+      pc = nextPc; return true;
+    }
+    if (((insn & 0xBFE08C00) >>> 0) === 0x0E000000) {                     // TBL / TBX (stage-5 frontier 24): table lookup across 1-4 source registers
+      const Q = (insn >>> 30) & 1, len = (insn >> 13) & 3, tbx = (insn >> 12) & 1;
+      const table = [];
+      for (let r = 0; r <= len; r++) { const src = v[(rn + r) & 31]; for (let i = 0; i < 16; i++) table.push(Number((src >> BigInt(8 * i)) & 0xFFn)); }
+      const idx = [], old = [];
+      for (let i = 0; i < 16; i++) { idx.push(Number((v[rm] >> BigInt(8 * i)) & 0xFFn)); old.push(Number((v[rd] >> BigInt(8 * i)) & 0xFFn)); }
+      const n = Q ? 16 : 8;
+      let r = 0n;
+      for (let i = n - 1; i >= 0; i--) r = (r << 8n) | BigInt(idx[i] < table.length ? table[idx[i]] : (tbx ? old[i] : 0));
+      v[rd] = r & M128;
+      pc = nextPc; return true;
+    }
     if (((insn & 0xBFE08400) >>> 0) === 0x2E000000) {                     // EXT (byte extract from concatenated pair)
       const Q = (insn >>> 30) & 1, imm4 = (insn >> 11) & 0xF, size = Q ? 16 : 8;
       const cat = [];
@@ -1343,11 +1847,18 @@ function createMachine(onUart, onLog) {
       const a = getReg(rn, false) & wmask;
       let b = getReg(rm, false) & wmask;
       if (isSub) b = (~b) & wmask;
-      const r = (a + b + BigInt(C)) & M64;
-      if (setF) flagsAdd(a, b + BigInt(C) > wmask ? wmask : b, r, bits);         // close enough: carry via add of a+b+C below
-      if (setF) {                                                                // exact carry/overflow for ADC/SBC
+      // Stage-5 frontier 31: the carry-in must be captured BEFORE any
+      // flag write. The old code called flagsAdd first (clobbering C)
+      // and then read C for the "exact" computation, so ADCS/SBCS used
+      // the carry of (a+b) instead of the true carry-in whenever the
+      // two differed — corrupting long carry chains in ccn bignum
+      // arithmetic (the FIPS POST RSA-2048 modexp came out wrong and
+      // the kernel panicked "FIPS Kernel POST Failed (-6072)!").
+      const cin = BigInt(C);
+      const r = (a + b + cin) & M64;
+      if (setF) {                                                                // exact NZCV for ADC/SBC
         const mask = wmask, sign = bits === 64 ? 0x8000000000000000n : 0x80000000n;
-        const full = (a & mask) + (b & mask) + BigInt(C);
+        const full = (a & mask) + (b & mask) + cin;
         N = (r & sign) ? 1 : 0; Z = ((r & mask) === 0n) ? 1 : 0;
         C = (full >> BigInt(bits)) & 1n ? 1 : 0;
         V = ((~(a ^ b) & (a ^ r)) & sign) ? 1 : 0;
@@ -1421,7 +1932,7 @@ function createMachine(onUart, onLog) {
       else if (opc === 3) {                                                      // SDIV
         if (b === 0n) r = 0n;
         else {
-          const sa = sext(a, bits), sb = sext(b, bits);
+          const sa = sval(a, bits), sb = sval(b, bits);
           const q = sa / sb;                                                     // BigInt division truncates toward zero
           r = q & wmask;
         }
@@ -1532,7 +2043,7 @@ function createMachine(onUart, onLog) {
     resume() { if (status === "breakpoint" || status === "wfi") status = "ready"; },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     reset() {
-      pages.clear(); sysregs.clear(); mmioLog.clear(); fetchPaBase = -1n; fetchPage = null;
+      pages.clear(); sysregs.clear(); mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null;
       x.fill(0n); v.fill(0n); sp = 0n; pc = 0n; N = Z = C = V = 0;
       icount = 0; status = "ready"; trapInfo = ""; mmuOn = false;
     }
@@ -1557,7 +2068,7 @@ if (typeof module !== "undefined") module.exports = { createMachine, DRAM_BASE, 
  *   ADT              one page after boot_args
  *
  * TRANSLATOR PACK: every machine-specific constant above lives in a data
- * pack, not in code (the design, 2026-11-26: the apps import the
+ * pack, not in code (the user's design, 2026-11-26: the apps import the
  * kernelcache and a translator pack as two separate files). The canonical
  * pack for this machine is translator-pack-iphone11.json (see PACK.md);
  * BUILTIN_PACK below is a byte-identical copy for contexts that cannot
@@ -1565,7 +2076,7 @@ if (typeof module !== "undefined") module.exports = { createMachine, DRAM_BASE, 
  * never drift. Every function takes an optional pack argument; the native
  * cores load the JSON directly and never see these defaults.
  */
-const BUILTIN_PACK = {"packVersion":1,"machine":"iPhone12,1","machineName":"iPhone 11","soc":"t8030","socName":"Apple A13 Bionic","description":"FakeDevice translator pack: the complete machine definition for the iPhone 11 (t8030) as DATA. The emulator core (web JS today, native Swift in the apps) contains no machine constants; everything t8030-specific lives here. 64-bit addresses and sizes are hex strings; small enumerations are plain numbers. See PACK.md for the meaning of every field.","memory":{"dramBase":"0x800000000","memSize":"0x100000000","kernelPhysBase":"0x801004000","kernelVirtBase":"0xFFFFFFF007004000","pageSize":"0x4000"},"bootLayout":{"bootArgsOffsetFromKernelTop":"0x0","adtOffsetFromBootArgs":"0x4000"},"uart":{"name":"uart0","base":"0x235200000","size":"0x1000","compatible":"samsung,uart","interrupts":[0,81,0],"registers":{"utrstat":"0x10","utxh":"0x20","urxh":"0x24"}},"armIo":{"name":"arm-io","compatible":"arm-io,t8030","deviceType":"arm-io","addressCells":2,"sizeCells":2,"regAddress":"0x200000000","regSize":"0x100000000","ranges":[{"childAddress":"0x0","parentAddress":"0x200000000","size":"0x100000000"}]},"cpus":{"name":"cpus","addressCells":1,"sizeCells":0,"deviceType":"cpu","list":[{"name":"cpu@0","reg":0,"compatible":"apple,thunder","clusterType":69,"clusterName":"E","state":"running"},{"name":"cpu@1","reg":1,"compatible":"apple,thunder","clusterType":69,"clusterName":"E","state":"idle"},{"name":"cpu@2","reg":2,"compatible":"apple,thunder","clusterType":69,"clusterName":"E","state":"idle"},{"name":"cpu@3","reg":3,"compatible":"apple,thunder","clusterType":69,"clusterName":"E","state":"idle"},{"name":"cpu@4","reg":256,"compatible":"apple,lightning","clusterType":80,"clusterName":"P","state":"idle"},{"name":"cpu@5","reg":257,"compatible":"apple,lightning","clusterType":80,"clusterName":"P","state":"idle"}]},"deviceTree":{"rootName":"/","rootCompatible":"apple,t8030","model":"iPhone12,1","rootAddressCells":2,"rootSizeCells":2,"memoryNodeName":"memory","chosenNodeName":"chosen","randomSeedHex":"0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc0126"},"bootArgs":{"revision":2,"version":2,"structSize":1152,"machineType":0,"commandLine":"-v","bootFlags":"0x0","layout":{"revision":0,"version":2,"virtBase":8,"physBase":16,"memSize":24,"topOfKernelData":32,"video":40,"machineType":88,"deviceTreeP":96,"deviceTreeLength":104,"commandLine":112,"bootFlags":1136,"memSizeActual":1144}},"lockRegs":{"name":"lock-regs","amcc":{"name":"amcc","apertureCount":1,"apertureSize":"0x4000","planeCount":1,"planeStride":0,"aperturePhysAddr":["0x200000000"],"cacheStatus":0,"regs":[{"name":"cache-status","offset":0,"mask":0,"value":0}]},"ctrrA":{"name":"amcc-ctrr-a","pageSizeShift":14,"lowerLimit":"0x800000000","upperLimit":"0x900000000","lock":0,"enable":0,"writeDisable":0,"regs":[{"name":"lower-limit","offset":0,"mask":0},{"name":"upper-limit","offset":0,"mask":0},{"name":"lock","offset":0,"mask":0,"value":0},{"name":"enable","offset":0,"mask":0,"value":0},{"name":"write-disable","offset":0,"mask":0,"value":0}]}}};
+const BUILTIN_PACK = {"packVersion":1,"machine":"iPhone12,1","machineName":"iPhone 11","soc":"t8030","socName":"Apple A13 Bionic","description":"FakeDevice translator pack: the complete machine definition for the iPhone 11 (t8030) as DATA. The emulator core (web JS today, native Swift in the apps) contains no machine constants; everything t8030-specific lives here. 64-bit addresses and sizes are hex strings; small enumerations are plain numbers. See PACK.md for the meaning of every field.","memory":{"dramBase":"0x800000000","memSize":"0x100000000","kernelPhysBase":"0x801004000","kernelVirtBase":"0xFFFFFFF007004000","pageSize":"0x4000"},"bootLayout":{"bootArgsOffsetFromKernelTop":"0x0","adtOffsetFromBootArgs":"0x4000"},"uart":{"name":"uart0","base":"0x235200000","size":"0x1000","compatible":"uart-1,samsung","interrupts":[0,81,0],"interruptParent":4,"phandle":3,"registers":{"utrstat":"0x10","utxh":"0x20","urxh":"0x24"}},"armIo":{"name":"arm-io","compatible":"arm-io,t8030","deviceType":"arm-io","addressCells":2,"sizeCells":2,"regAddress":"0x200000000","regSize":"0x100000000","ranges":[{"childAddress":"0x0","parentAddress":"0x200000000","size":"0x100000000"}],"phandle":2,"interruptParent":4},"cpus":{"name":"cpus","addressCells":1,"sizeCells":0,"deviceType":"cpu","list":[{"name":"cpu0","reg":0,"cpuId":0,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"running","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210050000","0x10000"],"coresightReg":["0x211000000","0x40000"],"uttdbgReg":["0x210040000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210010000","interrupts":[576,60,577],"noAicIpiRequired":true},{"name":"cpu1","reg":1,"cpuId":1,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210150000","0x10000"],"coresightReg":["0x211100000","0x40000"],"uttdbgReg":["0x210140000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210011000","interrupts":[578,63,579],"noAicIpiRequired":true},{"name":"cpu2","reg":2,"cpuId":2,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210250000","0x10000"],"coresightReg":["0x211200000","0x40000"],"uttdbgReg":["0x210240000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210021000","interrupts":[580,66,581],"noAicIpiRequired":true},{"name":"cpu3","reg":3,"cpuId":3,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210350000","0x10000"],"coresightReg":["0x211300000","0x40000"],"uttdbgReg":["0x210340000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210031000","interrupts":[582,69,583],"noAicIpiRequired":true},{"name":"cpu4","reg":256,"cpuId":4,"clusterId":1,"clusterName":"P","compatible":"apple,lightning\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":8388608,"implReg":["0x211050000","0x10000"],"coresightReg":["0x211010000","0x40000"],"uttdbgReg":["0x211040000","0x10000"],"accImplReg":["0x21110F000","0x50000"],"cpmImplReg":["0x21104E400","0x10000"],"regPrivate":"0x211010000","interrupts":[584,94,585]},{"name":"cpu5","reg":257,"cpuId":5,"clusterId":1,"clusterName":"P","compatible":"apple,lightning\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":8388608,"implReg":["0x211150000","0x10000"],"coresightReg":["0x211110000","0x40000"],"uttdbgReg":["0x211140000","0x10000"],"accImplReg":["0x21110F000","0x50000"],"cpmImplReg":["0x21104E400","0x10000"],"regPrivate":"0x211110000","interrupts":[586,97,587]}]},"deviceTree":{"rootName":"/","rootCompatible":"apple,t8030","model":"iPhone12,1","rootAddressCells":2,"rootSizeCells":2,"memoryNodeName":"memory","chosenNodeName":"chosen","randomSeedHex":"0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc0126","bootManifestHashHex":"5022f49f5ccfe470e9cc581e0b5c31aece4a542572a39edc9b477f49774109ca9e139c513606f54fa605ce0cbe6e246c","amfiOnlyPlatformCode":0},"chosenEnv":[{"name":"certificate-production-status","value":1},{"name":"certificate-security-mode","value":1},{"name":"effective-production-status-ap","value":1},{"name":"effective-security-mode-ap","value":1},{"name":"mix-n-match-prevention-status","value":1}],"bootArgs":{"revision":2,"version":2,"structSize":1152,"machineType":0,"commandLine":"-v debug=0xa","bootFlags":"0x0","layout":{"revision":0,"version":2,"virtBase":8,"physBase":16,"memSize":24,"topOfKernelData":32,"video":40,"machineType":88,"deviceTreeP":96,"deviceTreeLength":104,"commandLine":112,"bootFlags":1136,"memSizeActual":1144}},"aic":{"name":"aic","compatible":"aic,1","deviceType":"aic","regOffset":"0x3B100000","regSize":"0x8000","interruptControllerValue":"master","interruptCells":3,"aicVersion":1,"phandle":4},"timer":{"name":"timer","compatible":"timer,arm","deviceType":"timer","regOffset":"0x3B200000","regSize":"0x8000","phandle":5},"defaults":{"name":"defaults"},"options":{"name":"options"},"lockRegs":{"name":"lock-regs","amcc":{"name":"amcc","apertureCount":1,"apertureSize":"0x4000","planeCount":1,"planeStride":0,"aperturePhysAddr":["0x200000000"],"cacheStatus":0,"regs":[{"name":"cache-status","offset":0,"mask":0,"value":0}]},"ctrrA":{"name":"amcc-ctrr-a","pageSizeShift":14,"lowerLimit":"0x800000000","upperLimit":"0x900000000","lock":0,"enable":0,"writeDisable":0,"regs":[{"name":"lower-limit","offset":0,"mask":0},{"name":"upper-limit","offset":0,"mask":0},{"name":"lock","offset":0,"mask":0,"value":0},{"name":"enable","offset":0,"mask":0,"value":0},{"name":"write-disable","offset":0,"mask":0,"value":0}]}}};
 const KC_VIRT_BASE = BigInt(BUILTIN_PACK.memory.kernelVirtBase);
 const KC_PHYS_BASE = BigInt(BUILTIN_PACK.memory.kernelPhysBase);   // this kernelcache's expected load base: its early
                                      // page tables map VA->PA for exactly this placement
@@ -1683,6 +2194,32 @@ function buildADT(pack = BUILTIN_PACK) {
     adtProp("compatible", adtStr(pack.uart.compatible)),
     adtProp("reg", adtReg(uartRegOffset, BigInt(pack.uart.size))),
     adtProp("interrupts", concatBytes(pack.uart.interrupts.map(adtU32))),
+    adtProp("interrupt-parent", adtU32(pack.uart.interruptParent)),
+    adtProp("AAPL,phandle", adtU32(pack.uart.phandle)),
+  ], []);
+  // The interrupt controller (stage-5 frontier 21): a real t8030 tree has
+  // an AIC under arm-io. Without it, PE's pe_arm_map_interrupt_controller
+  // fails (it looks up a node whose "interrupt-controller" property reads
+  // "master"), the AppleInterruptController driver (IONameMatch "aic,1")
+  // can never start, and IOKit's DT interrupt resolution can never
+  // succeed — the startup thread churned in PE_init_iokit indefinitely.
+  // "reg" is an offset within arm-io, like every child device here.
+  const aic = adtNode(pack.aic.name, [
+    adtProp("compatible", adtStr(pack.aic.compatible)),
+    adtProp("device_type", adtStr(pack.aic.deviceType)),
+    adtProp("reg", adtReg(BigInt(pack.aic.regOffset), BigInt(pack.aic.regSize))),
+    adtProp("interrupt-controller", adtStr(pack.aic.interruptControllerValue)),
+    adtProp("#interrupt-cells", adtU32(pack.aic.interruptCells)),
+    adtProp("aic-version", adtU32(pack.aic.aicVersion)),
+    adtProp("AAPL,phandle", adtU32(pack.aic.phandle)),
+  ], []);
+  // PE also maps a "timer" device (device_type "timer") in the same
+  // lookup; a real tree carries one under arm-io.
+  const timer = adtNode(pack.timer.name, [
+    adtProp("compatible", adtStr(pack.timer.compatible)),
+    adtProp("device_type", adtStr(pack.timer.deviceType)),
+    adtProp("reg", adtReg(BigInt(pack.timer.regOffset), BigInt(pack.timer.regSize))),
+    adtProp("AAPL,phandle", adtU32(pack.timer.phandle)),
   ], []);
   const armIoProps = [
     adtProp("compatible", adtStr(pack.armIo.compatible)),
@@ -1691,14 +2228,28 @@ function buildADT(pack = BUILTIN_PACK) {
     adtProp("#size-cells", adtU32(pack.armIo.sizeCells)),
     adtProp("reg", adtReg(BigInt(pack.armIo.regAddress), BigInt(pack.armIo.regSize))),
     adtProp("ranges", adtRanges(pack.armIo.ranges)),
+    adtProp("AAPL,phandle", adtU32(pack.armIo.phandle)),
+    // Devices under arm-io resolve their interrupts through the AIC:
+    // IODTFindInterruptParent follows this phandle (FindPHandle needs the
+    // target to carry #interrupt-cells + AAPL,phandle — the aic node does).
+    adtProp("interrupt-parent", adtU32(pack.armIo.interruptParent)),
   ];
-  const armIo = adtNode(pack.armIo.name, armIoProps, [uart0]);
+  const armIo = adtNode(pack.armIo.name, armIoProps, [uart0, aic, timer]);
   // /chosen/random-seed: real iBoot fills this from the hardware RNG. The
   // pack carries a fixed byte string on purpose — the emulator stays
   // deterministic run to run.
   const seedHex = pack.deviceTree.randomSeedHex;
   const seed = new Uint8Array(seedHex.length / 2);
   for (let i = 0; i < seed.length; i++) seed[i] = parseInt(seedHex.substr(i * 2, 2), 16);
+  // /chosen/boot-manifest-hash: real iBoot writes the SHA-384 hash of
+  // the boot manifest it loaded the kernel with; the AppleImage4
+  // kext's runtime init fetches it ("previous stage manifest hash")
+  // and panics if the property is absent (stage-5 frontier 35). The
+  // pack carries the SHA-384 of this machine's kernelcache IM4P —
+  // the fake iBoot's manifest identity for the kernel it boots.
+  const bmhHex = pack.deviceTree.bootManifestHashHex;
+  const bmh = new Uint8Array(bmhHex.length / 2);
+  for (let i = 0; i < bmh.length; i++) bmh[i] = parseInt(bmhHex.substr(i * 2, 2), 16);
   // /chosen/lock-regs: real iBoot describes the hardware lock apertures
   // here; the kernel's lock-regs init panics if the node, its "amcc"
   // child, or the amcc property set is missing (stage-5 frontier 14).
@@ -1739,31 +2290,85 @@ function buildADT(pack = BUILTIN_PACK) {
     // real iBoot always supplies them (stage-5 frontier 4).
     adtProp("dram-base", adtU64(BigInt(pack.memory.dramBase))),
     adtProp("dram-size", adtU64(BigInt(pack.memory.memSize))),
+    adtProp("boot-manifest-hash", bmh),
+    // AMFI init requires /chosen/amfi-only-platform-code as an
+    // exactly-4-byte property and panics without it (stage-5
+    // frontier 38). Real iBoot always writes it; 0 = this boot is
+    // not restricted to platform code only (the production state
+    // — App Store code must be allowed to run).
+    adtProp("amfi-only-platform-code", adtU32(pack.deviceTree.amfiOnlyPlatformCode)),
+    // The AppleImage4 runtime init reads its boolean environment
+    // flags as u32 /chosen properties (certificate / effective
+    // production + security status, mix-n-match prevention) and
+    // panics if mix-n-match-prevention-status is absent (stage-5
+    // frontier 36). Real production iBoot writes exactly these
+    // five, all 1 on a production unit (prevention ENFORCED; the
+    // getter inverts it into "mix-n-match allowed"). The internal/
+    // research/engineering flags stay absent, as on production
+    // units. Values come from the pack's chosenEnv list.
+    ...(pack.chosenEnv || []).map(p => adtProp(p.name, adtU32(p.value))),
   ], [lockRegs]);
   const memory = adtNode(pack.deviceTree.memoryNodeName, [
     adtProp("reg", adtReg(BigInt(pack.memory.dramBase), BigInt(pack.memory.memSize))),
   ], []);
   // A13 (t8030): 4 Thunder efficiency cores (cluster 'E', MPIDR 0x00-0x03) and
-  // 2 Lightning performance cores (cluster 'P', MPIDR 0x100-0x101). The kernel's
-  // ml_parse_cpu_topology requires "state" ("running" = boot CPU) and "reg" on
-  // every cpu child; the rest have defaults. All of it comes from the pack.
+  // 2 Lightning performance cores (cluster 'P', MPIDR 0x100-0x101). The cpu
+  // nodes replicate the real N104AP device tree (18H17 IPSW, DeviceTree
+  // .n104ap.im4p): ml_parse_cpu_topology fetches cpu-impl-reg / coresight-reg
+  // / cpu-uttdbg-reg (16-byte (address, size) pairs) plus acc-impl-reg /
+  // cpm-impl-reg per cluster, and io-maps them; without them the topology
+  // entries keep NULL region pointers and machine_lockdown faults touching
+  // [cpu-impl-reg + 0x5000] (stage-5 frontier 39). The raw tree has every
+  // state "waiting"; iBoot flips the boot CPU to "running" before handoff,
+  // which is the state modeled here. All values come from the pack.
   const cpuNode = c => adtNode(c.name, [
     adtProp("compatible", adtStr(c.compatible)),
     adtProp("device_type", adtStr(pack.cpus.deviceType)),
     adtProp("reg", adtU32(c.reg)),
+    adtProp("cpu-id", adtU32(c.cpuId)),
     adtProp("state", adtStr(c.state)),
-    adtProp("cluster-type", adtU32(c.clusterType)),
+    adtProp("cluster-id", adtU32(c.clusterId)),
+    adtProp("cluster-type", adtStr(c.clusterName)),
+    adtProp("l2-cache-id", adtU32(c.l2CacheId)),
+    adtProp("l2-cache-size", adtU32(c.l2CacheSize)),
+    adtProp("cpu-impl-reg", adtReg(BigInt(c.implReg[0]), BigInt(c.implReg[1]))),
+    adtProp("coresight-reg", adtReg(BigInt(c.coresightReg[0]), BigInt(c.coresightReg[1]))),
+    adtProp("cpu-uttdbg-reg", adtReg(BigInt(c.uttdbgReg[0]), BigInt(c.uttdbgReg[1]))),
+    adtProp("acc-impl-reg", adtReg(BigInt(c.accImplReg[0]), BigInt(c.accImplReg[1]))),
+    adtProp("cpm-impl-reg", adtReg(BigInt(c.cpmImplReg[0]), BigInt(c.cpmImplReg[1]))),
+    adtProp("reg-private", adtU64(BigInt(c.regPrivate))),
+    adtProp("interrupts", concatBytes(c.interrupts.map(adtU32))),
+    ...(c.noAicIpiRequired ? [adtProp("no-aic-ipi-required", new Uint8Array(0))] : []),
   ], []);
   const cpus = adtNode(pack.cpus.name, [
     adtProp("#address-cells", adtU32(pack.cpus.addressCells)),
     adtProp("#size-cells", adtU32(pack.cpus.sizeCells)),
   ], pack.cpus.list.map(cpuNode));
+  // /defaults: real iBoot trees carry a "defaults" node; this kernel
+  // version does not consume it, but it belongs in a faithful tree.
+  // Its "serial-device" property carries the console UART's
+  // AAPL,phandle. The serial console itself is enabled by the
+  // debug=0xa boot-arg (DB_PRT|DB_KPRT) and by the uart0 node's name
+  // + "uart-1,samsung" compatible, which the kernel's PE serial init
+  // matches by string (stage-5 frontier 22).
+  const defaults = adtNode(pack.defaults.name, [
+    adtProp("serial-device", adtU32(pack.uart.phandle)),
+  ], []);
+  // /options: the NVRAM options node. The AppleImage4 runtime's
+  // NVRAM getter looks this node up by name and returns a hard
+  // error (0x13) when it is missing entirely, which __img4_rt
+  // init turns into the "failed to read nonce blob" panic
+  // (stage-5 frontier 37). An absent "nonce-seeds" property
+  // inside an existing node is explicitly tolerated (error 2 is
+  // branched around), so the node ships empty — the state of a
+  // unit whose NVRAM carries no seed blob.
+  const options = adtNode(pack.options.name, [], []);
   const root = adtNode(pack.deviceTree.rootName, [
     adtProp("compatible", adtStr(pack.deviceTree.rootCompatible)),
     adtProp("model", adtStr(pack.deviceTree.model)),
     adtProp("#address-cells", adtU32(pack.deviceTree.rootAddressCells)),
     adtProp("#size-cells", adtU32(pack.deviceTree.rootSizeCells)),
-  ], [chosen, memory, cpus, armIo]);
+  ], [chosen, memory, cpus, armIo, defaults, options]);
   return root;
 }
 
