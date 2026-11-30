@@ -473,6 +473,12 @@ function createMachine(onUart, onLog) {
       }
       case "3,3,0,0,7": return 4n;                       // DCZID_EL0: 64-byte ZVA blocks, allowed
       case "3,3,14,0,0": return 24000000n;               // CNTFRQ_EL0: 24 MHz
+      case "3,6,15,9,1": return sysregs.get("3,0,13,0,4") || 0n;   // Frontier 42: GXF C9_1 is TPIDR_EL1's
+        // guarded-world shadow. A full-kernel scan proves the ONLY msr writer of C9_1 is the PPL
+        // trampoline itself, storing TPIDR's current value; no code ever installs a distinct guarded
+        // TPIDR. On silicon the dispatcher's "restore TPIDR <- C9_1" and the trampoline's save are
+        // therefore value-preserving, and the exit path's [TPIDR+0x158] counter balances. Model the
+        // alias: C9_1 reads/writes the TPIDR_EL1 slot.
       case "3,4,15,0,4":                                 // Apple core register S3_4_C15_C0_4:
         // XNU's start path polls bit 1 ("core ready") before programming the
         // TTBRs and turning the MMU on, then read-modify-writes config bits.
@@ -484,6 +490,7 @@ function createMachine(onUart, onLog) {
   function msr(op0, op1, crn, crm, op2, val) {
     const k = sysKey(op0, op1, crn, crm, op2);
     sysregs.set(k, val & M64);
+    if (k === "3,6,15,9,1") sysregs.set("3,0,13,0,4", val & M64);   // Frontier 42: C9_1 <-> TPIDR_EL1 alias (see mrs)
     if (k === "3,3,14,3,0") {                          // CNTV_TVAL_EL0: deadline = now + sext32(val)
       let d = val & 0xFFFFFFFFn; if (d & 0x80000000n) d -= 0x100000000n;
       cntvDeadline = ticksNow() + d;
@@ -558,6 +565,26 @@ function createMachine(onUart, onLog) {
     const wmask = sf ? M64 : 0xFFFFFFFFn;
 
     // --- exceptions, hints, barriers, sysregs ---
+    // AMX (Apple matrix coprocessor) instructions live in the otherwise
+    // unallocated 0x0020xxxx encoding space (stage-5 frontier 41). The
+    // kernel's per-CPU bring-up enables AMX via S3_6_C15_C1_2 and clears
+    // its state (amxclr, 0x00201420); locore also carries AMX state
+    // save/restore blocks. This fake machine has no AMX unit and no
+    // AMX state — every AMX op is a no-op here, exactly the observable
+    // behaviour for code that never computes with the unit.
+    // EXCEPT 0x00201400: its only six sites in this kernel are the
+    // __PPLTEXT trampolines (stage-5 frontier 42), where it is the GXF
+    // transfer op (GENTER/GEXIT) — it does NOT fall through (the bytes
+    // after the trampoline site are a zero hole). It transfers control
+    // to the vector held in GXF register C8_1 (S3_6_C15_C8_1): locore
+    // init points it at the guarded entry (0x997D65C); the guarded
+    // entry rewrites it to the kernel landing pad (0x81BAC8C) for the
+    // return trip. The guarded code genuinely runs in this emulator:
+    // it dispatches the PPL handler, which updates the request struct
+    // the dispatch wrapper then validates ("ppl_dispatch: failed due
+    // to bad arguments/state" if skipped).
+    if (insn === 0x00201400) { const v = sysregs.get("3,6,15,8,1") || 0n; pc = v !== 0n ? (v & ~3n) : (sysregs.get("3,0,4,0,1") || nextPc); return true; }
+    if (((insn & 0xFFFE0000) >>> 0) === 0x00200000) { pc = nextPc; return true; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4400000) { status = "halted"; trapInfo = "HLT at PC 0x" + pc.toString(16); return false; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4200000) { status = "halted"; trapInfo = "BRK #" + ((insn >> 5) & 0xFFFF) + " at PC 0x" + pc.toString(16); return false; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4000001) return trap("SVC", "#" + ((insn >> 5) & 0xFFFF));
