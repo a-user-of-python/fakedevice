@@ -73,7 +73,7 @@ function createMachine(onUart, onLog) {
   // data. Each is { name, base, size, read(off, size) -> BigInt, write(off, val, size) }.
   const devices = [];
   const simdx = (typeof makeSimdX !== "undefined" ? makeSimdX : require("./simdx.js").makeSimdX)({ v, getReg: (r, s) => getReg(r, s), setReg: (r, val, s) => setReg(r, val, s) });
-  function findDev(addr) { for (const d of devices) if (addr >= d.base && addr < d.base + d.size) return d; return null; }
+  function findDev(addr) { for (const d of devices) if (addr >= d.base && addr < d.base + d.size && (!d.claims || d.claims(addr))) return d; return null; }
   function mmioRead(addr, size = 4) {
     const d = findDev(addr);
     if (d) return d.read(addr - d.base, size) & M64;

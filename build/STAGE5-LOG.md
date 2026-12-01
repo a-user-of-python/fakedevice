@@ -193,5 +193,50 @@ keytest, adtcheck, packcheck.)
   0x2000 implementation-register windows) and ranges (two entries) verbatim.
 - Predicted signature: AppleT803xIO::start returns; the AIC sees its first
   register accesses; arm-io children start probing (ANS windows touched).
+- Result: MET. AppleT803xIO::start passes the mapping and stops at a real
+  panic: "AppleT803xIO::start: can't find 'function-clock_gate', update
+  Device Tree".
+
+## Frontier H-PMGR — the power manager
+
+- Hypothesis (logged before the run): mirror the real /arm-io/pmgr subtree
+  verbatim, add the real arm-io properties AppleT803xIO requires
+  (function-clock_gate / function-power_gate → pmgr, clock-frequencies,
+  acc-impl, cpm-impl), and model the PMGR power-state registers (TARGET in
+  bits 3:0, ACTUAL in bits 7:4, settling immediately). Tool: build/mkmirror.py
+  (reads the IPSW device tree, writes all pack copies).
+- Predicted signature: no function-clock_gate panic; AppleT803xIO starts;
+  arm-io children probe.
+- Result: MET. The children start. Next stop: the SART driver (sart-ans)
+  panics "iommu register address … (pa 0x27ac50000) is not PPL-protected".
+
+## Frontier H-IORANGES — PPL-protected I/O ranges
+
+- Hypothesis (logged before the run): PPL only accepts IOMMU registers listed
+  in /defaults pmap-io-ranges, which the pack lacked. Carry the real
+  property (DART, SMMU, DSID, NVMe and SRT1 ranges; SRT1 = 0x27ac50000,
+  len 0x8000).
+- Result: MET. Next stop: "ApplePMGR: AppleT8030PMGR::commonSramCheck()
+  Incorrect sram state 0".
+
+## Frontier H-PMGRSRAM — SRAM power state
+
+- From the check's code: PMGR reg 0x23b0f0010, bits 15:12 must read 5 (SRAM
+  on, as iBoot leaves it). Hypothesis: that register resets to 0x5000.
+  Reset values are pack data (pack.pmgrModel.resetValues), not core constants.
+- Result: MET. The kernel now reaches "Still waiting for root device" at
+  ~587M (was ~1B). Next stop: "ApplePMGR::initDriver: REQUIRE failed:
+  _optionalBridges & (0x1 << i)".
+
+## Frontier H-BRIDGES — bridge settings iBoot adds
+
+- From the code: for each of the 18 pmgr bridges the driver reads
+  "bridge-settings-%d" from the pmgr node (a list of 8-byte register/value
+  tunables), and a missing one must be optional (optional-bridge-mask 0xe00).
+  The IPSW device tree has none: iBoot adds them at boot.
+- Hypothesis (logged before the run): provide them as iBoot would if it
+  programmed no tunables (empty lists), recorded in pack.iBootAddedProps.
+  On silicon the tunables affect performance and power, not function.
+- Predicted signature: no REQUIRE panic; PMGR init continues.
 - Result: (pending)
 

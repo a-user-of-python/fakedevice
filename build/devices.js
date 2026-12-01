@@ -100,6 +100,35 @@ function makeLogged(name, base, size, initial) {
   };
 }
 
+// PMGR (power manager). Power-state registers: software writes the TARGET state in bits 3:0
+// and polls the ACTUAL state in bits 7:4 (Asahi/m1n1 pmgr documentation). The block settles
+// immediately: a written value reads back with ACTUAL = TARGET. Unwritten registers read 0.
+// One model spans every pmgr reg window; accesses are counted per window for diagnosis.
+function makePmgr(name, windows, resetValues = {}) {
+  const reset = new Map(Object.entries(resetValues).map(([k, v]) => [BigInt(k), BigInt(v)]));
+  const regs = new Map(); const counts = new Map(); const log = [];
+  const lo = windows.reduce((a, w) => w[0] < a ? w[0] : a, windows[0][0]);
+  const hi = windows.reduce((a, w) => w[0] + w[1] > a ? w[0] + w[1] : a, 0n);
+  const inWin = a => windows.some(([b, z]) => a >= b && a < b + z);
+  return {
+    name, base: lo, size: hi - lo, regs, counts, log, claims: inWin,
+    read(off, sz) {
+      const a = lo + BigInt(off); if (!inWin(a)) return 0n;
+      if (!regs.has(a) && reset.has(a)) { const r0 = reset.get(a); counts.set(a, (counts.get(a) || 0) + 1); log.push(['r', Number(a), sz, r0]); if (log.length > 4096) log.shift(); return r0; }
+      const v = regs.get(a) || 0n;
+      const r = (v & ~0xF0n) | ((v & 0xFn) << 4n);
+      counts.set(a, (counts.get(a) || 0) + 1); log.push(['r', Number(a), sz, r]); if (log.length > 4096) log.shift();
+      return r;
+    },
+    write(off, val, sz) {
+      const a = lo + BigInt(off); if (!inWin(a)) return;
+      regs.set(a, val); counts.set(a, (counts.get(a) || 0) + 1); log.push(['w', Number(a), sz, val]); if (log.length > 4096) log.shift();
+    },
+    snapshot() { return { regs: [...regs] }; },
+    restore(s) { regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); },
+  };
+}
+
 function attachDevices(m, pack, log = () => {}) {
   const armIoBase = BigInt(pack.armIo.regAddress);
   const out = {};
@@ -111,6 +140,11 @@ function attachDevices(m, pack, log = () => {}) {
   for (const n of pack.armIoMirror || []) {
     const reg = (n.props.find(p => p.name === "reg") || {}).hex || "";
     const b = Buffer.from(reg, "hex");
+    if (n.name === "pmgr") {
+      const wins = [];
+      for (let i = 0; i + 16 <= b.length; i += 16) wins.push([armIoBase + b.readBigUInt64LE(i), b.readBigUInt64LE(i + 8)]);
+      out.pmgr = makePmgr("pmgr", wins, (pack.pmgrModel || {}).resetValues); m.addDevice(out.pmgr); continue;
+    }
     for (let i = 0; i + 16 <= b.length; i += 16) {
       const a = b.readBigUInt64LE(i), s = b.readBigUInt64LE(i + 8);
       const d = makeLogged(n.name + "#" + (i / 16), armIoBase + a, s);
