@@ -1,7 +1,7 @@
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const { buildADT } = require('./boot.js');
-const adt = buildADT(0x235200000n);
+const adt = buildADT();
 function parse(buf, off, depth) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const nProps = dv.getUint32(off, true), nKids = dv.getUint32(off + 4, true);

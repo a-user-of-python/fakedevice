@@ -137,12 +137,22 @@ function createMachine(onUart, onLog) {
   const x = new Array(31).fill(0n);
   const v = new Array(32).fill(0n);          // AdvSIMD/FP registers, 128-bit each
   let sp = 0n, pc = 0n;
+  // SPSel banking (H-SPSEL): `sp` is always the LIVE stack pointer; spAlt holds the other one.
+  // spsel=1 -> live is SP_EL1 (spAlt = SP_EL0); spsel=0 -> live is SP_EL0 (spAlt = SP_EL1).
+  // XNU runs kernel threads on SP_EL0 (13 "msr SPSel, #0" sites) and takes exceptions on SP_EL1;
+  // the PPL trampoline depends on the switch. Before this, one shared SP made every PPL return
+  // leave the kernel on the PPL stack (retab with LR=0 at 0xFFFFFFF007BD6A58).
+  let spsel = 1, spAlt = 0n;
+  function setSpsel(n) { if (n !== spsel) { const t = sp; sp = spAlt; spAlt = t; spsel = n; } }
   let N = 0, Z = 0, C = 0, V = 0;
   let icount = 0;
   let status = "ready";                    // ready|halted|trap|undefined|wfi
   let trapInfo = "";
   let mmuOn = false;
   const sysregs = new Map();
+  const GXF_BANKED = ["3,0,4,0,1", "3,0,4,0,0", "3,0,5,2,0", "3,0,6,0,0", "3,0,12,0,0"];   // ELR SPSR ESR FAR VBAR
+  const gxfBank = new Map();               // the bank NOT currently live (GL1 while at EL1, EL1 while in GL1)
+  let inGL = false, gxfEnters = 0;
   const uartRxQueue = [];                  // bytes the backdoor typed "into" the fake phone's serial port
   const tlb = new Map();                   // VA 4K-slice -> PA slice base, valid while the MMU is on
   const mmioLog = new Map();
@@ -170,7 +180,13 @@ function createMachine(onUart, onLog) {
     return p;
   }
   function isRam(addr) { return addr >= DRAM_BASE && addr < DRAM_END; }
-  function mmioRead(addr) {
+  // Device models (frontier 49): fake hardware blocks registered by the boot chain from pack
+  // data. Each is { name, base, size, read(off, size) -> BigInt, write(off, val, size) }.
+  const devices = [];
+  function findDev(addr) { for (const d of devices) if (addr >= d.base && addr < d.base + d.size) return d; return null; }
+  function mmioRead(addr, size = 4) {
+    const d = findDev(addr);
+    if (d) return d.read(addr - d.base, size) & M64;
     if (addr >= UART_BASE && addr < UART_BASE + 0x1000n) {
       if (addr - UART_BASE === UART_UTRSTAT) return 0x6n | (uartRxQueue.length ? 1n : 0n);   // TX ready + RX-ready bit when the backdoor queued input
       if (addr - UART_BASE === UART_URXH) return BigInt(uartRxQueue.length ? uartRxQueue.shift() : 0);
@@ -180,7 +196,9 @@ function createMachine(onUart, onLog) {
     mmioLog.set(k, (mmioLog.get(k) || 0) + 1);
     return 0n;
   }
-  function mmioWrite(addr, val) {
+  function mmioWrite(addr, val, size = 4) {
+    const d = findDev(addr);
+    if (d) { d.write(addr - d.base, val, size); return; }
     if (addr >= UART_BASE && addr < UART_BASE + 0x1000n) {
       if (addr - UART_BASE === UART_UTXH) onUart(Number(val & 0xFFn));
       return;
@@ -189,7 +207,7 @@ function createMachine(onUart, onLog) {
     mmioLog.set(k, (mmioLog.get(k) || 0) + 1);
   }
   function readPhys(addr, size) {
-    if (!isRam(addr)) return mmioRead(addr);
+    if (!isRam(addr)) return mmioRead(addr, size);
     const off = Number(addr & 0xFFFn);
     if (off + size <= 4096) {                       // fast path: within one page
       const p = pageFor(addr, false);
@@ -206,7 +224,7 @@ function createMachine(onUart, onLog) {
     return v;
   }
   function writePhys(addr, val, size) {
-    if (!isRam(addr)) { mmioWrite(addr, val); return; }
+    if (!isRam(addr)) { mmioWrite(addr, val, size); return; }
     const off = Number(addr & 0xFFFn);
     if (off + size <= 4096) {                       // fast path: within one page
       const p = pageFor(addr, true);
@@ -258,9 +276,11 @@ function createMachine(onUart, onLog) {
     sysregs.set("3,0,4,0,1", rec.elr);                             // ELR_EL1
     const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
     const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;   // SPSR_EL1.PAN = current PAN (stage-5 frontier 18)
-    sysregs.set("3,0,4,0,0", nzcv | panBit | (0b1111n << 6n) | 0b0101n);    // SPSR_EL1: NZCV+PAN saved, DAIF masked, EL1h
-    pc = vbar + 0x200n;   // sync exception from EL1 using SP_EL1 (the kernel's own mode)
+    sysregs.set("3,0,4,0,0", nzcv | panBit | (0b1111n << 6n) | (spsel ? 0b0101n : 0b0100n));    // SPSR_EL1: NZCV+PAN, DAIF masked, EL1h/EL1t
+    pc = vbar + (spsel ? 0x200n : 0x000n);   // sync exception, current EL: SP_ELx group (+0x200) or SP_EL0 group (+0x000)
+    setSpsel(1);                             // exception entry always runs on SP_EL1
     excCount++;
+    if (createMachine.excTrace) createMachine.excTrace(rec, pcRing, pcRingIdx, x, sysregs);
     lastExc = (rec.undef ? "undefined instruction" : (rec.fetch ? "instruction abort" : "data abort") +
       " at VA 0x" + rec.va.toString(16)) + ", ELR 0x" + rec.elr.toString(16) + " -> vector 0x" + pc.toString(16);
     return true;
@@ -456,6 +476,8 @@ function createMachine(onUart, onLog) {
   const ticksNow = () => BigInt(icount) * 41n;
   function mrs(op0, op1, crn, crm, op2) {
     switch (sysKey(op0, op1, crn, crm, op2)) {
+      case "3,0,4,1,0": return spsel ? spAlt : sp;         // SP_EL0 (banked, H-SPSEL)
+      case "3,0,4,2,0": return BigInt(spsel);              // SPSel
       case "3,0,0,0,0": return 0x611F01A0n;              // MIDR_EL1 (stub value)
       case "3,0,0,0,5": return 0n;                       // MPIDR_EL1: boot core 0
       case "3,0,4,2,2": return 4n;                       // CurrentEL = EL1
@@ -489,6 +511,8 @@ function createMachine(onUart, onLog) {
   }
   function msr(op0, op1, crn, crm, op2, val) {
     const k = sysKey(op0, op1, crn, crm, op2);
+    if (k === "3,0,4,1,0") { if (spsel) spAlt = val & M64; else sp = val & M64; return; }   // SP_EL0
+    if (k === "3,0,4,2,0") { setSpsel(Number(val & 1n)); return; }                         // SPSel
     sysregs.set(k, val & M64);
     if (k === "3,6,15,9,1") sysregs.set("3,0,13,0,4", val & M64);   // Frontier 42: C9_1 <-> TPIDR_EL1 alias (see mrs)
     if (k === "3,3,14,3,0") {                          // CNTV_TVAL_EL0: deadline = now + sext32(val)
@@ -583,7 +607,45 @@ function createMachine(onUart, onLog) {
     // it dispatches the PPL handler, which updates the request struct
     // the dispatch wrapper then validates ("ppl_dispatch: failed due
     // to bad arguments/state" if skipped).
-    if (insn === 0x00201400) { const v = sysregs.get("3,6,15,8,1") || 0n; pc = v !== 0n ? (v & ~3n) : (sysregs.get("3,0,4,0,1") || nextPc); return true; }
+    // GXF (Apple guarded execution), corrected model — see the H-GXF frontier note:
+    //   GENTER 0x00201420 (six sites, all kernel __TEXT_EXEC trampolines): enter guarded
+    //     level GL1. The return PC (insn+4) and the current PSTATE are saved into the
+    //     GUARDED bank's ELR/SPSR, and control transfers to GXF_ENTER_EL1 (S3_6_C15_C8_1).
+    //   GEXIT  0x00201400 (six sites, all __PPLTEXT): leave GL1, PC <- ELR_GL1, PSTATE <- SPSR_GL1.
+    //   While in GL1 the EL1 encodings of ELR/SPSR/ESR/FAR/VBAR address the guarded bank
+    //   (the PPL bootstrap programs "VBAR_EL1" = its own vector page, and every PPL exit
+    //   writes "ELR_EL1" = the kernel's exit handler right before GEXIT). The bank is
+    //   modelled by swapping those five registers on every transition, so exception entry
+    //   and ERET inside GL1 automatically use the guarded copies.
+    // The old model treated GENTER as an AMX no-op and sent GEXIT to C8_1; once C8_1 had been
+    // re-pointed at the kernel's entry pad, every PPL exit re-entered the PPL, the per-CPU PPL
+    // state was still DISPATCH, and the dispatcher looped on its bad-call exit forever (the
+    // 500M+ spin at 0xFFFFFFF00997A2xx).
+    if (insn === 0x00201420 || insn === 0x00201400) {
+      const enter = insn === 0x00201420;
+      if (enter === inGL) return trap("GXF", (enter ? "GENTER while in GL1" : "GEXIT while not in GL1") + " at PC 0x" + pc.toString(16));
+      for (const k of GXF_BANKED) { const a = sysregs.get(k) || 0n; sysregs.set(k, gxfBank.get(k) || 0n); gxfBank.set(k, a); }
+      inGL = enter;
+      if (createMachine.gxfTrace) createMachine.gxfTrace(enter, pc, sysregs, gxfBank, x);
+      if (enter) {
+        const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
+        const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;
+        sysregs.set("3,0,4,0,1", nextPc);                                   // ELR_GL1
+        sysregs.set("3,0,4,0,0", nzcv | panBit | (spsel ? 0b0101n : 0b0100n));   // SPSR_GL1: NZCV+PAN, EL1h/EL1t
+        setSpsel(1);
+        gxfEnters++;
+        pc = (sysregs.get("3,6,15,8,1") || 0n) & ~3n;
+        if (pc === 0n) return trap("GXF", "GENTER with GXF_ENTER_EL1 unset");
+      } else {
+        const spsr = gxfBank.get("3,0,4,0,0") || 0n;                          // the GL1 bank, just swapped out
+        N = Number((spsr >> 31n) & 1n); Z = Number((spsr >> 30n) & 1n);
+        C = Number((spsr >> 29n) & 1n); V = Number((spsr >> 28n) & 1n);
+        sysregs.set("3,0,4,2,3", (spsr >> 22n) & 1n);
+        setSpsel(Number(spsr & 1n));
+        pc = gxfBank.get("3,0,4,0,1") || 0n;
+      }
+      return true;
+    }
     if (((insn & 0xFFFE0000) >>> 0) === 0x00200000) { pc = nextPc; return true; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4400000) { status = "halted"; trapInfo = "HLT at PC 0x" + pc.toString(16); return false; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4200000) { status = "halted"; trapInfo = "BRK #" + ((insn >> 5) & 0xFFFF) + " at PC 0x" + pc.toString(16); return false; }
@@ -593,6 +655,7 @@ function createMachine(onUart, onLog) {
       N = Number((spsr >> 31n) & 1n); Z = Number((spsr >> 30n) & 1n);
       C = Number((spsr >> 29n) & 1n); V = Number((spsr >> 28n) & 1n);
       sysregs.set("3,0,4,2,3", (spsr >> 22n) & 1n);                          // PAN restored from SPSR_EL1.PAN
+      setSpsel(Number(spsr & 1n));                                            // SPSR.M[0]: back to SP_EL1 or SP_EL0
       pc = sysregs.get("3,0,4,0,1") || 0n;                                    // ELR_EL1
       return true;
     }
@@ -626,6 +689,10 @@ function createMachine(onUart, onLog) {
       }
       if (!L && crn === 8) {                             // TLBI *: flush the translation cache
         flushTlb();
+        pc = nextPc; return true;
+      }
+      if (!L && op0 === 0 && crn === 4 && op1 === 0 && op2 === 5) {   // MSR SPSel, #imm
+        setSpsel(crm & 1);
         pc = nextPc; return true;
       }
       if (!L && op0 === 0 && crn === 4 && op1 === 0 && op2 === 4) {
@@ -2020,6 +2087,10 @@ function createMachine(onUart, onLog) {
     get icount() { return icount; },
     get mmioLog() { return mmioLog; },
     get mmuOn() { return mmuOn; },
+    addDevice(d) { devices.push(d); },
+    get devices() { return devices; },
+    get inGL() { return inGL; },
+    get gxfEnters() { return gxfEnters; },
     get exceptions() { return excCount; },
     get lastException() { return lastExc; },
     regs: x,
@@ -2070,7 +2141,7 @@ function createMachine(onUart, onLog) {
     resume() { if (status === "breakpoint" || status === "wfi") status = "ready"; },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     reset() {
-      pages.clear(); sysregs.clear(); mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null;
+      pages.clear(); sysregs.clear(); gxfBank.clear(); inGL = false; spsel = 1; spAlt = 0n; gxfEnters = 0; mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null;
       x.fill(0n); v.fill(0n); sp = 0n; pc = 0n; N = Z = C = V = 0;
       icount = 0; status = "ready"; trapInfo = ""; mmuOn = false;
     }
@@ -2103,7 +2174,7 @@ if (typeof module !== "undefined") module.exports = { createMachine, DRAM_BASE, 
  * never drift. Every function takes an optional pack argument; the native
  * cores load the JSON directly and never see these defaults.
  */
-const BUILTIN_PACK = {"packVersion":1,"machine":"iPhone12,1","machineName":"iPhone 11","soc":"t8030","socName":"Apple A13 Bionic","description":"FakeDevice translator pack: the complete machine definition for the iPhone 11 (t8030) as DATA. The emulator core (web JS today, native Swift in the apps) contains no machine constants; everything t8030-specific lives here. 64-bit addresses and sizes are hex strings; small enumerations are plain numbers. See PACK.md for the meaning of every field.","memory":{"dramBase":"0x800000000","memSize":"0x100000000","kernelPhysBase":"0x801004000","kernelVirtBase":"0xFFFFFFF007004000","pageSize":"0x4000"},"bootLayout":{"bootArgsOffsetFromKernelTop":"0x0","adtOffsetFromBootArgs":"0x4000"},"uart":{"name":"uart0","base":"0x235200000","size":"0x1000","compatible":"uart-1,samsung","interrupts":[435],"interruptParent":4,"phandle":3,"registers":{"utrstat":"0x10","utxh":"0x20","urxh":"0x24"}},"armIo":{"name":"arm-io","compatible":"arm-io,t8030","deviceType":"arm-io","addressCells":2,"sizeCells":2,"regAddress":"0x200000000","regSize":"0x100000000","ranges":[{"childAddress":"0x0","parentAddress":"0x200000000","size":"0x100000000"}],"phandle":2},"cpus":{"name":"cpus","addressCells":1,"sizeCells":0,"deviceType":"cpu","list":[{"name":"cpu0","reg":0,"cpuId":0,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"running","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210050000","0x10000"],"coresightReg":["0x211000000","0x40000"],"uttdbgReg":["0x210040000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210010000","interrupts":[576,60,577],"interruptParent":4,"noAicIpiRequired":true},{"name":"cpu1","reg":1,"cpuId":1,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210150000","0x10000"],"coresightReg":["0x211100000","0x40000"],"uttdbgReg":["0x210140000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210011000","interrupts":[578,63,579],"interruptParent":4,"noAicIpiRequired":true},{"name":"cpu2","reg":2,"cpuId":2,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210250000","0x10000"],"coresightReg":["0x211200000","0x40000"],"uttdbgReg":["0x210240000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210021000","interrupts":[580,66,581],"interruptParent":4,"noAicIpiRequired":true},{"name":"cpu3","reg":3,"cpuId":3,"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":4194304,"implReg":["0x210350000","0x10000"],"coresightReg":["0x211300000","0x40000"],"uttdbgReg":["0x210340000","0x10000"],"accImplReg":["0x21010F000","0x50000"],"cpmImplReg":["0x21004E400","0x10000"],"regPrivate":"0x210031000","interrupts":[582,69,583],"interruptParent":4,"noAicIpiRequired":true},{"name":"cpu4","reg":256,"cpuId":4,"clusterId":1,"clusterName":"P","compatible":"apple,lightning\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":8388608,"implReg":["0x211050000","0x10000"],"coresightReg":["0x211010000","0x40000"],"uttdbgReg":["0x211040000","0x10000"],"accImplReg":["0x21110F000","0x50000"],"cpmImplReg":["0x21104E400","0x10000"],"regPrivate":"0x211010000","interrupts":[584,94,585],"interruptParent":4},{"name":"cpu5","reg":257,"cpuId":5,"clusterId":1,"clusterName":"P","compatible":"apple,lightning\u0000ARM,v8","state":"waiting","l2CacheId":0,"l2CacheSize":8388608,"implReg":["0x211150000","0x10000"],"coresightReg":["0x211110000","0x40000"],"uttdbgReg":["0x211140000","0x10000"],"accImplReg":["0x21110F000","0x50000"],"cpmImplReg":["0x21104E400","0x10000"],"regPrivate":"0x211110000","interrupts":[586,97,587],"interruptParent":4}]},"deviceTree":{"rootName":"/","rootCompatible":"apple,t8030","model":"iPhone12,1","rootAddressCells":2,"rootSizeCells":2,"memoryNodeName":"memory","chosenNodeName":"chosen","randomSeedHex":"0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc0126","bootManifestHashHex":"5022f49f5ccfe470e9cc581e0b5c31aece4a542572a39edc9b477f49774109ca9e139c513606f54fa605ce0cbe6e246c","amfiOnlyPlatformCode":0},"chosenEnv":[{"name":"certificate-production-status","value":1},{"name":"certificate-security-mode","value":1},{"name":"effective-production-status-ap","value":1},{"name":"effective-security-mode-ap","value":1},{"name":"mix-n-match-prevention-status","value":1}],"bootArgs":{"revision":2,"version":2,"structSize":1152,"machineType":0,"commandLine":"-v debug=0xa serial=3","bootFlags":"0x0","layout":{"revision":0,"version":2,"virtBase":8,"physBase":16,"memSize":24,"topOfKernelData":32,"video":40,"machineType":88,"deviceTreeP":96,"deviceTreeLength":104,"commandLine":108,"bootFlags":1136,"memSizeActual":1144}},"aic":{"name":"aic","compatible":"aic,1","deviceType":"aic","regOffset":"0x3B100000","regSize":"0x8000","interruptControllerValue":"master","interruptCells":1,"aicVersion":1,"phandle":4},"timer":{"name":"timer","compatible":"timer,arm","deviceType":"timer","regOffset":"0x3B200000","regSize":"0x8000","phandle":5},"defaults":{"name":"defaults"},"options":{"name":"options"},"lockRegs":{"name":"lock-regs","amcc":{"name":"amcc","apertureCount":1,"apertureSize":"0x4000","planeCount":1,"planeStride":0,"aperturePhysAddr":["0x200000000"],"cacheStatus":0,"regs":[{"name":"cache-status","offset":0,"mask":0,"value":0}]},"ctrrA":{"name":"amcc-ctrr-a","pageSizeShift":14,"lowerLimit":"0x800000000","upperLimit":"0x900000000","lock":0,"enable":0,"writeDisable":0,"regs":[{"name":"lower-limit","offset":0,"mask":0},{"name":"upper-limit","offset":0,"mask":0},{"name":"lock","offset":0,"mask":0,"value":0},{"name":"enable","offset":0,"mask":0,"value":0},{"name":"write-disable","offset":0,"mask":0,"value":0}]}}};
+const BUILTIN_PACK = {"aic":{"aicVersion":1,"compatible":"aic,1","deviceType":"aic","interruptCells":1,"interruptControllerValue":"master","name":"aic","phandle":4,"regOffset":"0x3B100000","regSize":"0x8000"},"armIo":{"addressCells":2,"compatible":"arm-io,t8030","deviceType":"arm-io","name":"arm-io","phandle":2,"ranges":[{"childAddress":"0x0","parentAddress":"0x200000000","size":"0x100000000"}],"regAddress":"0x200000000","regSize":"0x100000000","sizeCells":2},"bootArgs":{"bootFlags":"0x0","commandLine":"-v debug=0xa serial=3","layout":{"bootFlags":1136,"commandLine":108,"deviceTreeLength":104,"deviceTreeP":96,"machineType":88,"memSize":24,"memSizeActual":1144,"physBase":16,"revision":0,"topOfKernelData":32,"version":2,"video":40,"virtBase":8},"machineType":0,"revision":2,"structSize":1152,"version":2},"bootLayout":{"adtOffsetFromBootArgs":"0x4000","bootArgsOffsetFromKernelTop":"0x0"},"cpus":{"addressCells":1,"deviceType":"cpu","list":[{"accImplReg":["0x21010F000","0x50000"],"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","coresightReg":["0x211000000","0x40000"],"cpuId":0,"cpmImplReg":["0x21004E400","0x10000"],"implReg":["0x210050000","0x10000"],"interrupts":[576,60,577],"l2CacheId":0,"l2CacheSize":4194304,"name":"cpu0","noAicIpiRequired":true,"reg":0,"regPrivate":"0x210010000","state":"running","uttdbgReg":["0x210040000","0x10000"],"interruptParent":4},{"accImplReg":["0x21010F000","0x50000"],"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","coresightReg":["0x211100000","0x40000"],"cpuId":1,"cpmImplReg":["0x21004E400","0x10000"],"implReg":["0x210150000","0x10000"],"interrupts":[578,63,579],"l2CacheId":0,"l2CacheSize":4194304,"name":"cpu1","noAicIpiRequired":true,"reg":1,"regPrivate":"0x210011000","state":"waiting","uttdbgReg":["0x210140000","0x10000"],"interruptParent":4},{"accImplReg":["0x21010F000","0x50000"],"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","coresightReg":["0x211200000","0x40000"],"cpuId":2,"cpmImplReg":["0x21004E400","0x10000"],"implReg":["0x210250000","0x10000"],"interrupts":[580,66,581],"l2CacheId":0,"l2CacheSize":4194304,"name":"cpu2","noAicIpiRequired":true,"reg":2,"regPrivate":"0x210021000","state":"waiting","uttdbgReg":["0x210240000","0x10000"],"interruptParent":4},{"accImplReg":["0x21010F000","0x50000"],"clusterId":0,"clusterName":"E","compatible":"apple,thunder\u0000ARM,v8","coresightReg":["0x211300000","0x40000"],"cpuId":3,"cpmImplReg":["0x21004E400","0x10000"],"implReg":["0x210350000","0x10000"],"interrupts":[582,69,583],"l2CacheId":0,"l2CacheSize":4194304,"name":"cpu3","noAicIpiRequired":true,"reg":3,"regPrivate":"0x210031000","state":"waiting","uttdbgReg":["0x210340000","0x10000"],"interruptParent":4},{"accImplReg":["0x21110F000","0x50000"],"clusterId":1,"clusterName":"P","compatible":"apple,lightning\u0000ARM,v8","coresightReg":["0x211010000","0x40000"],"cpuId":4,"cpmImplReg":["0x21104E400","0x10000"],"implReg":["0x211050000","0x10000"],"interrupts":[584,94,585],"l2CacheId":0,"l2CacheSize":8388608,"name":"cpu4","reg":256,"regPrivate":"0x211010000","state":"waiting","uttdbgReg":["0x211040000","0x10000"],"interruptParent":4},{"accImplReg":["0x21110F000","0x50000"],"clusterId":1,"clusterName":"P","compatible":"apple,lightning\u0000ARM,v8","coresightReg":["0x211110000","0x40000"],"cpuId":5,"cpmImplReg":["0x21104E400","0x10000"],"implReg":["0x211150000","0x10000"],"interrupts":[586,97,587],"l2CacheId":0,"l2CacheSize":8388608,"name":"cpu5","reg":257,"regPrivate":"0x211110000","state":"waiting","uttdbgReg":["0x211140000","0x10000"],"interruptParent":4}],"name":"cpus","sizeCells":0},"defaults":{"name":"defaults"},"options":{"name":"options"},"description":"FakeDevice translator pack: the complete machine definition for the iPhone 11 (t8030) as DATA. The emulator core (web JS today, native Swift in the apps) contains no machine constants; everything t8030-specific lives here. 64-bit addresses and sizes are hex strings; small enumerations are plain numbers. See PACK.md for the meaning of every field.","deviceTree":{"chosenNodeName":"chosen","memoryNodeName":"memory","model":"iPhone12,1","randomSeedHex":"0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc0126","rootAddressCells":2,"rootCompatible":"N104AP\u0000iPhone12,1\u0000AppleARM","rootName":"/","rootSizeCells":2,"bootManifestHashHex":"5022f49f5ccfe470e9cc581e0b5c31aece4a542572a39edc9b477f49774109ca9e139c513606f54fa605ce0cbe6e246c","amfiOnlyPlatformCode":0},"chosenEnv":[{"name":"certificate-production-status","value":1},{"name":"certificate-security-mode","value":1},{"name":"effective-production-status-ap","value":1},{"name":"effective-security-mode-ap","value":1},{"name":"mix-n-match-prevention-status","value":1}],"machine":"iPhone12,1","machineName":"iPhone 11","memory":{"dramBase":"0x800000000","kernelPhysBase":"0x801004000","kernelVirtBase":"0xFFFFFFF007004000","memSize":"0x100000000","pageSize":"0x4000"},"packVersion":1,"soc":"t8030","socName":"Apple A13 Bionic","timer":{"compatible":"timer,arm","deviceType":"timer","name":"timer","phandle":5,"regOffset":"0x3B200000","regSize":"0x8000"},"uart":{"base":"0x235200000","compatible":"uart-1,samsung","interrupts":[435],"interruptParent":4,"name":"uart0","phandle":3,"registers":{"urxh":"0x24","utrstat":"0x10","utxh":"0x20"},"size":"0x1000"},"lockRegs":{"name":"lock-regs","amcc":{"name":"amcc","apertureCount":1,"apertureSize":"0x4000","planeCount":1,"planeStride":0,"aperturePhysAddr":["0x200000000"],"cacheStatus":0,"regs":[{"name":"cache-status","offset":0,"mask":0,"value":0}]},"ctrrA":{"name":"amcc-ctrr-a","pageSizeShift":14,"lowerLimit":"0x800000000","upperLimit":"0x900000000","lock":0,"enable":0,"writeDisable":0,"regs":[{"name":"lower-limit","offset":0,"mask":0},{"name":"upper-limit","offset":0,"mask":0},{"name":"lock","offset":0,"mask":0,"value":0},{"name":"enable","offset":0,"mask":0,"value":0},{"name":"write-disable","offset":0,"mask":0,"value":0}]}},"armIoMirror":[{"name":"ans","props":[{"name":"nvme-interrupt-idx","hex":"04000000"},{"name":"iop-version","hex":"01000000"},{"name":"clock-gates","hex":"80000000"},{"name":"nvme-coastguard","hex":""},{"name":"function-spi0_sclk_config","hex":"230000004f4950475900000001000100"},{"name":"power-budget-platform-modes","hex":"0001f109150016031a047e0400000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000"},{"name":"AAPL,phandle","hex":"5a000000"},{"name":"iommu-parent","hex":"5c000000"},{"name":"namespaces","hex":"010000000100000000000000020000000200000000080000030000000300000020000000040000000400000002000000050000000500000002000000060000000600000001000000070000000800000000010000"},{"name":"nand-debug","hex":"0100000000000000"},{"name":"interrupt-parent","hex":"04000000","remappedFrom":26},{"name":"name","hex":"616e7300"},{"name":"s4e-bfh-params","hex":"01001c00d9804000db804000dd804000e6804200eb804600ec805080ff80000302000600a808011000000000"},{"name":"compatible","hex":"696f702c617363777261702d763200"},{"name":"interrupts","hex":"a1010000a0010000a3010000a2010000a6010000"},{"name":"clock-ids","hex":"780100007701000076010000"},{"name":"bdr-af-table","hex":"01100e00000000000000000000000000"},{"name":"auto-boot","hex":""},{"name":"role","hex":"414e533200"},{"name":"low-latency-profile","hex":"640064000100000000000000"},{"name":"device_type","hex":"616e7300"},{"name":"function-spi0_mosi_config","hex":"230000004f4950475a00000001000100"},{"name":"power-gates","hex":"80000000"},{"name":"reg","hex":"000040770000000000c0000000000000000005770000000000400000000000004400d27a0000000004000000000000000000cc7a000000000000060000000000000000790000000000800100000000000000b97a000000000080000000000000007cd47a0000000000040000000000000000d67a0000000000800000000000000000d77a000000000080000000000000"}],"children":[{"name":"iop-ans-nub","props":[{"name":"AAPL,phandle","hex":"5b000000"},{"name":"compatible","hex":"696f702d6e75622c727462756464792d763200"},{"name":"no-shutdown","hex":""},{"name":"region-base","hex":"0000000000000000"},{"name":"region-size","hex":"0000000000000000"},{"name":"name","hex":"696f702d616e732d6e756200"},{"name":"power-managed","hex":"01000000"}],"children":[]}]},{"name":"sart-ans","props":[{"name":"sart-version","hex":"01000000"},{"name":"compatible","hex":"736172742c743830333000"},{"name":"AAPL,phandle","hex":"5c000000"},{"name":"device_type","hex":"7361727400"},{"name":"name","hex":"736172742d616e7300"},{"name":"reg","hex":"0000c57a000000000080000000000000"}],"children":[]}],"iopRegions":[{"nub":"iop-ans-nub","base":"0x800000000","size":"0x1000000"}]};
 const KC_VIRT_BASE = BigInt(BUILTIN_PACK.memory.kernelVirtBase);
 const KC_PHYS_BASE = BigInt(BUILTIN_PACK.memory.kernelPhysBase);   // this kernelcache's expected load base: its early
                                      // page tables map VA->PA for exactly this placement
@@ -2263,7 +2334,25 @@ function buildADT(pack = BUILTIN_PACK) {
     // and IOKit's resolution walk looped on it forever (stage-5
     // frontier 40).
   ];
-  const armIo = adtNode(pack.armIo.name, armIoProps, [uart0, aic, timer]);
+  // Frontier 49: real N104AP subtrees mirrored verbatim from the pack (armIoMirror): the ANS2
+  // storage IOP (/arm-io/ans + iop-ans-nub) and its SART. Only phandle references into nodes the
+  // pack rebuilds are remapped (recorded per property as remappedFrom). iopRegions is the fake
+  // iBoot's job: on silicon iBoot fills each RTBuddy nub's region-base/size with the firmware
+  // carveout it hands the IOP; here that carveout is DRAM below kernelPhysBase (outside the
+  // kernel's managed range) and the emulator itself plays the IOP behind the mailbox.
+  const regionFill = new Map((pack.iopRegions || []).map(r => [r.nub, r]));
+  const hexBytes = h => { const b = new Uint8Array(h.length / 2); for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16); return b; };
+  const u64le = v => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v), true); return b; };
+  const mirror = n => {
+    const fill = regionFill.get(n.name);
+    const props = n.props.filter(p => p.name !== "name").map(p => {
+      if (fill && p.name === "region-base") return adtProp(p.name, u64le(fill.base));
+      if (fill && p.name === "region-size") return adtProp(p.name, u64le(fill.size));
+      return adtProp(p.name, hexBytes(p.hex));
+    });
+    return adtNode(n.name, props, n.children.map(mirror));
+  };
+  const armIo = adtNode(pack.armIo.name, armIoProps, [uart0, aic, timer, ...(pack.armIoMirror || []).map(mirror)]);
   // /chosen/random-seed: real iBoot fills this from the hardware RNG. The
   // pack carries a fixed byte string on purpose — the emulator stays
   // deterministic run to run.

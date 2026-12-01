@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const { createMachine } = require('./emu.js');
-const bin = new Uint8Array(readFileSync('/tmp/test_simd.bin'));
+const bin = new Uint8Array(readFileSync('./test_simd.bin'));
 const m = createMachine(() => {}, () => {});
 m.loadBytes(0x800010000n, bin);
 m.pc = 0x800010000n;
