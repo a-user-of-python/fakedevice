@@ -72,6 +72,7 @@ function createMachine(onUart, onLog) {
   // Device models (frontier 49): fake hardware blocks registered by the boot chain from pack
   // data. Each is { name, base, size, read(off, size) -> BigInt, write(off, val, size) }.
   const devices = [];
+  const simdx = (typeof makeSimdX !== "undefined" ? makeSimdX : require("./simdx.js").makeSimdX)({ v, getReg: (r, s) => getReg(r, s), setReg: (r, val, s) => setReg(r, val, s) });
   function findDev(addr) { for (const d of devices) if (addr >= d.base && addr < d.base + d.size) return d; return null; }
   function mmioRead(addr, size = 4) {
     const d = findDev(addr);
@@ -639,6 +640,9 @@ function createMachine(onUart, onLog) {
       pc = nextPc; return true;
     }
 
+    // H-SIMDX: census-driven AdvSIMD/FP extensions (simdx.js). Runs first in the SIMD space and
+    // claims only the exact encodings it implements; everything else falls through unchanged.
+    if (simdx(insn)) { pc = nextPc; return true; }
     // --- AdvSIMD / FP (stage 3) ---
     // Vector state is v[0..31], one 128-bit BigInt each. Only the encodings the
     // kernel actually executes are modelled; the rest still stop as undefined.
@@ -1634,6 +1638,18 @@ function createMachine(onUart, onLog) {
     }
     if (((insn & 0xFFFFFC1F) >>> 0) === 0xD65F0000) { pc = getReg(rn, false); return true; }              // RET
 
+    // LDPSW Xt1, Xt2, [Xn]: post-index 0x68C, signed offset 0x694, pre-index 0x69C (bits 31:22)
+    { const top = insn >>> 22;
+      if (top === 0x1A3 || top === 0x1A5 || top === 0x1A7) {
+        const rt2 = (insn >> 10) & 31;
+        let imm = BigInt((insn >> 15) & 0x7F); if (imm & 0x40n) imm |= ~0x7Fn; imm *= 4n;
+        const base = getReg(rn, true), addr = (base + imm) & M64, a0 = top === 0x1A3 ? base : addr;
+        const sx = w => (w & 0x80000000n) ? (w | 0xFFFFFFFF00000000n) : w;
+        const w1 = sx(readMem(a0, 4)), w2 = sx(readMem(a0 + 4n, 4));
+        setReg(rd, w1, false); setReg(rt2, w2, false);
+        if (top !== 0x1A5) setReg(rn, addr, true);
+        pc = nextPc; return true;
+      } }
     // --- loads & stores: pairs ---
     if ((insn & 0x7A000000) === 0x28000000) {
       const opc = (insn >>> 30) & 3;
@@ -1825,6 +1841,8 @@ function createMachine(onUart, onLog) {
       }
       if (bit23 === 1 && kind === 0 && o3 === 1 && rs === 31 && rt2 === 31) { writeMem(addr, getReg(rd, false), bytes); pc = nextPc; return true; }  // STLR
       if (bit23 === 1 && kind === 2 && o3 === 1 && rs === 31 && rt2 === 31) { setReg(rd, readMem(addr, bytes), false); pc = nextPc; return true; }  // LDAR
+      if (bit23 === 1 && kind === 0 && o3 === 0 && rs === 31 && rt2 === 31) { writeMem(addr, getReg(rd, false), bytes); pc = nextPc; return true; }  // STLLR (LORelease)
+      if (bit23 === 1 && kind === 2 && o3 === 0 && rs === 31 && rt2 === 31) { setReg(rd, readMem(addr, bytes), false); pc = nextPc; return true; }  // LDLAR (LOAcquire)
       if (bit23 === 1) return undef(insn);
       // exclusives: kind 0 STXR, 1 STXP, 2 LDXR, 3 LDXP (bit 15 = acquire/release variant)
       if (kind === 0) { writeMem(addr, getReg(rd, false), bytes); if (rs !== 31) setReg(rs, 0n, false); }

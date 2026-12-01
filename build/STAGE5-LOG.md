@@ -123,3 +123,20 @@ IPSW by HTTP range reads, never committed).
   identical.
 - emu.js gains a device-model hook (`addDevice`) on the MMIO path for the
   ASCWrap / mailbox / NVMe models (items 2–3).
+
+## Frontier H-SIMDX — census of unimplemented instructions
+
+- With interrupts live, the kernel took new paths and hit undefined-instruction
+  panics one per run (ADDP Dd; LDPSW; INS element). Every distinct word of
+  __TEXT_EXEC + __PPLTEXT (1,057,261) was executed once on a scratch machine:
+  7,149 were rejected. About 1,600 are udf padding and about 2,300 do not
+  decode (data); the rest were real gaps (vector FP arithmetic, FMOV imm, FP
+  conversions, ZIP/UZP/TRN, INS/SMOV, XTN, NOT, REV64, the modified-immediate
+  class, pairwise/long integer ops, LDLAR/STLLR, LDPSW, ADDP scalar).
+- simdx.js implements them; test_simdx.mjs checks 30 LLVM-assembled cases
+  against hand-computed results (30/30).
+- Re-census: 4,016 rejected, of which 125 decode as instructions. Those are rare
+  forms (dot products, SHA3, saturating ops) plus non-canonical
+  LDAR/STLR-space words (data).
+- build_site.mjs regenerates the site core from build/ (emu + simdx + boot);
+  checked in Chromium: the core loads, and the only errors are file:// fetches.
