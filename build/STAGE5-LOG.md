@@ -154,4 +154,44 @@ IPSW by HTTP range reads, never committed).
 - Checked: the ADD/SUB immediate and extended forms with SP were already
   correct.
 - Predicted signature: no PC-0 panic; UART grows past 1,317 B.
-- Result: (pending clean run from boot)
+- Result: MET (clean boot, 2.0B instructions). The page fault is handled
+  (1 exception, recovered), and the boot continues through AppleSSE, AUC
+  start, AppleSEPKeyStore, APFS sysctl registration, AppleCredentialManager
+  start, L2TP, and then:
+
+      Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string>
+        <key>Content</key><string ID="2">Apple_HFS</string></dict>
+      Still waiting for root device   (repeating)
+
+  UART 4,819 B at 2.0B instructions; ~50.6k timer FIQs taken.
+
+## MILESTONE — full kernel boot (v1.3 gate)
+
+The kernel finishes its own initialization with the serial console alive and
+stops only for want of a root filesystem ("Still waiting for root device").
+This is the v1.3 gate as HANDOFF.md §7 defines it. Host evidence, JS core,
+clean boot from the real 18H17 kernelcache: 2.0B instructions, 1 handled
+exception, UART 4,819 B. No kernel patches. (The full gate suite on the final
+state comes with the next commit's checks: test_emu, simd, simdx, mul,
+keytest, adtcheck, packcheck.)
+
+## Frontier 49 (storage) — the arm-io driver never finished starting
+
+- Measured: through 2.0B instructions, zero accesses to the AIC, to any of
+  the 9 ANS windows, or to sart-ans. Nothing under arm-io gets a driver.
+- The match chain read from the prelinked personalities: AppleT803xIO
+  (IONameMatch arm-io,t8030, on the platform expert's IOPlatformDevice)
+  publishes the AppleARMIODevice children that AppleInterruptController
+  (aic,1), AppleASCWrapV2 (iop,ascwrap-v2), AppleSART (sart,t8030), …
+  match on. RTBuddyV2 (iop-nub,rtbuddy-v2) sits on AppleA7IOPNub, and
+  AppleANS2NVMeController on RTBuddyService role ANS2.
+- AppleT803xIO::start (0xFFFFFFF0090A2C4C, located via the string xref) is
+  entered at ~488M and never returns. A call trace shows it blocked in
+  IOService::mapDeviceMemoryWithIndex(0) on arm-io. The pack's arm-io "reg" was
+  one 4 GiB window, so that single mapping means ~262k PPL page-table calls.
+- Hypothesis H-ARMIOREG (logged before the run): use the real arm-io reg (eight
+  0x2000 implementation-register windows) and ranges (two entries) verbatim.
+- Predicted signature: AppleT803xIO::start returns; the AIC sees its first
+  register accesses; arm-io children start probing (ANS windows touched).
+- Result: (pending)
+

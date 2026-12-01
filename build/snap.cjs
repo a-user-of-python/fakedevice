@@ -18,6 +18,8 @@ function report(m) {
     if (d.log && d.log.length) console.log('DEV', k, d.log.length, 'accesses; first:', d.log.slice(0, 12).map(e => e[0] + ' +0x' + e[1].toString(16) + '=' + e[3].toString(16)).join(' '));
     if (d.unknown && d.unknown.size) console.log('DEV', k, 'unmodelled:', [...d.unknown].slice(0, 20).map(e => e.join(':')).join(' '));
   }
+  if (m.dev && m.dev.aic) console.log('AIC reads', m.dev.aic.reads, 'writes', m.dev.aic.writes);
+  console.log('STUB-MMIO', [...m.mmioLog].sort((a, b) => b[1] - a[1]).slice(0, 40).map(e => e.join(':')).join(' '));
   console.log('IRQ async', m.asyncExceptions, 'daif', m.daif.toString(16), 'idleSkip', m.idleSkip);
 }
 module.exports = { machine, runTo, save, load, report };

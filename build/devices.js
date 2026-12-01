@@ -43,8 +43,9 @@ function makeAIC(m, base, size, nIrq, log) {
       if (level) st.hw[w] |= b; else st.hw[w] &= ~b;
       update();
     },
+    reads: 0, writes: 0,
     read(off) {
-      off = Number(off);
+      off = Number(off); dev.reads++;
       if (off === 0x0004) return BigInt(nIrq);
       if (off === 0x2000) return 0n;                    // WHOAMI: cpu 0
       if (off === 0x2004) {                             // EVENT (+ auto-mask)
@@ -66,7 +67,7 @@ function makeAIC(m, base, size, nIrq, log) {
       return 0n;
     },
     write(off, val) {
-      off = Number(off); const v = Number(val & 0xFFFFFFFFn) >>> 0;
+      off = Number(off); dev.writes++; const v = Number(val & 0xFFFFFFFFn) >>> 0;
       if (off === 0x2008) { if (v & 0x80000000) st.ipiPending |= 2; if (v & 1) st.ipiPending |= 1; update(); return; }   // IPI_SEND (self / other: one CPU)
       if (off === 0x200C) { st.ipiPending &= ~((v & 1 ? 1 : 0) | (v & 0x80000000 ? 2 : 0)); update(); return; }
       if (off === 0x2024) { st.ipiMask |= (v & 1 ? 1 : 0) | (v & 0x80000000 ? 2 : 0); update(); return; }
