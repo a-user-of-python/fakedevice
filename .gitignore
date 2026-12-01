@@ -10,3 +10,6 @@ node_modules/
 DerivedData/
 *.xcuserstate
 xcuserdata/
+
+# Apple device tree extracted from the IPSW (Apple binary, never committed)
+build/devicetree-*.bin
