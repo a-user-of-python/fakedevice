@@ -140,3 +140,18 @@ IPSW by HTTP range reads, never committed).
   LDAR/STLR-space words (data).
 - build_site.mjs regenerates the site core from build/ (emu + simdx + boot);
   checked in Chromium: the core loads, and the only errors are file:// fetches.
+
+## Frontier H-ANDSP — logical immediate writes SP
+
+- Observed (H-IRQ run, from the 440M snapshot): the first legitimate kernel
+  page fault (a write to freshly allocated 0xFFFFFFE80DB4C000) is followed by
+  `Kernel instruction fetch abort at pc 0x0, lr 0x0`. A per-instruction trace
+  of the faulting function (0xFFFFFFF007CC94A4) shows its saved x29/x30 slot
+  zeroed by `stp q0, q0, [sp, #80]`, because the preceding
+  `and sp, x9, #0xffffffffffffffc0` left SP unchanged.
+- Hypothesis (logged before the fix): AND/ORR/EOR (immediate) with Rd = 31
+  must write SP (ANDS writes XZR). The core wrote XZR for all of them.
+- Checked: the ADD/SUB immediate and extended forms with SP were already
+  correct.
+- Predicted signature: no PC-0 panic; UART grows past 1,317 B.
+- Result: (pending clean run from boot)

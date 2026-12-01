@@ -1540,7 +1540,10 @@ function createMachine(onUart, onLog) {
         let r = opc === 1 ? (a | imm) : opc === 2 ? (a ^ imm) : (a & imm);
         r &= wmask;
         if (opc === 3) flagsLogic(r, bits);
-        if (!(opc === 3 && rd === 31)) setReg(rd, r, false);
+        // AND/ORR/EOR (immediate) write SP when Rd = 31 (H-ANDSP: `and sp, x9, #~0x3f` stack realign);
+        // ANDS writes XZR there.
+        if (opc === 3) { if (rd !== 31) setReg(rd, r, false); }
+        else setReg(rd, r, true);
         pc = nextPc; return true;
       }
       if (op6 === 0x25) {                                                        // move wide
