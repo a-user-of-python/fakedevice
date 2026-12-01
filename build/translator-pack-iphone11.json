@@ -25,7 +25,25 @@
     ],
     "regAddress": "0x200000000",
     "regSize": "0x100000000",
-    "sizeCells": 2
+    "sizeCells": 2,
+    "extraProps": [
+      {
+        "name": "usbphy-frequency",
+        "hex": "00000000"
+      },
+      {
+        "name": "soc-generation",
+        "hex": "48313200"
+      },
+      {
+        "name": "chip-revision",
+        "hex": "00000000"
+      },
+      {
+        "name": "iommu-present",
+        "hex": ""
+      }
+    ]
   },
   "bootArgs": {
     "bootFlags": "0x0",

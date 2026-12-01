@@ -42,6 +42,11 @@ function createMachine(onUart, onLog) {
   const mmioLog = new Map();
   const breakpoints = new Set();           // PC values (hex strings) — backdoor
   const pcRing = new Array(64).fill(0n);   // last PCs, for fault readouts
+  // Interrupt model (H-IRQ): PSTATE.DAIF (bits 9:6 as in SPSR), the CPU's IRQ input pin (driven
+  // by the AIC device model), the virtual timer as an FIQ source (Apple routes timers to FIQ),
+  // and idle time: WFI with nothing pending lets virtual time jump to the next timer deadline.
+  // idleSkip counts those skipped ticks/41 so icount stays an honest instruction count.
+  let daif = 0x3C0, irqPin = false, idleSkip = 0, fireAtVt = Infinity, asyncCount = 0;
   let cntvDeadline = null;                 // frontier 20: CNTV compare value (ticks) once TVAL/CVAL is written
   let pcRingIdx = 0;
   let zvaSize = 64;                        // DC ZVA block size (matches DCZID_EL0 stub)
@@ -160,9 +165,10 @@ function createMachine(onUart, onLog) {
     sysregs.set("3,0,4,0,1", rec.elr);                             // ELR_EL1
     const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
     const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;   // SPSR_EL1.PAN = current PAN (stage-5 frontier 18)
-    sysregs.set("3,0,4,0,0", nzcv | panBit | (0b1111n << 6n) | (spsel ? 0b0101n : 0b0100n));    // SPSR_EL1: NZCV+PAN, DAIF masked, EL1h/EL1t
+    sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (spsel ? 0b0101n : 0b0100n));    // SPSR_EL1: NZCV+PAN+DAIF, EL1h/EL1t
     pc = vbar + (spsel ? 0x200n : 0x000n);   // sync exception, current EL: SP_ELx group (+0x200) or SP_EL0 group (+0x000)
     setSpsel(1);                             // exception entry always runs on SP_EL1
+    daif = 0x3C0;                            // ...with D, A, I, F masked
     excCount++;
     if (createMachine.excTrace) createMachine.excTrace(rec, pcRing, pcRingIdx, x, sysregs);
     lastExc = (rec.undef ? "undefined instruction" : (rec.fetch ? "instruction abort" : "data abort") +
@@ -219,6 +225,15 @@ function createMachine(onUart, onLog) {
     return walkFault(va, 3);
   }
   let tlbVa = -1, tlbPa = 0n;                 // 1-entry TLB cache on top of the Map
+  // Canonical form of a (possibly PAC-signed) pointer: bits above the VA size become copies
+  // of bit 55, the VA size coming from TCR_EL1.T1SZ (upper range) or T0SZ (lower range).
+  function pacStrip(p) {
+    const tcr = sysregs.get("3,0,2,0,2") || 0n;
+    const upper = ((p >> 55n) & 1n) === 1n;
+    const tsz = Number(upper ? (tcr >> 16n) & 0x3Fn : tcr & 0x3Fn) || 25;
+    const mask = (1n << BigInt(64 - tsz)) - 1n;
+    return upper ? ((p | ~mask) & M64) : (p & mask);
+  }
   function flushTlb() { tlb.clear(); tlbVa = -1; fetchPaBase = -1n; fetchPage = null; }
   function translate(va) {
     const key = Number(va >> 12n);              // numeric key (was a string: slow)
@@ -357,11 +372,28 @@ function createMachine(onUart, onLog) {
   // CNTVCT_EL0 (791 read sites in this kernelcache; CNTVOFF_EL0 is 0 on this
   // fake machine, so virtual count == physical count). One tick = 41ns of
   // CNTFRQ time per retired instruction, matching the old CNTPCT fake.
-  const ticksNow = () => BigInt(icount) * 41n;
+  const ticksNow = () => BigInt(icount + idleSkip) * 41n;
+  function recomputeTimer() {
+    const ctl = sysregs.get("3,3,14,3,1") || 0n;
+    fireAtVt = (cntvDeadline !== null && (ctl & 3n) === 1n) ? Number((cntvDeadline + 40n) / 41n) : Infinity;
+  }
+  // Asynchronous exception entry (IRQ / FIQ), current EL. ELR = the instruction not yet executed.
+  function deliverAsync(kind) {
+    const vbar = sysregs.get("3,0,12,0,0") || 0n;
+    if (!vbar) return false;
+    sysregs.set("3,0,4,0,1", pc);
+    const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
+    const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;
+    sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (spsel ? 0b0101n : 0b0100n));
+    pc = vbar + (spsel ? 0x200n : 0x000n) + (kind === "fiq" ? 0x100n : 0x80n);
+    setSpsel(1); daif = 0x3C0; asyncCount++;
+    return true;
+  }
   function mrs(op0, op1, crn, crm, op2) {
     switch (sysKey(op0, op1, crn, crm, op2)) {
       case "3,0,4,1,0": return spsel ? spAlt : sp;         // SP_EL0 (banked, H-SPSEL)
       case "3,0,4,2,0": return BigInt(spsel);              // SPSel
+      case "3,3,4,2,1": return BigInt(daif);               // DAIF
       case "3,0,0,0,0": return 0x611F01A0n;              // MIDR_EL1 (stub value)
       case "3,0,0,0,5": return 0n;                       // MPIDR_EL1: boot core 0
       case "3,0,4,2,2": return 4n;                       // CurrentEL = EL1
@@ -397,6 +429,7 @@ function createMachine(onUart, onLog) {
     const k = sysKey(op0, op1, crn, crm, op2);
     if (k === "3,0,4,1,0") { if (spsel) spAlt = val & M64; else sp = val & M64; return; }   // SP_EL0
     if (k === "3,0,4,2,0") { setSpsel(Number(val & 1n)); return; }                         // SPSel
+    if (k === "3,3,4,2,1") { daif = Number(val & 0x3C0n); return; }                         // DAIF
     sysregs.set(k, val & M64);
     if (k === "3,6,15,9,1") sysregs.set("3,0,13,0,4", val & M64);   // Frontier 42: C9_1 <-> TPIDR_EL1 alias (see mrs)
     if (k === "3,3,14,3,0") {                          // CNTV_TVAL_EL0: deadline = now + sext32(val)
@@ -404,6 +437,7 @@ function createMachine(onUart, onLog) {
       cntvDeadline = ticksNow() + d;
     }
     if (k === "3,3,14,3,2") cntvDeadline = val & M64;  // CNTV_CVAL_EL0: absolute deadline
+    if (k.startsWith("3,3,14,3,")) recomputeTimer();
     if (k === "3,0,2,0,0" || k === "3,0,2,0,1" || k === "3,0,2,0,2") flushTlb();   // TTBR0/TTBR1/TCR changed
     if (k === "3,0,1,0,0") {                                                        // SCTLR_EL1
       const on = (val & 1n) !== 0n;
@@ -515,8 +549,8 @@ function createMachine(onUart, onLog) {
         const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
         const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;
         sysregs.set("3,0,4,0,1", nextPc);                                   // ELR_GL1
-        sysregs.set("3,0,4,0,0", nzcv | panBit | (spsel ? 0b0101n : 0b0100n));   // SPSR_GL1: NZCV+PAN, EL1h/EL1t
-        setSpsel(1);
+        sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (spsel ? 0b0101n : 0b0100n));   // SPSR_GL1: NZCV+PAN+DAIF, EL1h/EL1t
+        setSpsel(1); daif = 0x3C0;
         gxfEnters++;
         pc = (sysregs.get("3,6,15,8,1") || 0n) & ~3n;
         if (pc === 0n) return trap("GXF", "GENTER with GXF_ENTER_EL1 unset");
@@ -525,7 +559,7 @@ function createMachine(onUart, onLog) {
         N = Number((spsr >> 31n) & 1n); Z = Number((spsr >> 30n) & 1n);
         C = Number((spsr >> 29n) & 1n); V = Number((spsr >> 28n) & 1n);
         sysregs.set("3,0,4,2,3", (spsr >> 22n) & 1n);
-        setSpsel(Number(spsr & 1n));
+        setSpsel(Number(spsr & 1n)); daif = Number(spsr & 0x3C0n);
         pc = gxfBank.get("3,0,4,0,1") || 0n;
       }
       return true;
@@ -540,11 +574,19 @@ function createMachine(onUart, onLog) {
       C = Number((spsr >> 29n) & 1n); V = Number((spsr >> 28n) & 1n);
       sysregs.set("3,0,4,2,3", (spsr >> 22n) & 1n);                          // PAN restored from SPSR_EL1.PAN
       setSpsel(Number(spsr & 1n));                                            // SPSR.M[0]: back to SP_EL1 or SP_EL0
+      daif = Number(spsr & 0x3C0n);
       pc = sysregs.get("3,0,4,0,1") || 0n;                                    // ELR_EL1
       return true;
     }
+    // HINT-space PAuth on x30/x17: AUTIASP/AUTIBSP/AUTIAZ/AUTIBZ, XPACLRI -> x30; AUTIA1716/AUTIB1716 -> x17.
+    if (insn === 0xD50323BF || insn === 0xD50323FF || insn === 0xD503239F || insn === 0xD50323DF || insn === 0xD50320FF) { x[30] = pacStrip(x[30]); pc = nextPc; return true; }
+    if (insn === 0xD503219F || insn === 0xD50321DF) { x[17] = pacStrip(x[17]); pc = nextPc; return true; }
     if (((insn & 0xFFFFF000) >>> 0) === 0xD5032000) {   // HINT space (mask must clear Rt too: real encodings carry 11111 there)
-      if (((insn >> 5) & 0x7F) === 3) { status = "wfi"; trapInfo = "WFI at PC 0x" + pc.toString(16) + " — CPU idle, waiting for an interrupt"; return false; }
+      if (((insn >> 5) & 0x7F) === 3) {          // WFI: wakes on any pending interrupt, masked or not
+        if (irqPin || (icount + idleSkip) >= fireAtVt) { pc = nextPc; return true; }
+        if (fireAtVt !== Infinity) { idleSkip = fireAtVt - icount; pc = nextPc; return true; }   // idle until the timer deadline
+        status = "wfi"; trapInfo = "WFI at PC 0x" + pc.toString(16) + " — CPU idle, no interrupt source armed"; return false;
+      }
       pc = nextPc; return true;
     }
     if (((insn & 0xFFF0F000) >>> 0) === 0xD5033000) { pc = nextPc; return true; }        // barriers
@@ -573,6 +615,10 @@ function createMachine(onUart, onLog) {
       }
       if (!L && crn === 8) {                             // TLBI *: flush the translation cache
         flushTlb();
+        pc = nextPc; return true;
+      }
+      if (!L && op0 === 0 && crn === 4 && op1 === 3 && (op2 === 6 || op2 === 7)) {   // MSR DAIFSet / DAIFClr, #imm
+        if (op2 === 6) daif |= crm << 6; else daif &= ~(crm << 6);
         pc = nextPc; return true;
       }
       if (!L && op0 === 0 && crn === 4 && op1 === 0 && op2 === 5) {   // MSR SPSel, #imm
@@ -929,6 +975,9 @@ function createMachine(onUart, onLog) {
       pc = nextPc; return true;
     }
     if (((insn & 0xFFFFFC00) >>> 0) === 0x9E670000) { v[rd] = getReg(rn, false); pc = nextPc; return true; }              // FMOV Dd, Xn
+    if (((insn & 0xFFFFFC00) >>> 0) === 0x5EF1B800) {                               // ADDP Dd, Vn.2D (scalar pairwise add)
+      v[rd] = ((v[rn] & M64) + (v[rn] >> 64n)) & M64; pc = nextPc; return true;
+    }
     if (((insn & 0xFFFFFC00) >>> 0) === 0x9E660000) { setReg(rd, v[rn] & M64, false); pc = nextPc; return true; }         // FMOV Xd, Dn
     if ((insn & 0xFFFFFC00) === 0x1E270000) { v[rd] = getReg(rn, false) & 0xFFFFFFFFn; pc = nextPc; return true; } // FMOV Sd, Wn
     if ((insn & 0xFFFFFC00) === 0x1E260000) { setReg(rd, v[rn] & 0xFFFFFFFFn, false); pc = nextPc; return true; } // FMOV Wd, Sn
@@ -1565,7 +1614,7 @@ function createMachine(onUart, onLog) {
     }
     if (((insn & 0xFFFFFC1F) >>> 0) === 0xD61F0000) { pc = getReg(rn, false); return true; }              // BR
     if (((insn & 0xFFFFFC1F) >>> 0) === 0xD63F0000) { setReg(30, nextPc, false); pc = getReg(rn, false); return true; } // BLR
-    if ((insn >>> 0) === 0xD65F0BFF || (insn >>> 0) === 0xD65F0FFF) { pc = getReg(30, false); return true; } // RETAA / RETAB (auth not modelled)
+    if ((insn >>> 0) === 0xD65F0BFF || (insn >>> 0) === 0xD65F0FFF) { pc = pacStrip(getReg(30, false)); return true; } // RETAA / RETAB: authenticated (stripped) LR
     {
       // Pointer-authenticated branches (FEAT_PAuth): BRAA/BRAB, BLRAA/BLRAB
       // (target in Rn, modifier in Rd), BRAAZ/BRABZ, BLRAAZ/BLRABZ (Rd = 11111).
@@ -1573,12 +1622,14 @@ function createMachine(onUart, onLog) {
       // the raw pointer. Frontier case: BLRAA x27, x26 = 0xD73F0B7A.
       const top = (insn & 0xFFFF0000) >>> 0;
       if ((top === 0xD71F0000 || top === 0xD73F0000) && ((insn >> 11) & 1) === 1) {
+        const t = pacStrip(getReg(rn, false));
         if (top === 0xD73F0000) setReg(30, nextPc, false);
-        pc = getReg(rn, false); return true;
+        pc = t; return true;
       }
       if ((top === 0xD61F0000 || top === 0xD63F0000) && ((insn >> 10) & 3) === 2 && (insn & 31) === 31) {
+        const t = pacStrip(getReg(rn, false));
         if (top === 0xD63F0000) setReg(30, nextPc, false);
-        pc = getReg(rn, false); return true;
+        pc = t; return true;
       }
     }
     if (((insn & 0xFFFFFC1F) >>> 0) === 0xD65F0000) { pc = getReg(rn, false); return true; }              // RET
@@ -1869,9 +1920,14 @@ function createMachine(onUart, onLog) {
       pc = nextPc; return true;
     }
     if (((insn & 0xFFFF0000) >>> 0) === 0xDAC10000) {
-      // PACIA/PACIB/PACDA/PACDB/AUTIA/AUTIB/AUTDA/AUTDB + XPAC: pointer
-      // authentication is not modelled; signing/authenticating is a no-op.
+      // PACIA/PACIB/PACDA/PACDB/AUTIA/AUTIB/AUTDA/AUTDB (+Z forms) + XPACI/XPACD.
+      // Signing is a no-op (keys are not modelled). Authentication and XPAC return
+      // the canonical pointer, which is what hardware yields for a correctly signed
+      // pointer (H-PAC): signed pointers that reach the core already carrying a PAC
+      // field must be stripped, or the next load faults on a non-canonical address.
       // Must sit before DP 2-source, whose mask also matches 0xDAC1xxxx.
+      const pop = (insn >> 10) & 0x3F;
+      if ((pop >= 4 && pop <= 7) || (pop >= 12 && pop <= 15) || pop === 16 || pop === 17) setReg(rd, pacStrip(getReg(rd, false)), false);
       pc = nextPc; return true;
     }
     if ((insn & 0x5FE00000) === 0x5AC00000) {                                    // DP 1-source — must precede DP 2-source:
@@ -1962,6 +2018,33 @@ function createMachine(onUart, onLog) {
   }
 
   return {
+    // Snapshot / restore (host tooling): the complete architectural + model state, so a run
+    // can resume at a frontier instead of replaying ~460M instructions. Device models keep
+    // their own state through optional d.snapshot()/d.restore(). Caches (TLB, fetch page)
+    // are dropped, not saved: they refill from the restored tables.
+    snapshot() {
+      const pg = [];
+      for (const [k, p] of pages) pg.push([k, p.slice()]);
+      return { pages: pg, x: x.slice(), v: v.slice(), sp, pc, spsel, spAlt, N, Z, C, V, icount, status, trapInfo,
+        mmuOn, sysregs: [...sysregs], gxfBank: [...gxfBank], inGL, gxfEnters, uartRxQueue: uartRxQueue.slice(),
+        cntvDeadline, zvaSize, excCount, lastExc, daif, irqPin, idleSkip, asyncCount,
+        devices: devices.map(d => d.snapshot ? d.snapshot() : null) };
+    },
+    restore(s) {
+      pages.clear(); for (const [k, p] of s.pages) pages.set(k, p.slice());
+      for (let i = 0; i < 31; i++) x[i] = s.x[i];
+      for (let i = 0; i < 32; i++) v[i] = s.v[i];
+      sp = s.sp; pc = s.pc; spsel = s.spsel; spAlt = s.spAlt; N = s.N; Z = s.Z; C = s.C; V = s.V;
+      icount = s.icount; status = s.status; trapInfo = s.trapInfo; mmuOn = s.mmuOn;
+      sysregs.clear(); for (const [k, val] of s.sysregs) sysregs.set(k, val);
+      gxfBank.clear(); for (const [k, val] of s.gxfBank) gxfBank.set(k, val);
+      inGL = s.inGL; gxfEnters = s.gxfEnters;
+      uartRxQueue.length = 0; uartRxQueue.push(...s.uartRxQueue);
+      cntvDeadline = s.cntvDeadline; zvaSize = s.zvaSize; excCount = s.excCount; lastExc = s.lastExc;
+      daif = s.daif ?? 0x3C0; irqPin = !!s.irqPin; idleSkip = s.idleSkip || 0; asyncCount = s.asyncCount || 0; recomputeTimer();
+      (s.devices || []).forEach((ds, i) => { if (ds && devices[i] && devices[i].restore) devices[i].restore(ds); });
+      tlb.clear(); tlbVa = -1; lpKey = -1; lpPage = undefined; fetchPaBase = -1n; fetchPage = null;
+    },
     loadBytes, readMem, writeMem,
     get pc() { return pc; }, set pc(v) { pc = v & M64; },
     get sp() { return sp; }, set sp(v) { sp = v & M64; },
@@ -1972,6 +2055,11 @@ function createMachine(onUart, onLog) {
     get mmioLog() { return mmioLog; },
     get mmuOn() { return mmuOn; },
     addDevice(d) { devices.push(d); },
+    setIrqPin(b) { irqPin = !!b; },
+    get daif() { return daif; },
+    get asyncExceptions() { return asyncCount; },
+    get idleSkip() { return idleSkip; },
+    get vtime() { return icount + idleSkip; },
     get devices() { return devices; },
     get inGL() { return inGL; },
     get gxfEnters() { return gxfEnters; },
@@ -1989,6 +2077,10 @@ function createMachine(onUart, onLog) {
           status = "breakpoint";
           trapInfo = "breakpoint at PC 0x" + pc.toString(16);
           break;
+        }
+        if (daif !== 0x3C0) {
+          if (!(daif & 0x40) && (icount + idleSkip) >= fireAtVt && deliverAsync("fiq")) { /* FIQ taken */ }
+          else if (!(daif & 0x80) && irqPin) deliverAsync("irq");
         }
         if (!step()) break;
         n++;
@@ -2025,7 +2117,7 @@ function createMachine(onUart, onLog) {
     resume() { if (status === "breakpoint" || status === "wfi") status = "ready"; },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     reset() {
-      pages.clear(); sysregs.clear(); gxfBank.clear(); inGL = false; spsel = 1; spAlt = 0n; gxfEnters = 0; mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null;
+      pages.clear(); sysregs.clear(); gxfBank.clear(); inGL = false; spsel = 1; spAlt = 0n; gxfEnters = 0; mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null; daif = 0x3C0; irqPin = false; idleSkip = 0; fireAtVt = Infinity; asyncCount = 0;
       x.fill(0n); v.fill(0n); sp = 0n; pc = 0n; N = Z = C = V = 0;
       icount = 0; status = "ready"; trapInfo = ""; mmuOn = false;
     }

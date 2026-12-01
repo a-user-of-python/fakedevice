@@ -1,0 +1,122 @@
+"use strict";
+/*
+ * Fake hardware blocks for FakeDevice, attached to a machine by the boot chain.
+ * Every address comes from the translator pack. The models are behaviour-level
+ * references written from mainline Linux drivers (irq-apple-aic.c,
+ * apple-mailbox.c, apple-rtkit, apple nvme) and qemu-t8030; no Apple code.
+ *
+ * Each device: { name, base, size, read(off, size), write(off, val, size),
+ *                snapshot(), restore(s) }.
+ */
+
+// ---------------- AIC (Apple Interrupt Controller) ----------------
+// Layout (AIC1, as on t8103/t8030):
+//   0x0004 INFO (bits 15:0 = number of HW IRQs)   0x2000 WHOAMI
+//   0x2004 EVENT: read returns (type << 16 | irq) and auto-masks it; 0 = none.
+//          type 1 = HW, type 4 = IPI (irq 1 = other, 2 = self)
+//   0x2008 IPI_SEND  0x200C IPI_ACK  0x2024 IPI_MASK_SET  0x2028 IPI_MASK_CLR
+//   0x3000 + 4n TARGET_CPU[n]
+//   0x4000 SW_SET  0x4080 SW_CLR  0x4100 MASK_SET  0x4180 MASK_CLR  0x4200 HW_STATE
+//          (one bit per IRQ, 32 IRQs per word)
+function makeAIC(m, base, size, nIrq, log) {
+  const words = Math.ceil(nIrq / 32);
+  const st = {
+    mask: new Uint32Array(words).fill(0xFFFFFFFF),   // every IRQ masked at reset
+    sw: new Uint32Array(words), hw: new Uint32Array(words),
+    target: new Uint32Array(nIrq),
+    ipiPending: 0, ipiMask: 3,                        // bit0 other, bit1 self
+  };
+  const unknown = new Map();
+  function pendingHw() {
+    for (let w = 0; w < words; w++) {
+      const p = (st.sw[w] | st.hw[w]) & ~st.mask[w];
+      if (p) return w * 32 + (31 - Math.clz32(p & -p));
+    }
+    return -1;
+  }
+  function update() { m.setIrqPin(pendingHw() >= 0 || (st.ipiPending & ~st.ipiMask) !== 0); }
+  const dev = {
+    name: "aic", base, size, st,
+    unknown,
+    raise(irq, level) {                                // device models drive HW lines
+      const w = irq >> 5, b = 1 << (irq & 31);
+      if (level) st.hw[w] |= b; else st.hw[w] &= ~b;
+      update();
+    },
+    read(off) {
+      off = Number(off);
+      if (off === 0x0004) return BigInt(nIrq);
+      if (off === 0x2000) return 0n;                    // WHOAMI: cpu 0
+      if (off === 0x2004) {                             // EVENT (+ auto-mask)
+        const ipi = st.ipiPending & ~st.ipiMask;
+        if (ipi) { const which = ipi & 1 ? 1 : 2; st.ipiMask |= which; update(); return BigInt((4 << 16) | which); }
+        const irq = pendingHw();
+        if (irq < 0) return 0n;
+        st.mask[irq >> 5] |= 1 << (irq & 31); update();
+        return BigInt((1 << 16) | irq);
+      }
+      if (off === 0x2024 || off === 0x2028) return BigInt(st.ipiMask);
+      if (off >= 0x3000 && off < 0x3000 + 4 * nIrq) return BigInt(st.target[(off - 0x3000) >> 2]);
+      const bank = (b0) => (off - b0) >> 2;
+      if (off >= 0x4000 && off < 0x4000 + 4 * words) return BigInt(st.sw[bank(0x4000)] >>> 0);
+      if (off >= 0x4100 && off < 0x4100 + 4 * words) return BigInt(st.mask[bank(0x4100)] >>> 0);
+      if (off >= 0x4180 && off < 0x4180 + 4 * words) return BigInt(st.mask[bank(0x4180)] >>> 0);
+      if (off >= 0x4200 && off < 0x4200 + 4 * words) return BigInt(st.hw[bank(0x4200)] >>> 0);
+      unknown.set("r" + off.toString(16), (unknown.get("r" + off.toString(16)) || 0) + 1);
+      return 0n;
+    },
+    write(off, val) {
+      off = Number(off); const v = Number(val & 0xFFFFFFFFn) >>> 0;
+      if (off === 0x2008) { if (v & 0x80000000) st.ipiPending |= 2; if (v & 1) st.ipiPending |= 1; update(); return; }   // IPI_SEND (self / other: one CPU)
+      if (off === 0x200C) { st.ipiPending &= ~((v & 1 ? 1 : 0) | (v & 0x80000000 ? 2 : 0)); update(); return; }
+      if (off === 0x2024) { st.ipiMask |= (v & 1 ? 1 : 0) | (v & 0x80000000 ? 2 : 0); update(); return; }
+      if (off === 0x2028) { st.ipiMask &= ~((v & 1 ? 1 : 0) | (v & 0x80000000 ? 2 : 0)); update(); return; }
+      if (off >= 0x3000 && off < 0x3000 + 4 * nIrq) { st.target[(off - 0x3000) >> 2] = v; return; }
+      const bank = (b0) => (off - b0) >> 2;
+      if (off >= 0x4000 && off < 0x4000 + 4 * words) { st.sw[bank(0x4000)] |= v; update(); return; }
+      if (off >= 0x4080 && off < 0x4080 + 4 * words) { st.sw[bank(0x4080)] &= ~v; update(); return; }
+      if (off >= 0x4100 && off < 0x4100 + 4 * words) { st.mask[bank(0x4100)] |= v; update(); return; }
+      if (off >= 0x4180 && off < 0x4180 + 4 * words) { st.mask[bank(0x4180)] &= ~v; update(); return; }
+      unknown.set("w" + off.toString(16), (unknown.get("w" + off.toString(16)) || 0) + 1);
+    },
+    snapshot() { return { mask: st.mask.slice(), sw: st.sw.slice(), hw: st.hw.slice(), target: st.target.slice(), ipiPending: st.ipiPending, ipiMask: st.ipiMask }; },
+    restore(s) { st.mask.set(s.mask); st.sw.set(s.sw); st.hw.set(s.hw); st.target.set(s.target); st.ipiPending = s.ipiPending; st.ipiMask = s.ipiMask; update(); },
+  };
+  return dev;
+}
+
+// Generic logging window: records every access to a region we have not modelled yet,
+// so the kernel's own accesses tell us what the next model must implement.
+function makeLogged(name, base, size, initial) {
+  const regs = new Map(Object.entries(initial || {}).map(([k, v]) => [Number(k), BigInt(v)]));
+  const log = [];
+  return {
+    name, base, size, log, regs,
+    read(off, sz) { const o = Number(off); const v = regs.get(o) || 0n; if (log.length < 4096) log.push(["r", o, sz, v]); return v; },
+    write(off, val, sz) { const o = Number(off); regs.set(o, val); if (log.length < 4096) log.push(["w", o, sz, val]); },
+    snapshot() { return { regs: [...regs], log: log.slice() }; },
+    restore(s) { regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); log.length = 0; log.push(...s.log); },
+  };
+}
+
+function attachDevices(m, pack, log = () => {}) {
+  const armIoBase = BigInt(pack.armIo.regAddress);
+  const out = {};
+  if (pack.aic) {
+    out.aic = makeAIC(m, armIoBase + BigInt(pack.aic.regOffset), BigInt(pack.aic.regSize), pack.aic.numIrqs || 896, log);
+    m.addDevice(out.aic);
+  }
+  // Every reg window of every mirrored node becomes a logged window until a model claims it.
+  for (const n of pack.armIoMirror || []) {
+    const reg = (n.props.find(p => p.name === "reg") || {}).hex || "";
+    const b = Buffer.from(reg, "hex");
+    for (let i = 0; i + 16 <= b.length; i += 16) {
+      const a = b.readBigUInt64LE(i), s = b.readBigUInt64LE(i + 8);
+      const d = makeLogged(n.name + "#" + (i / 16), armIoBase + a, s);
+      out[d.name] = d; m.addDevice(d);
+    }
+  }
+  return out;
+}
+
+if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged };

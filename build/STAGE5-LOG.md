@@ -61,7 +61,52 @@ IPSW by HTTP range reads, never committed).
   IONameMatch "AppleARM".
 - Predicted signature: the "Unable to find driver for this platform" panic
   disappears and UART grows past 346 B.
-- Result: (pending run)
+- Result: MET. The platform panic is gone; 120+ PPL calls. UART reached
+  3,695 B (now past AUC / ACM / AppleARMBootPerf / CoreAnalyticsHub), then a
+  real kernel data abort at 0xFFFFFFF0082B1F00 on 0x56B7FFF00776E800: a
+  PAC-signed pointer used as an address. → H-PAC.
+
+## Frontier H-PAC — authentication returns the canonical pointer
+
+- Hypothesis (logged before the run): the core modelled every PAuth op as a
+  no-op, so signed pointers reaching registers kept their PAC field.
+  AUTxx/XPACx (incl. the hint-space forms on x30/x17) and the authenticating
+  branches (BRAA/BLRAA/RETAA...) must yield the canonical pointer (PAC field
+  replaced by the sign extension of bit 55; VA size from TCR T0SZ/T1SZ), which
+  is what hardware produces for a correctly signed pointer. Signing stays a
+  no-op.
+- Predicted signature: no abort at 0xFFFFFFF0082B1F00; UART grows.
+- Result: MET (checked from a 440M snapshot). Next stop: a NULL virtual call
+  in the same function. Its getProperty("usbphy-frequency") on arm-io is cast
+  to OSData with no NULL check, and our arm-io lacked the property. → H-ARMIO.
+
+## Frontier H-ARMIO — real arm-io properties
+
+- Hypothesis (logged before the run): carry the real N104AP arm-io properties
+  verbatim (usbphy-frequency, soc-generation "H12", chip-revision,
+  iommu-present). The pmgr-referencing function-* properties and the IMPL
+  windows are left out.
+- Predicted signature: no fetch abort at PC 0; UART grows past 3,707 B.
+- Result: MET. Clean boot: 900M instructions, 0 exceptions, UART 2,633 B, and
+  the kernel goes quiet. This is byte-for-byte the frontier-48 measurement in
+  HANDOFF.md (800M, 0 exceptions, 2,633 B): the repo core now reproduces the
+  frontier-48 state.
+
+## Frontier H-IRQ — interrupt model (prerequisite for F49)
+
+- The core had no DAIF state and no asynchronous exceptions at all; WFI
+  stopped the machine. RTBuddy's mailbox and any timed sleep need them.
+- Added: PSTATE.DAIF (DAIFSet/Clr immediates, DAIF register, saved/restored
+  through SPSR on exceptions/ERET/GENTER/GEXIT); an IRQ input pin; the
+  virtual timer as an FIQ source; async delivery to the correct vector group
+  (+0x80 IRQ / +0x100 FIQ, SP_EL0 or SP_ELx group); WFI wakes on a pending
+  interrupt or lets virtual time skip to the next armed deadline (tracked as
+  idleSkip; icount stays an instruction count).
+- devices.js: AIC model (documented AIC1 register layout: EVENT with
+  auto-mask, MASK/SW set/clear, IPI send/ack/mask, TARGET) attached at the
+  pack's aic address; every reg window of every mirrored node (9 ANS windows
+  + sart-ans) is a logged device, so the kernel's first ANS touch is
+  recorded.
 
 ## Frontier 49 — item 1 (pack: ANS IOP region slots)
 
