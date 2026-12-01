@@ -667,7 +667,9 @@ function createMachine(onUart, onLog) {
       const isLoad = (opc & 1) === 1;
       const base = getReg(rn, true);
       let addr;
-      if ((insn & 0x00200000) !== 0) {                                    // register offset
+      if ((insn & 0x3F000000) === 0x3C000000 && (insn & 0x00200C00) === 0x00200800) {   // register offset
+        // (H-FPIMM: bit 21 is imm12[11] in the unsigned-offset class 0x3D; testing it first sent every
+        // SIMD/FP load/store with imm12 >= 0x800 down this path, e.g. str d0, [x21, #31528] stored at +0.)
         const rm = (insn >> 16) & 31, opt = (insn >> 13) & 7, sh = (insn >> 12) & 1;
         let off = getReg(rm, false);
         if (opt === 2) off &= 0xFFFFFFFFn;                                // UXTW

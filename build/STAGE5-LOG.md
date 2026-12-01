@@ -238,5 +238,41 @@ keytest, adtcheck, packcheck.)
   programmed no tunables (empty lists), recorded in pack.iBootAddedProps.
   On silicon the tunables affect performance and power, not function.
 - Predicted signature: no REQUIRE panic; PMGR init continues.
-- Result: (pending)
+- Result: MET. Next stop: "voltage-states0 not found".
+
+## Frontiers H-VSTATES … H-DVFMFILL — iBoot's DVFM data
+
+Each frontier was diagnosed from the driver's own code. Each hypothesis and
+its predicted signature were logged here before the run. All values are boot
+data or device-model reset values in the pack; no kernel state is touched.
+
+- H-VSTATES: ApplePMGR reads voltage-states<perf-domain id> (u32 frequency
+  word, u32 mV) for each perf-domains entry (SOC 0, ECPU 1, DCS 2, PCPU 5,
+  ANE 8, AVE 10, DISP 11). CPU domains count entries with a non-zero first
+  word (< 16). iBoot adds these at boot; plausible tables were synthesized.
+  MET.
+- H-VSRAM: perfStateToVoltage asserts voltageStatesSRAM: a -sram companion
+  table per domain. MET.
+- H-DVFM: initACCDPE derives each cluster state's frequency from the ACC
+  DVFM slot registers 0x2X0e70040 + 0x20*state (bit 21 enable, M bits 12:4,
+  P bits 3:0; f = ref*M/(P+1)). Every P-cluster state must match an
+  ifane-max row exactly. Its MHz column is the real A13 P-core set (540, 912,
+  1296, 1860, 2184, 2400, 2592, 2664). The integer-ratio rows were used:
+  912/1296/2184/2400/2592/2664. E-cluster: 600–1728 MHz. MET (with H-DVFMFILL).
+- H-DVFMFILL: the slot table ends where a slot repeats the state-0 value
+  (iBoot fills unused slots that way). Without it, slots read 0 → extra
+  states → "state < perfStateCount". MET.
+- P-cluster reference is 12 MHz (a fixed /2), so the P-cluster M values are
+  doubled to land on the table frequencies. MET: ApplePMGR init completes.
+  AppleCLPCv3, AppleBTM, AppleT8030BTM and AppleT8030PPM start.
+
+## Frontier H-FPIMM — SIMD/FP load/store with large immediates
+
+- Next stop: a data abort in ApplePPMCPMS::initLocal at `str d0, [x21,
+  #31528]`. Isolated test: the core stored at +0. The decoder tested bit 21
+  (register offset) before the unsigned-offset class, but in that class
+  bit 21 is imm12[11]. Every SIMD/FP LDR/STR with imm12 >= 0x800 was wrong.
+- Fix: register offset only in class 0x3C with bits 11:10 = 10.
+- Predicted signature: no data abort in ApplePPMCPMS; boot continues.
+- Result: (pending clean run)
 

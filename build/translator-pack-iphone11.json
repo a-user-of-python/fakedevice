@@ -1580,13 +1580,41 @@
     }
   ],
   "pmgrModel": {
-    "note": "Reset values of PMGR registers the AP reads before writing (iBoot-left state). Keys are physical addresses.",
+    "note": "Reset values of PMGR/ACC registers the AP reads before writing (iBoot-left state). Keys are physical addresses. 0x2X0e70040 = cluster PLL (bit21 enable, M bits 12:4, P bits 3:0; f = 24 MHz*M/(P+1)); 1296 MHz is an ifane-max row. DVFM slots 2..15 (0x..e70040 + 0x20*state): unused slots repeat the state-0 value, which the driver treats as end-of-table.",
     "resetValues": {
-      "0x23b0f0010": "0x5000"
+      "0x23b0f0010": "0x5000",
+      "0x210e70040": "0x200190",
+      "0x210e70060": "0x200280",
+      "0x210e70080": "0x200370",
+      "0x210e700a0": "0x200410",
+      "0x210e700c0": "0x200470",
+      "0x210e700e0": "0x200480",
+      "0x211e70040": "0x2004c0",
+      "0x211e70060": "0x2006c0",
+      "0x211e70080": "0x200b60",
+      "0x211e700a0": "0x200c80",
+      "0x211e700c0": "0x200d80",
+      "0x211e700e0": "0x200de0",
+      "0x210e70100": "0x200190",
+      "0x210e70120": "0x200190",
+      "0x210e70140": "0x200190",
+      "0x210e70160": "0x200190",
+      "0x210e70180": "0x200190",
+      "0x210e701a0": "0x200190",
+      "0x210e701c0": "0x200190",
+      "0x210e701e0": "0x200190",
+      "0x211e70100": "0x2004c0",
+      "0x211e70120": "0x2004c0",
+      "0x211e70140": "0x2004c0",
+      "0x211e70160": "0x2004c0",
+      "0x211e70180": "0x2004c0",
+      "0x211e701a0": "0x2004c0",
+      "0x211e701c0": "0x2004c0",
+      "0x211e701e0": "0x2004c0"
     }
   },
   "iBootAddedProps": {
-    "note": "Properties iBoot adds to mirrored nodes at boot. bridge-settings-N are per-bridge fabric tunables (register/value pairs); none are programmed here (empty lists).",
+    "note": "Properties iBoot adds to mirrored nodes at boot. bridge-settings-N are per-bridge fabric tunables (register/value pairs); none are programmed here (empty lists). voltage-states<perf-domain id> are iBoot's DVFM tables (u32 frequency kHz, u32 mV); synthesized plausible values (the emulator has no voltage or clock domain), recorded as such.",
     "pmgr": [
       {
         "name": "bridge-settings-0",
@@ -1659,6 +1687,62 @@
       {
         "name": "bridge-settings-17",
         "hex": ""
+      },
+      {
+        "name": "voltage-states0",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
+      },
+      {
+        "name": "voltage-states1",
+        "hex": "c02709005802000000a60e00760200004024140094020000c0cd1700b202000040001a00d0020000005e1a00ee020000"
+      },
+      {
+        "name": "voltage-states2",
+        "hex": "801a06008a02000000350c00bc020000804f1200ee020000006a180020030000"
+      },
+      {
+        "name": "voltage-states5",
+        "hex": "80ea0d005802000080c613008002000040532100a8020000009f2400d0020000008d2700f802000040a6280020030000"
+      },
+      {
+        "name": "voltage-states8",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
+      },
+      {
+        "name": "voltage-states10",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
+      },
+      {
+        "name": "voltage-states11",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
+      },
+      {
+        "name": "voltage-states0-sram",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
+      },
+      {
+        "name": "voltage-states1-sram",
+        "hex": "c02709005802000000a60e00760200004024140094020000c0cd1700b202000040001a00d0020000005e1a00ee020000"
+      },
+      {
+        "name": "voltage-states2-sram",
+        "hex": "801a06008a02000000350c00bc020000804f1200ee020000006a180020030000"
+      },
+      {
+        "name": "voltage-states5-sram",
+        "hex": "80ea0d005802000080c613008002000040532100a8020000009f2400d0020000008d2700f802000040a6280020030000"
+      },
+      {
+        "name": "voltage-states8-sram",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
+      },
+      {
+        "name": "voltage-states10-sram",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
+      },
+      {
+        "name": "voltage-states11-sram",
+        "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
       }
     ]
   }
