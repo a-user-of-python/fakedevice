@@ -81,7 +81,7 @@ function makeAIC(m, base, size, nIrq, log) {
       unknown.set("w" + off.toString(16), (unknown.get("w" + off.toString(16)) || 0) + 1);
     },
     snapshot() { return { mask: st.mask.slice(), sw: st.sw.slice(), hw: st.hw.slice(), target: st.target.slice(), ipiPending: st.ipiPending, ipiMask: st.ipiMask }; },
-    restore(s) { st.mask.set(s.mask); st.sw.set(s.sw); st.hw.set(s.hw); st.target.set(s.target); st.ipiPending = s.ipiPending; st.ipiMask = s.ipiMask; update(); },
+    restore(s) { const fit = (dst, src) => dst.set(src.subarray(0, dst.length)); fit(st.mask, s.mask); fit(st.sw, s.sw); fit(st.hw, s.hw); fit(st.target, s.target); st.ipiPending = s.ipiPending; st.ipiMask = s.ipiMask; update(); },
   };
   return dev;
 }

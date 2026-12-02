@@ -276,3 +276,28 @@ data or device-model reset values in the pack; no kernel state is touched.
 - Predicted signature: no data abort in ApplePPMCPMS; boot continues.
 - Result: (pending clean run)
 
+
+## Frontier H-AIC / H-AICN — interrupt controller
+
+- AppleInterruptController::start ran but returned at once: no
+  "InterruptControllerName" on its nub, because the pack's synthesized aic node
+  differed from the real one (device_type "aic" vs "interrupt-controller",
+  aic-version 1 vs 2, one reg window instead of two, no ipid-mask /
+  #main-cpus / target-destinations).
+- H-AIC: build the aic node from the real properties verbatim (pack keeps
+  phandle 4). MET: start proceeds, then panics "ipid-mask property length is
+  72 but should be 112".
+- H-AICN: the AIC INFO register must report 576 IRQs (72 B = 18 words), not
+  896. MET: AIC driver starts (4 reads, 596 writes). The boot still reaches
+  the root-device wait.
+
+## Frontier 49 — current position
+
+- AppleA7IOP::start (0xFFFFFFF0083918EC) runs on the ANS node at ~549M. It
+  calls IOInterruptEventSource::interruptEventSource (0xFFFFFFF0080E7CC8) for
+  the mailbox interrupt, and that call does not return by 1.0B. So the code
+  that creates the AppleA7IOPNub (0xFFFFFFF0083921D8 → 0xFFFFFFF008398A4C)
+  never runs, and RTBuddy never starts. Note: the AIC driver starts later
+  (~572M) than this registration.
+- Next: find where registerInterrupt waits (interrupt-controller lookup vs.
+  ANS interrupt specifier), then build the ASC/RTKit IOP model.
