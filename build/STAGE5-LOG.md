@@ -494,3 +494,21 @@ Each hypothesis and its predicted signature were logged before the run.
   (x/w; offset/pre/post), B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ/RET. Precise faults
   (PC + count published before each memory access); invalidation on code-page
   writes. Off by default until differential tests pass.
+- JIT v1, measured (host run, Node 22, first 100M instructions of the real
+  boot): interpreter 41.1 s, JIT 28.7 s (1.43×). UART byte-identical.
+  Lockstep (build/lockstep.cjs: interpreter and JIT machines compared after
+  every JIT step): identical through 100,000,003 instructions / 19.95M steps.
+  Differential (build/test_jit.cjs) on sampled kernel words: see result line
+  below.
+- Fixes found by lockstep: blocks embed VA constants, so the cache is keyed by
+  VA within each PA slot (the identity-mapped alias reused a kernel-map block). Blocks
+  never span a point where an unmasked timer could fire, nor run with an IRQ pending.
+  Interrupt timing is identical to the interpreter's.
+- The generic in-block path runs uncovered instructions through the
+  interpreter with the pre-fetched word. A block ends at branches,
+  system/exception instructions, or any PC change.
+- Remaining cost: BigInt arithmetic and memory translation. The next step
+  toward the order-of-magnitude goal is register/flag state as Numbers (or a
+  WebAssembly backend with i64), not more dispatch work. Usage: JIT=1 for
+  snap.cjs; m.setJit(true) in code. Off by default until a lockstep pass
+  across the interrupt-driven part of the boot (>440M) is recorded.

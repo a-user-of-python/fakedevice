@@ -114,6 +114,7 @@ function createMachine(onUart, onLog) {
     return v;
   }
   function writePhys(addr, val, size) {
+    if (jitPages.size) { const pg0 = isRam(addr) ? pageFor(addr, false) : null; if (pg0 && pg0.jit) { pg0.jit = false; jitInvalidatePA(addr); jitVa.clear(); } }
     if (!isRam(addr)) { mmioWrite(addr, val, size); return; }
     const off = Number(addr & 0xFFFn);
     if (off + size <= 4096) {                       // fast path: within one page
@@ -235,7 +236,7 @@ function createMachine(onUart, onLog) {
     const mask = (1n << BigInt(64 - tsz)) - 1n;
     return upper ? ((p | ~mask) & M64) : (p & mask);
   }
-  function flushTlb() { tlb.clear(); tlbVa = -1; fetchPaBase = -1n; fetchPage = null; }
+  function flushTlb() { tlb.clear(); tlbVa = -1; fetchPaBase = -1n; fetchPage = null; if (jitVa) jitVa.clear(); }
   function translate(va) {
     const key = Number(va >> 12n);              // numeric key (was a string: slow)
     if (key === tlbVa) return tlbPa + (va & 0xFFFn);
@@ -495,13 +496,15 @@ function createMachine(onUart, onLog) {
   // does not cover; the interpreter executes that one. Faults stay precise: before each memory
   // access the block publishes the instruction's PC and the executed count. Blocks are keyed by
   // the physical address of their first instruction and dropped when their code page is written.
-  let jitOn = false; const jitCache = new Map(); const jitPages = new Set(); let jitStats = { compiled: 0, blocks: 0, insns: 0, fallbacks: 0 };
+  let jitOn = false; const jitVa = new Map(); const jitCache = new Map(); const jitPages = new Set(); let jitStats = { compiled: 0, blocks: 0, insns: 0, fallbacks: 0 };
   function jitInvalidatePA(pa) { const pg = Number(pa >> 12n); if (jitPages.has(pg)) { for (const k of jitCache.keys()) if (Math.floor(k / 4096) === pg) jitCache.delete(k); jitPages.delete(pg); } }
   const J = {
     get sp() { return sp; }, set sp(v) { sp = v; },
     getReg, setReg, readMem, writeMem, shiftReg, condHolds, flagsAdd, flagsSub, flagsLogic, decodeBitmask, pacStrip,
     setNZCV(n, z, c, v) { N = n; Z = z; C = c; V = v; },
-    at(p, k) { pc = p; icount += k; },          // publish PC of the instruction about to touch memory
+    at(p, k) { pc = p; icount = J.ic0 + k; },  // publish PC and executed count before a memory access / generic step
+    x(w) { const ok = stepBody(w); return ok; },  // run one pre-fetched instruction through the interpreter (bumps icount)
+    p() { return pc; },
   };
   function jitCompile(startPc, startPa) {
     const lines = []; let p = startPc, pa = startPa, n = 0, ended = false;
@@ -511,7 +514,7 @@ function createMachine(onUart, onLog) {
       const o = Number(pa & 0xFFFn);
       const w = (page[o] | (page[o + 1] << 8) | (page[o + 2] << 16) | (page[o + 3] << 24)) >>> 0;
       const code = jitInsn(w, p, n);
-      if (code === null) break;
+      if (code === null) { if (createMachine.jitMiss) createMachine.jitMiss(w); break; }
       lines.push(code.body); n++;
       if (code.ends) ended = true;
       p += 4n; pa += 4n;
@@ -613,28 +616,47 @@ function createMachine(onUart, onLog) {
       return { body: `c.pc=(((R(${rd},false)>>${bit}n)&1n)${nz ? "!==" : "==="}0n)?${H(ipc + imm * 4n)}:${H(next)};return ${n + 1};`, ends: true };
     }
     if (((insn & 0xFFFFFC1F) >>> 0) === 0xD65F0000) return { body: `c.pc=R(${rn},false);return ${n + 1};`, ends: true };   // RET
-    return null;
+    // Generic: execute through the interpreter with the pre-fetched word (no fetch/translate/lookup).
+    // The block ends after it when it is a system/exception-class instruction or when it moved PC.
+    const sys = ((insn >>> 24) === 0xD5) || ((insn >>> 24) === 0xD4) || ((insn & 0xFFFE0000) >>> 0) === 0x00200000 || ((insn >>> 25) === 0x6B);
+    return { body: `{c.at(${H(ipc)},${n});if(!c.x(${insn >>> 0}))return -${n + 1};if(c.p()!==${H(next)}${sys ? "||true" : ""}){c.pc=c.p();return ${n + 1};}}`, ends: sys, generic: true };
   }
   // Run one compiled block if one exists (or can be built) at pc. Returns instructions executed,
   // or 0 when the interpreter must take this instruction.
   function jitRun() {
     if (inGL || breakpoints.size) return 0;
+    const vk = Number(pc & 0xFFFFFFFFFFFn);
+    // Interrupt timing identical to the interpreter: no block may run across a point where an
+    // unmasked timer could fire, nor while an unmasked IRQ is already pending.
+    if (daif !== 0x3C0 && ((!(daif & 0x40) && (icount + idleSkip) + 64 >= fireAtVt) || (!(daif & 0x80) && irqPin))) return 0;
+    let fn;
+    const hit = jitVa.get(vk);
+    if (hit !== undefined && hit.va === pc) fn = hit.fn;
+    else {
     let pa;
     if (mmuOn) { accessFetch = true; try { pa = translate(pc); } catch (e) { pa = null; } finally { accessFetch = false; } if (pa === null) return 0; }
     else pa = pc;
     if (!isRam(pa)) return 0;
     const key = Number(pa);
-    let fn = jitCache.get(key);
+    // Blocks embed virtual-address constants, so a block is valid only for the VA it was built at:
+    // each PA slot holds the variants seen at different VAs (identity map vs kernel map, aliases).
+    let slot = jitCache.get(key);
+    if (slot !== undefined) { for (const f of slot) if (f.va === pc) { fn = f.fn; break; } }
     if (fn === undefined) {
-      fn = jitCompile(pc, pa); jitCache.set(key, fn); jitPages.add(Number(pa >> 12n));
+      fn = jitCompile(pc, pa); if (slot === undefined) { slot = []; jitCache.set(key, slot); }
+      slot.push({ va: pc, fn }); jitPages.add(Number(pa >> 12n));
+      const pg = pageFor(pa, false); if (pg) pg.jit = true;
       if (fn) jitStats.compiled++;
+    }
+    jitVa.set(vk, { va: pc, fn });
     }
     if (!fn) { jitStats.fallbacks++; return 0; }
     const startIc = icount;
-    J.k = 0; J.pc = pc;
+    J.k = 0; J.pc = pc; J.ic0 = startIc;
     inStep = true;
     try {
       const k = fn(J);
+      if (k < 0) { jitStats.blocks++; return Math.max(1, icount - startIc); }   // interpreter stopped inside the block: pc/icount/status are its own
       pc = J.pc; icount = startIc + k; jitStats.blocks++; jitStats.insns += k;
       return k;
     } catch (e) {
@@ -665,9 +687,9 @@ function createMachine(onUart, onLog) {
       throw e;
     } finally { inStep = false; }
   }
-  function stepBody() {
+  function stepBody(forced) {
     pcRing[pcRingIdx] = pc; pcRingIdx = (pcRingIdx + 1) & 63;
-    const insn = fetchInsn();
+    const insn = forced !== undefined ? forced : fetchInsn();
     if (insn === null) return false;             // fetch faulted (translation) — stop here
     if (status === "trap") return false;
     icount++;
@@ -2249,6 +2271,11 @@ function createMachine(onUart, onLog) {
     get mmuOn() { return mmuOn; },
     addDevice(d) { devices.push(d); },
     setIrqPin(b) { irqPin = !!b; },
+    setJit(on) { jitOn = !!on; jitCache.clear(); jitPages.clear(); },
+    get jitStats() { return jitStats; },
+    jitCompileOne(word, at) { return jitInsn(word >>> 0, BigInt(at), 0); },
+    jitRun, jitCache,
+    get nzcv() { return (N << 3) | (Z << 2) | (C << 1) | V; },
     setTicksPerInsn(n) { tpi = BigInt(n); recomputeTimer(); },
     get daif() { return daif; },
     get asyncExceptions() { return asyncCount; },
@@ -2276,6 +2303,7 @@ function createMachine(onUart, onLog) {
           if (!(daif & 0x40) && (icount + idleSkip) >= fireAtVt && deliverAsync("fiq")) { /* FIQ taken */ }
           else if (!(daif & 0x80) && irqPin) deliverAsync("irq");
         }
+        if (jitOn) { const k = jitRun(); if (k > 0) { n += k; continue; } }
         if (!step()) break;
         n++;
       }

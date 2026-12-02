@@ -8,6 +8,7 @@ function machine(onUart) {
   const m = E.createMachine(onUart, () => {});
   B.bootKernel(m, fs.readFileSync(KC), () => {});
   m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK);
+  if (process.env.JIT) m.setJit(true);
   return m;
 }
 function runTo(m, n, tick) { let last = m.icount; while (m.icount < n && m.status === 'ready') { m.run(Math.min(2000000, n - m.icount)); if (tick && m.icount - last >= 50e6) { last = m.icount; tick(m); } } }
