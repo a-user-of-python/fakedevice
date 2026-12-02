@@ -1818,12 +1818,15 @@
     ]
   },
   "iopModel": {
-    "note": "The ANS2 IOP is played by the emulator (no firmware). mailboxIrq = ans interrupts[2] (the index AppleA7IOP registers).",
+    "note": "The ANS2 IOP is played by the emulator (no firmware). mailboxIrq = outbox (IOP->AP) not-empty = ans interrupts[2] = AIC 419, the line AppleA7IOP unmasks.",
     "node": "ans",
     "mailboxIrq": 419,
     "appEps": [
       32,
       33
-    ]
+    ],
+    "a2iCtrl": 33032,
+    "i2aCtrl": 33036,
+    "regNames": "from RTBuddy's own debug dump: IDLE_STATUS 0x8000, MAILBOX_SET 0x8100, MAILBOX_CLR 0x8104, INBOX_CTRL 0x8108 (AP->IOP), OUTBOX_CTRL 0x810c (IOP->AP)"
   }
 }

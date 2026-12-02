@@ -45,7 +45,7 @@ function makeAIC(m, base, size, nIrq, log) {
     },
     reads: 0, writes: 0,
     read(off) {
-      off = Number(off); dev.reads++; if (!dev.rl) dev.rl = []; if (dev.rl.length < 40) dev.rl.push(off.toString(16));
+      off = Number(off); dev.reads++; dev.rh = dev.rh || new Map(); dev.rh.set(off.toString(16), (dev.rh.get(off.toString(16)) || 0) + 1);
       if (off === 0x0004) return BigInt(nIrq);
       if (off === 0x2000) return 0n;                    // WHOAMI: cpu 0
       if (off === 0x2004) {                             // EVENT (+ auto-mask)
@@ -53,7 +53,7 @@ function makeAIC(m, base, size, nIrq, log) {
         if (ipi) { const which = ipi & 1 ? 1 : 2; st.ipiMask |= which; update(); return BigInt((4 << 16) | which); }
         const irq = pendingHw();
         if (irq < 0) return 0n;
-        st.mask[irq >> 5] |= 1 << (irq & 31); update();
+        st.mask[irq >> 5] |= 1 << (irq & 31); update(); dev.ev = dev.ev || new Map(); dev.ev.set(irq, (dev.ev.get(irq) || 0) + 1);
         return BigInt((1 << 16) | irq);
       }
       if (off === 0x2024 || off === 0x2028) return BigInt(st.ipiMask);
@@ -143,6 +143,8 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   const q = [];                                  // IOP -> AP messages: [msg, ep]
   const log = []; const regs = new Map();
   const appEps = opts.appEps || [0x20, 0x21];
+  // Control-register offsets (pack data): ascwrap-v2 polls 0x810c, one generation below M1's 0x8110/0x8114.
+  const A2I_CTRL = opts.a2iCtrl ?? 0x8110, I2A_CTRL = opts.i2aCtrl ?? 0x8114;
   const L = (...a) => { log.push(a); if (log.length > 4096) log.shift(); };
   const T = (type, rest = 0n) => (BigInt(type) << 52n) | rest;
   const push = (msg, ep) => { q.push([msg, BigInt(ep)]); L('i2a', msg.toString(16), ep); aic.raise(irq, 1); };
@@ -151,7 +153,8 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
     L('a2i', msg.toString(16), Number(ep));
     if (ep !== 0n) return;                                                    // app endpoints: later
     const type = Number((msg >> 52n) & 0xFFn);
-    if (type === 2) {                                                         // HELLO_REPLY -> EPMAP
+    if (type === 8) { if (((msg >> 51n) & 1n) && opts.pwrAckAfterEpmap !== false) push(T(7, 0x20n), 0); }   // EPMAP reply (final) -> IOP reports power ON (H-PWRACK)
+    else if (type === 2) {                                                    // HELLO_REPLY -> EPMAP
       let bitmap = 0n; for (const e of appEps) bitmap |= 1n << BigInt(e - 32);
       push(T(8, (1n << 51n) | (1n << 32n) | bitmap), 0);                      // base 1 (eps 32..63), LAST
     } else if (type === 6) push(T(7, msg & 0xFFFFn), 0);                      // IOP power state ack
@@ -163,10 +166,10 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
       off = Number(off);
       let v = 0n;
       if (off === 0x44) v = 0x10n;
-      else if (off === 0x8110) v = 1n << 17n;                                 // A2I: empty (consumed at once)
-      else if (off === 0x8114) v = q.length ? 0n : (1n << 17n);
+      else if (off === A2I_CTRL) v = (1n << 17n) | ((regs.get(off) || 0n) & 1n);                        // inbox: empty (consumed at once)
+      else if (off === I2A_CTRL) v = (q.length ? BigInt(Math.min(q.length, 15)) << 20n : (1n << 17n)) | ((regs.get(off) || 0n) & 1n);   // outbox: count 23:20, EMPTY 17, enable 0 (AppleA7IOP read path)
       else if (off === 0x8830) v = q.length ? q[0][0] : 0n;
-      else if (off === 0x8838) { v = q.length ? q[0][1] : 0n; if (q.length) { q.shift(); if (!q.length) aic.raise(irq, 0); } }
+      else if (off === 0x8838) { v = q.length ? (q[0][1] | (BigInt(Math.min(q.length, 15)) << 52n)) : 0n; if (q.length) { q.shift(); if (!q.length) aic.raise(irq, 0); } }   // RECV1: ep | remaining count in bits 55:52 (word-3 bits 23:20)
       else v = regs.get(off) || 0n;
       L('r', off.toString(16), v.toString(16)); return v;
     },

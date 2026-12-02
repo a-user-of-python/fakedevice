@@ -368,3 +368,28 @@ data or device-model reset values in the pack; no kernel state is touched.
 - running=1 restored on iop-ans-nub. Predicted signature: no controller-start crash;
   RTBuddy proceeds to the IOP.
 - Result: (pending)
+- Result: MET (H-XPAGE). With running=1 there's no corruption, RTBuddy logs
+  "RTBuddy(ANS2): Resuming...", and **the first-ever accesses to the ANS
+  registers** happen (the frontier-49 signature predicted in HANDOFF.md).
+
+## Frontier H-MBOX* / H-PWRACK — the RTKit handshake completes
+
+Each step was diagnosed from the kernel's own code or RTBuddy's own debug dump.
+Each hypothesis and its predicted signature were logged before the run.
+- Register map from RTBuddy's panic dump: IDLE_STATUS 0x8000, MAILBOX_SET
+  0x8100, MAILBOX_CLR 0x8104, INBOX_CTRL 0x8108 (AP→IOP), OUTBOX_CTRL 0x810C
+  (IOP→AP). Send 0x8800/0x8808, receive 0x8830/0x8838.
+- From AppleA7IOPV2::_getOutboxEmpty: EMPTY = bit 17, bits 18–19 = error.
+  From the receive routine (0xFFFFFFF008397F30): pending count in bits 23:20
+  of OUTBOX_CTRL. Each message's RECV1 upper word bits 23:20 = messages
+  remaining (the loop stops at 1). The AP writes bit 0 to enable the interrupt.
+- Mailbox interrupt: AIC 419 (ans interrupts[2]), the line AppleA7IOP unmasks
+  (416 was tried and rejected).
+- H-PWRACK: an IOP resuming from iBoot reports power ON (type 7, 0x20) after the
+  final EPMAP reply (bit 51 = LAST).
+- Result: the full handshake runs: HELLO(v11) → HELLO_REPLY → EPMAP(eps 0x20,
+  0x21) → EPMAP reply → IOP_PWR_ACK 0x20 → AP_PWR_STATE 0x20 → ack. The console
+  shows `AppleANS2NVMeController::start::394: Found the ANS2Endpoint1`, and there's
+  no panic through 850M instructions.
+- Next: the ANS2 endpoint protocol and NVMe controller registers (ans reg window 3,
+  0x27ACC0000), then serving the rootfs image read-only.
