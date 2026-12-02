@@ -445,3 +445,28 @@ Each hypothesis and its predicted signature were logged before the run.
   (mainline Linux apple nvme as behaviour reference), the admin commands
   (Identify controller/namespace, create I/O queues, features), then
   read-only I/O against the rootfs image.
+
+## Frontier H-NVME / H-INTMS — the kernel enumerates the emulated SSD
+
+- devices.js makeNvme: an NVMe controller in ans window 3 (0x27ACC0000).
+  Registers: CAP/VS/CC/CSTS/AQA/ASQ/ACQ, doorbells, INTMS/INTMC, Apple linear-SQ
+  doorbells. Admin commands: Identify ctrl/ns/list, features, create I/O CQ/SQ,
+  log page, vendor accept. I/O: reads from a read-only backing (zeros without
+  an image); writes refused. Completions are written to guest RAM with the phase
+  bit; level IRQ on AIC 422 (ans nvme-interrupt-idx 4). Pack: nvmeModel.
+- First run: IRQ storm on 422. The driver masks via INTMS and expects the
+  line to drop. H-INTMS: line = completions pending AND NOT masked. MET.
+- Kernel-side setup observed: linear-SQ/NVMMU programming (0x24xxx; TCB bases
+  0x28108/0x28110, 0x28100 = 0x3F; TCB invalidate 0x28118 + status 0x28120 per
+  command), AQA/ASQ/ACQ, CC = 0x460001, then the admin sequence: Identify ctrl,
+  Set Features(7), Create IO CQ, Create IO SQ, Identify ctrl, Identify ns 1–7.
+  Console:
+    nvme: Vendor ID 0x106b / Model "APPLE SSD AP0128N (emulated)" /
+    Serial FAKEDEVICE0000000001 / Found 7 namespaces / nsid[1..7] as nstype[0]
+- Stop: `CreateEmbeddedBlockDevice: Start failure for NS 255` (Apple's NVRAM
+  namespace: fNVRAMSize 0) → Initialize Controller Failed → cleanup panic
+  (PPL I/O unmap of 0x27ACE8000).
+- Next: Apple's vendor-specific Identify fields (namespace types, NVRAM
+  namespace/size, NAND geometry: "S3E A0 Invalid 1x slc 1D 0 plane 0GB"),
+  then I/O reads backed by the rootfs image (not in this container: fetch the
+  18H17 rootfs from the IPSW and prepare it per ROOTFS-PREP).

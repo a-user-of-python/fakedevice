@@ -1828,11 +1828,6 @@
     "a2iCtrl": 33032,
     "i2aCtrl": 33036,
     "regNames": "from RTBuddy's own debug dump: IDLE_STATUS 0x8000, MAILBOX_SET 0x8100, MAILBOX_CLR 0x8104, INBOX_CTRL 0x8108 (AP->IOP), OUTBOX_CTRL 0x810c (IOP->AP)",
-    "windowResets": {
-      "ans#3": {
-        "4864": "0xde71ce55"
-      }
-    },
     "windowResetsNote": "ans#3 (NVMe block) +0x1300 = ANS BOOT_STATUS; 0xde71ce55 = BOOT_STATUS_OK (mainline Linux apple nvme)."
   },
   "omitProps": {
@@ -1845,5 +1840,24 @@
   "timing": {
     "note": "Virtual timer ticks (24 MHz CNTFRQ) charged per executed instruction. 41 (the historical value) made 60 s of kernel time ~35M instructions; sleeping waits are covered by WFI idle-skip.",
     "ticksPerInsn": 4
+  },
+  "nvmeModel": {
+    "note": "ANS2 NVMe block (ans reg window 3). irq = ans interrupts[nvme-interrupt-idx 4] = AIC 422. namespaces from the ans 'namespaces' property. ns1 = the system volume (rootfs image, 4 KiB blocks), read-only.",
+    "node": "ans",
+    "regIndex": 3,
+    "irq": 422,
+    "namespaces": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "blocks": 2071238,
+    "resets": {
+      "4864": "0xde71ce55"
+    }
   }
 }

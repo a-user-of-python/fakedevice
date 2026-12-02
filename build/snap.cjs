@@ -17,6 +17,7 @@ function report(m) {
   if (m.dev && m.dev.iop) console.log('IOP log:\n' + m.dev.iop.log.filter((e, i, a) => !(e[0] === 'r' && i > 0 && a[i - 1][0] === 'r' && a[i - 1][1] === e[1])).slice(0, 80).map(e => e.join(' ')).join('\n'));
   for (const [k, d] of Object.entries(m.dev || {})) {
     if (k === 'iop') continue;
+    if (k === 'nvme') { console.log('NVMe log:\n' + d.log.filter((e, i, a) => !(e[0] === 'r' && i > 0 && a[i - 1][0] === 'r' && a[i - 1][1] === e[1])).slice(0, 120).map(e => e.join(' ')).join('\n')); continue; }
     if (d.log && d.log.length) console.log('DEV', k, d.log.length, 'accesses; first:', d.log.slice(0, 12).map(e => e[0] + ' +0x' + e[1].toString(16) + '=' + e[3].toString(16)).join(' '));
     if (d.unknown && d.unknown.size) console.log('DEV', k, 'unmodelled:', [...d.unknown].slice(0, 20).map(e => e.join(':')).join(' '));
   }
