@@ -153,7 +153,7 @@
   },
   "bootArgs": {
     "bootFlags": "0x0",
-    "commandLine": "-v debug=0xa serial=3",
+    "commandLine": "-v debug=0xa serial=3 cpus=1",
     "layout": {
       "bootFlags": 1136,
       "commandLine": 108,
@@ -1791,6 +1791,12 @@
         "name": "voltage-states11-sram",
         "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
       }
+    ]
+  },
+  "omitNodes": {
+    "note": "Mirrored nodes deliberately left out of the ADT: hardware this fake machine does not provide. clpc: the CPU performance controller; its power map needs real silicon DVFM characterisation (the iBoot DVFM tables here are synthesized).",
+    "paths": [
+      "pmgr/clpc"
     ]
   }
 }
