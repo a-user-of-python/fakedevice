@@ -333,3 +333,23 @@ data or device-model reset values in the pack; no kernel state is touched.
   enabled (no MASK_CLR 0x41b4). Nobody listens on the mailbox yet.
 - Next: follow RTBuddy's pending power transition to what is meant to
   complete it.
+
+## Frontier H-RUNNING / H-PRELOADED — how iBoot hands the IOP over
+
+- RTBuddy's config routine (0xFFFFFFF0083A60FC) reads rtb_* boot-args and nub
+  properties: disable, power-managed, dont-power-on, stand-alone,
+  no-shutdown, watchdog-enable, timeout, pre-loaded (→ cfg+76), running
+  (→ cfg+77), no-firmware-service, asc-dram-mask, sram-index, … Without
+  pre-loaded/running, setPowerState(2) defers the boot (kIOReturnNotReady
+  path) and waits for a firmware service that, for ANS, never comes.
+- H-RUNNING (pre-loaded=1 + running=1 on iop-ans-nub): behaviour changes.
+  AppleANS2NVMeController::start now runs earlier (~616M) and takes a data abort
+  in IOService::getProvider on RTBuddy's service: the parent registry object
+  has a zero vtable word (0xFFFFFFE4CCAB0000). Panic backtrace taken by
+  frame-pointer walk: 0x80911244 ← 0x808F018 ← 0x80977D0 ← 0x94497D4
+  (controller start). The mailbox is still never read.
+- H-PRELOADED (pre-loaded only): no crash, same deferred behaviour as before.
+  Kept as the committed state.
+- Next: with running=1, find what replaces or frees RTBuddy's service before the
+  controller uses it (RTBuddy takeover path vs an emulator memory fault). Then
+  the IOP model's HELLO/EPMAP handshake.
