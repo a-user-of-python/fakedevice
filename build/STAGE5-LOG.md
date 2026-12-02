@@ -428,3 +428,20 @@ Each hypothesis and its predicted signature were logged before the run.
   ratio (pack data), relying on WFI idle-skip for sleeping waits. It needs a full
   re-validation of the boot (the 41 came from early frontiers). Then the NVMe
   command model (admin Identify, linear SQ / NVMMU TCBs, I/O reads).
+
+## Frontier H-CLOCK — instruction-to-time ratio
+
+- Hypothesis (logged before the run): timer ticks per instruction becomes pack data
+  (timing.ticksPerInsn) and moves from 41 to 4 (60 s ≈ 360M instructions);
+  sleeping waits still skip ahead via WFI idle-skip.
+- Result: MET. Clean boot to 1.8B: the wall-time step passes, and the NVMe
+  driver reaches controller init. It reads NVMe CAP (+0x0/+0x4 of ans#3) = 0,
+  SetNVMeProperties fails (0xE00002C9), `InitializeController Failed`. The
+  cleanup path panics:
+  "pmap_remove_range_options: attempt to remove mapping of writable
+  PPL-protected I/O address 0x27ace8000" (the error path itself).
+- Next: the NVMe controller model in ans#3. Registers (CAP, VS, CC, CSTS,
+  AQA, ASQ, ACQ, doorbells), Apple's linear submission queue + NVMMU TCBs
+  (mainline Linux apple nvme as behaviour reference), the admin commands
+  (Identify controller/namespace, create I/O queues, features), then
+  read-only I/O against the rootfs image.

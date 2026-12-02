@@ -380,10 +380,11 @@ function createMachine(onUart, onLog) {
   // CNTVCT_EL0 (791 read sites in this kernelcache; CNTVOFF_EL0 is 0 on this
   // fake machine, so virtual count == physical count). One tick = 41ns of
   // CNTFRQ time per retired instruction, matching the old CNTPCT fake.
-  const ticksNow = () => BigInt(icount + idleSkip) * 41n;
+  let tpi = 41n;                               // timer ticks per instruction (pack: timing.ticksPerInsn)
+  const ticksNow = () => BigInt(icount + idleSkip) * tpi;
   function recomputeTimer() {
     const ctl = sysregs.get("3,3,14,3,1") || 0n;
-    fireAtVt = (cntvDeadline !== null && (ctl & 3n) === 1n) ? Number((cntvDeadline + 40n) / 41n) : Infinity;
+    fireAtVt = (cntvDeadline !== null && (ctl & 3n) === 1n) ? Number((cntvDeadline + tpi - 1n) / tpi) : Infinity;
   }
   // Asynchronous exception entry (IRQ / FIQ), current EL. ELR = the instruction not yet executed.
   function deliverAsync(kind) {
@@ -2087,6 +2088,7 @@ function createMachine(onUart, onLog) {
     get mmuOn() { return mmuOn; },
     addDevice(d) { devices.push(d); },
     setIrqPin(b) { irqPin = !!b; },
+    setTicksPerInsn(n) { tpi = BigInt(n); recomputeTimer(); },
     get daif() { return daif; },
     get asyncExceptions() { return asyncCount; },
     get idleSkip() { return idleSkip; },

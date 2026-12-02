@@ -1841,5 +1841,9 @@
       "function-spi0_sclk_config",
       "function-spi0_mosi_config"
     ]
+  },
+  "timing": {
+    "note": "Virtual timer ticks (24 MHz CNTFRQ) charged per executed instruction. 41 (the historical value) made 60 s of kernel time ~35M instructions; sleeping waits are covered by WFI idle-skip.",
+    "ticksPerInsn": 4
   }
 }
