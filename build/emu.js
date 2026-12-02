@@ -486,6 +486,167 @@ function createMachine(onUart, onLog) {
     const o = Number(pa & 0xFFFn);
     return (fetchPage[o] | (fetchPage[o + 1] << 8) | (fetchPage[o + 2] << 16) | (fetchPage[o + 3] << 24)) >>> 0;
   }
+
+  // ================= JIT v1 (block translator to JavaScript) =================
+  // Each basic block (a run of covered instructions inside one 4 KiB code page) is compiled once
+  // into a JavaScript function; V8 turns that into native code. Semantics come from the same
+  // helpers the interpreter uses (getReg/setReg/readMem/writeMem/flags*/shiftReg/condHolds/
+  // decodeBitmask), so only dispatch is replaced. A block stops before the first instruction it
+  // does not cover; the interpreter executes that one. Faults stay precise: before each memory
+  // access the block publishes the instruction's PC and the executed count. Blocks are keyed by
+  // the physical address of their first instruction and dropped when their code page is written.
+  let jitOn = false; const jitCache = new Map(); const jitPages = new Set(); let jitStats = { compiled: 0, blocks: 0, insns: 0, fallbacks: 0 };
+  function jitInvalidatePA(pa) { const pg = Number(pa >> 12n); if (jitPages.has(pg)) { for (const k of jitCache.keys()) if (Math.floor(k / 4096) === pg) jitCache.delete(k); jitPages.delete(pg); } }
+  const J = {
+    get sp() { return sp; }, set sp(v) { sp = v; },
+    getReg, setReg, readMem, writeMem, shiftReg, condHolds, flagsAdd, flagsSub, flagsLogic, decodeBitmask, pacStrip,
+    setNZCV(n, z, c, v) { N = n; Z = z; C = c; V = v; },
+    at(p, k) { pc = p; icount += k; },          // publish PC of the instruction about to touch memory
+  };
+  function jitCompile(startPc, startPa) {
+    const lines = []; let p = startPc, pa = startPa, n = 0, ended = false;
+    const H = v => "0x" + v.toString(16) + "n";
+    while (n < 64 && !ended && (pa & 0xFFFn) <= 4092n) {
+      const page = pageFor(pa, false); if (!page) break;
+      const o = Number(pa & 0xFFFn);
+      const w = (page[o] | (page[o + 1] << 8) | (page[o + 2] << 16) | (page[o + 3] << 24)) >>> 0;
+      const code = jitInsn(w, p, n);
+      if (code === null) break;
+      lines.push(code.body); n++;
+      if (code.ends) ended = true;
+      p += 4n; pa += 4n;
+    }
+    if (n === 0) return null;
+    const src = "const R=c.getReg,W=c.setReg,M=c.readMem,S=c.writeMem;\n" + lines.join("\n") + (ended ? "" : "\nc.pc=" + H(p) + ";") + "\nreturn " + n + ";";
+    let fn; try { fn = new Function("c", src); } catch (e) { onLog("jit compile error at 0x" + startPc.toString(16) + ": " + e.message); return null; }
+    fn.n = n; fn.src = src; return fn;
+  }
+  // One instruction -> JS statement(s). n = index within the block (instructions before it).
+  // Returns null when not covered (the block ends before it).
+  function jitInsn(insn, ipc, n) {
+    const rd = insn & 31, rn = (insn >> 5) & 31, rm = (insn >> 16) & 31;
+    const sf = (insn >>> 31) & 1, bits = sf ? 64 : 32, wm = sf ? "0xFFFFFFFFFFFFFFFFn" : "0xFFFFFFFFn";
+    const H = v => "0x" + (BigInt.asUintN(64, BigInt(v))).toString(16) + "n";
+    const next = ipc + 4n;
+    if (insn === 0xD503201F) return { body: "" };                                                         // NOP
+    // ADD/SUB immediate
+    if (((insn >>> 23) & 0x3F) === 0x22) {
+      const op = (insn >>> 30) & 1, S = (insn >>> 29) & 1, sh = (insn >> 22) & 1;
+      const imm = BigInt((insn >> 10) & 0xFFF) << (sh ? 12n : 0n);
+      if (op === 0) return { body: `{const a=R(${rn},true)&${wm};const r=(a+${H(imm)})&${wm};` + (S ? `c.flagsAdd(a,${H(imm)},r,${bits});W(${rd},r,false);}` : `W(${rd},r,true);}`) };
+      return { body: `{const a=R(${rn},true)&${wm};const r=(a-${H(imm)})&${wm};` + (S ? `c.flagsSub(a,${H(imm)},r,${bits});W(${rd},r,false);}` : `W(${rd},r,true);}`) };
+    }
+    // MOVN/MOVZ/MOVK
+    if (((insn >>> 23) & 0x3F) === 0x25) {
+      const opc = (insn >>> 29) & 3, hw = BigInt(((insn >> 21) & 3) * 16), imm = BigInt((insn >> 5) & 0xFFFF);
+      if (opc === 2) return { body: `W(${rd},${H((imm << hw) & (sf ? 0xFFFFFFFFFFFFFFFFn : 0xFFFFFFFFn))},false);` };
+      if (opc === 0) return { body: `W(${rd},${H((~(imm << hw)) & (sf ? 0xFFFFFFFFFFFFFFFFn : 0xFFFFFFFFn))},false);` };
+      if (opc === 3) return { body: `W(${rd},((R(${rd},false)&~${H(0xFFFFn << hw)})|${H(imm << hw)})&${wm},false);` };
+      return null;
+    }
+    // ADR / ADRP
+    if ((insn & 0x1F000000) === 0x10000000) {
+      const immlo = (insn >>> 29) & 3, immhi = (insn >> 5) & 0x7FFFF;
+      let imm = BigInt((immhi << 2) | immlo); if (imm & (1n << 20n)) imm -= 1n << 21n;
+      const v = (insn >>> 31) ? ((ipc & ~0xFFFn) + (imm << 12n)) : (ipc + imm);
+      return { body: `W(${rd},${H(v)},false);` };
+    }
+    // Logical (shifted register): AND/BIC/ORR/ORN/EOR/EON/ANDS/BICS
+    if ((insn & 0x1F000000) === 0x0A000000) {
+      const opc = (insn >>> 29) & 3, Nn = (insn >> 21) & 1, type = (insn >> 22) & 3, amt = (insn >> 10) & 63;
+      if (!sf && amt > 31) return null;
+      const b = `c.shiftReg(R(${rm},false)&${wm},${type},${amt},${bits})`;
+      const bb = Nn ? `(~${b})&${wm}` : b;
+      const a = `(R(${rn},false)&${wm})`;
+      const expr = opc === 0 || opc === 3 ? `(${a}&${bb})` : opc === 1 ? `(${a}|${bb})` : `(${a}^${bb})`;
+      if (opc === 3) return { body: `{const r=${expr}&${wm};c.flagsLogic(r,${bits});if(${rd}!==31)W(${rd},r,false);}` };
+      return { body: `W(${rd},${expr}&${wm},false);` };
+    }
+    // ADD/SUB (shifted register)
+    if ((insn & 0x1F200000) === 0x0B000000) {
+      const op = (insn >>> 30) & 1, S = (insn >>> 29) & 1, type = (insn >> 22) & 3, amt = (insn >> 10) & 63;
+      if (type === 3 || (!sf && amt > 31)) return null;
+      const a = `(R(${rn},false)&${wm})`, b = `(c.shiftReg(R(${rm},false)&${wm},${type},${amt},${bits})&${wm})`;
+      if (op === 0) return { body: `{const a=${a},b=${b};const r=(a+b)&${wm};` + (S ? `c.flagsAdd(a,b,r,${bits});` : "") + `W(${rd},r,false);}` };
+      return { body: `{const a=${a},b=${b};const r=(a-b)&${wm};` + (S ? `c.flagsSub(a,b,r,${bits});` : "") + `W(${rd},r,false);}` };
+    }
+    // LDR/STR (unsigned immediate), integer, sizes 8/16/32/64, no sign-extending loads
+    if ((insn & 0x3B000000) === 0x39000000 && ((insn >> 26) & 1) === 0) {
+      const size = (insn >>> 30) & 3, opc = (insn >> 22) & 3, bytes = 1 << size;
+      if (opc > 1) return null;
+      const off = BigInt(((insn >> 10) & 0xFFF) * bytes);
+      const addr = `(R(${rn},true)+${H(off)})&0xFFFFFFFFFFFFFFFFn`;
+      if (opc === 1) return { body: `c.at(${H(ipc)},${n + 1});W(${rd},M(${addr},${bytes}),false);c.k=${n + 1};`, mem: 1 };
+      return { body: `c.at(${H(ipc)},${n + 1});S(${addr},R(${rd},false),${bytes});c.k=${n + 1};`, mem: 1 };
+    }
+    // LDP/STP 64-bit / 32-bit integer: post (001), offset (010), pre (011)
+    if ((insn & 0x7A000000) === 0x28000000 && ((insn >> 26) & 1) === 0) {
+      const opc = (insn >>> 30) & 3, L = (insn >> 22) & 1, mode = (insn >>> 23) & 7;
+      if (opc === 1 || opc === 3 || mode < 1 || mode > 3) return null;
+      const size = opc === 2 ? 8 : 4, rt2 = (insn >> 10) & 31;
+      let imm = BigInt((insn >> 15) & 0x7F); if (imm & 0x40n) imm -= 0x80n; imm *= BigInt(size);
+      const base = `R(${rn},true)`;
+      let body = `{c.at(${H(ipc)},${n + 1});const b=${base};const ad=(b+${H(imm)})&0xFFFFFFFFFFFFFFFFn;const a0=${mode === 1 ? "b" : "ad"};`;
+      if (L) body += `const v1=M(a0,${size}),v2=M((a0+${size}n)&0xFFFFFFFFFFFFFFFFn,${size});W(${rd},v1,false);W(${rt2},v2,false);`;
+      else body += `const v1=R(${rd},false),v2=R(${rt2},false);S(a0,v1,${size});S((a0+${size}n)&0xFFFFFFFFFFFFFFFFn,v2,${size});`;
+      if (mode !== 2) body += `W(${rn},ad,true);`;
+      return { body: body + `c.k=${n + 1};}`, mem: 1 };
+    }
+    // Branches (end the block)
+    if (((insn >>> 26) & 0x1F) === 0x05) {                                                                 // B / BL
+      let imm = BigInt(insn & 0x3FFFFFF); if (imm & (1n << 25n)) imm -= 1n << 26n;
+      const t = ipc + imm * 4n;
+      return { body: ((insn >>> 31) ? `W(30,${H(next)},false);` : "") + `c.pc=${H(t)};return ${n + 1};`, ends: true };
+    }
+    if (((insn & 0xFF000010) >>> 0) === 0x54000000) {                                                     // B.cond
+      let imm = BigInt((insn >> 5) & 0x7FFFF); if (imm & (1n << 18n)) imm -= 1n << 19n;
+      return { body: `c.pc=c.condHolds(${insn & 15})?${H(ipc + imm * 4n)}:${H(next)};return ${n + 1};`, ends: true };
+    }
+    if ((insn & 0x7E000000) === 0x34000000) {                                                              // CBZ / CBNZ
+      let imm = BigInt((insn >> 5) & 0x7FFFF); if (imm & (1n << 18n)) imm -= 1n << 19n;
+      const nz = (insn >> 24) & 1;
+      return { body: `c.pc=((R(${rd},false)&${wm})${nz ? "!==" : "==="}0n)?${H(ipc + imm * 4n)}:${H(next)};return ${n + 1};`, ends: true };
+    }
+    if ((insn & 0x7E000000) === 0x36000000) {                                                              // TBZ / TBNZ
+      let imm = BigInt((insn >> 5) & 0x3FFF); if (imm & (1n << 13n)) imm -= 1n << 14n;
+      const bit = ((insn >>> 31) << 5) | ((insn >> 19) & 31), nz = (insn >> 24) & 1;
+      return { body: `c.pc=(((R(${rd},false)>>${bit}n)&1n)${nz ? "!==" : "==="}0n)?${H(ipc + imm * 4n)}:${H(next)};return ${n + 1};`, ends: true };
+    }
+    if (((insn & 0xFFFFFC1F) >>> 0) === 0xD65F0000) return { body: `c.pc=R(${rn},false);return ${n + 1};`, ends: true };   // RET
+    return null;
+  }
+  // Run one compiled block if one exists (or can be built) at pc. Returns instructions executed,
+  // or 0 when the interpreter must take this instruction.
+  function jitRun() {
+    if (inGL || breakpoints.size) return 0;
+    let pa;
+    if (mmuOn) { accessFetch = true; try { pa = translate(pc); } catch (e) { pa = null; } finally { accessFetch = false; } if (pa === null) return 0; }
+    else pa = pc;
+    if (!isRam(pa)) return 0;
+    const key = Number(pa);
+    let fn = jitCache.get(key);
+    if (fn === undefined) {
+      fn = jitCompile(pc, pa); jitCache.set(key, fn); jitPages.add(Number(pa >> 12n));
+      if (fn) jitStats.compiled++;
+    }
+    if (!fn) { jitStats.fallbacks++; return 0; }
+    const startIc = icount;
+    J.k = 0; J.pc = pc;
+    inStep = true;
+    try {
+      const k = fn(J);
+      pc = J.pc; icount = startIc + k; jitStats.blocks++; jitStats.insns += k;
+      return k;
+    } catch (e) {
+      if (e && e.__fault) {                                // fault inside the block: pc/icount already published
+        e.elr = pc;
+        if (deliverException(e)) { status = "ready"; return Math.max(1, icount - startIc); }
+        status = "trap"; trapInfo = "fault in JIT block at 0x" + pc.toString(16); return Math.max(1, icount - startIc);
+      }
+      throw e;
+    } finally { inStep = false; }
+  }
+
   function step() {
     curInsnPc = pc;
     inStep = true;

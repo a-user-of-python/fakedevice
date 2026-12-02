@@ -1859,5 +1859,12 @@
     "resets": {
       "4864": "0xde71ce55"
     }
+  },
+  "chosenBlobs": {
+    "note": "iBoot-provided /chosen NVRAM handoff: nvram-total-size and nvram-proxy-data (a 64 KiB CHRP image holding one free 0x7F partition: an empty NVRAM).",
+    "nvram-total-size": "00000100",
+    "nvram-proxy-data": {
+      "chrpEmpty": 65536
+    }
   }
 }

@@ -470,3 +470,27 @@ Each hypothesis and its predicted signature were logged before the run.
   namespace/size, NAND geometry: "S3E A0 Invalid 1x slc 1D 0 plane 0GB"),
   then I/O reads backed by the rootfs image (not in this container: fetch the
   18H17 rootfs from the IPSW and prepare it per ROOTFS-PREP).
+
+## Frontier H-NVRAM — iBoot's NVRAM handoff
+
+- /chosen nvram-total-size and nvram-proxy-data are zero in the IPSW template;
+  iBoot fills them. Hypothesis (logged before the run): 0x10000 bytes, with the proxy data an empty
+  CHRP NVRAM (one free 0x7F partition, header checksum per IODTNVRAM).
+  Pack: chosenBlobs (image generated in boot.js).
+- Result: MET. `AppleEmbeddedNVMeNVRAM::GetNVRAMSize: NVRAM size is 65536
+  bytes`; AppleANS2CGNVMeController finishes init (now listed among the
+  platform panic actions). Next stop: `panic: cannot find IOAESAccelerator`.
+  The storage stack needs the SoC AES engine (aes node + driver). Content
+  protection leads on to the SEP.
+
+## Performance — profile and JIT v1 (in progress)
+
+- Profile, 60M instructions of real boot (node --cpu-prof): stepBody decode/
+  dispatch 37%, translate 15%, fetchInsn 7%, read/writePhys+readMem/writeMem
+  ~14%, GC 4%, setReg 3%.
+- JIT v1 (emu.js): basic blocks (≤64 instructions, one 4 KiB page) compiled
+  to JavaScript functions over the interpreter's own helpers. Covers ADD/SUB
+  imm/reg, MOVZ/N/K, ADR/ADRP, logical reg, LDR/STR unsigned imm, LDP/STP
+  (x/w; offset/pre/post), B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ/RET. Precise faults
+  (PC + count published before each memory access); invalidation on code-page
+  writes. Off by default until differential tests pass.
