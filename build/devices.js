@@ -97,7 +97,7 @@ function makeLogged(name, base, size, initial) {
     read(off, sz) { const o = Number(off); const v = regs.get(o) || 0n; if (log.length < 4096) log.push(["r", o, sz, v]); return v; },
     write(off, val, sz) { const o = Number(off); regs.set(o, val); if (log.length < 4096) log.push(["w", o, sz, val]); },
     snapshot() { return { regs: [...regs], log: log.slice() }; },
-    restore(s) { regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); log.length = 0; log.push(...s.log); },
+    restore(s) { regs.clear(); for (const [k, v] of Object.entries(initial || {})) regs.set(Number(k), BigInt(v)); for (const [k, v] of s.regs) regs.set(k, v); log.length = 0; log.push(...s.log); },
   };
 }
 
@@ -202,7 +202,7 @@ function attachDevices(m, pack, log = () => {}) {
     }
     for (let i = 0; i + 16 <= b.length; i += 16) {
       const a = b.readBigUInt64LE(i), s = b.readBigUInt64LE(i + 8);
-      const d = makeLogged(n.name + "#" + (i / 16), armIoBase + a, s);
+      const d = makeLogged(n.name + "#" + (i / 16), armIoBase + a, s, ((pack.iopModel || {}).windowResets || {})[n.name + "#" + (i / 16)]);
       if (pack.iopModel && pack.iopModel.node === n.name && i === 0) d.claims = () => false;   // the IOP model owns window 0
       out[d.name] = d; m.addDevice(d);
     }

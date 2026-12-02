@@ -393,3 +393,20 @@ Each hypothesis and its predicted signature were logged before the run.
   no panic through 850M instructions.
 - Next: the ANS2 endpoint protocol and NVMe controller registers (ans reg window 3,
   0x27ACC0000), then serving the rootfs image read-only.
+
+## Frontier H-ANSBOOT — NVMe block boot status
+
+- After the handshake, AppleANS2NVMeController programs the SART (48
+  accesses), ANS window 4 (0x279000000: +0x1410/0x1420/0x1430 = 0x1000,
+  +0x8000 = 9, +0x1810 = 0x80, +0x8008 = 7, +0x8014 = 1) and windows 1/2, then
+  polls window 3 (0x27ACC0000, the NVMe block) at +0x1300.
+- Hypothesis (logged before the run): +0x1300 = ANS BOOT_STATUS, and the firmware reports
+  BOOT_STATUS_OK 0xde71ce55 (mainline Linux apple nvme). Pack data:
+  iopModel.windowResets.
+- Result: MET. One read, then
+  `AppleEmbeddedNVMeController::SetNamespacesStruct(): Obtained 7 namespaces from DT`
+  and `CreateDeviceInterrupt: ANS2 NVMe interrupt index - 0x4`.
+  The controller then goes quiet (no MMIO, no endpoint messages) through 1.1B.
+- Next: find what the controller waits on (thread trace from its start), then the
+  NVMe register model (CAP/CC/CSTS/AQA/ASQ/ACQ, Apple linear SQ + NVMMU TCBs) and
+  admin commands (identify), then I/O reads from the rootfs image.

@@ -1827,6 +1827,12 @@
     ],
     "a2iCtrl": 33032,
     "i2aCtrl": 33036,
-    "regNames": "from RTBuddy's own debug dump: IDLE_STATUS 0x8000, MAILBOX_SET 0x8100, MAILBOX_CLR 0x8104, INBOX_CTRL 0x8108 (AP->IOP), OUTBOX_CTRL 0x810c (IOP->AP)"
+    "regNames": "from RTBuddy's own debug dump: IDLE_STATUS 0x8000, MAILBOX_SET 0x8100, MAILBOX_CLR 0x8104, INBOX_CTRL 0x8108 (AP->IOP), OUTBOX_CTRL 0x810c (IOP->AP)",
+    "windowResets": {
+      "ans#3": {
+        "4864": "0xde71ce55"
+      }
+    },
+    "windowResetsNote": "ans#3 (NVMe block) +0x1300 = ANS BOOT_STATUS; 0xde71ce55 = BOOT_STATUS_OK (mainline Linux apple nvme)."
   }
 }
