@@ -514,3 +514,16 @@ Each hypothesis and its predicted signature were logged before the run.
   across the interrupt-driven part of the boot (>440M) is recorded.
 - Differential result (test_jit.cjs, the interpreter run for exactly the JIT block's instruction
   count): 8,001 sampled kernel words, 21,860 random-state cases, 0 mismatches.
+
+## Next frontier (recorded, not started): IOAESAccelerator
+
+- Panic after NVMe init: `cannot find IOAESAccelerator`. Driver:
+  AppleS8000AESAccelerator (IONameMatch aes,s8000). Real node /arm-io/aes:
+  reg 0x235008000 + 0x23D2D0000 (0x4000 each), interrupts 0x1C7, aes-version 3,
+  iommu-parent 0x59 = /arm-io/dart-sio/mapper-aes,
+  clock-gates 0x55 = /arm-io/sio/iop-sio-nub.
+- Chain to model: (1) DART (dart-sio) with real page-table walking for DMA;
+  (2) the SIO IOP: a second RTKit coprocessor (reuse the ANS IOP model:
+  mailbox map, handshake); (3) the AES engine (command FIFO, key slots,
+  DMA). The system volume itself is unencrypted on iOS 14, but the kernel
+  requires the service before continuing.
