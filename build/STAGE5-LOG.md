@@ -512,3 +512,5 @@ Each hypothesis and its predicted signature were logged before the run.
   WebAssembly backend with i64), not more dispatch work. Usage: JIT=1 for
   snap.cjs; m.setJit(true) in code. Off by default until a lockstep pass
   across the interrupt-driven part of the boot (>440M) is recorded.
+- Differential result (test_jit.cjs, the interpreter run for exactly the JIT block's instruction
+  count): 8,001 sampled kernel words, 21,860 random-state cases, 0 mismatches.
