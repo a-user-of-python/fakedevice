@@ -353,3 +353,18 @@ data or device-model reset values in the pack; no kernel state is touched.
 - Next: with running=1, find what replaces or frees RTBuddy's service before the
   controller uses it (RTBuddy takeover path vs an emulator memory fault). Then
   the IOP model's HELLO/EPMAP handshake.
+
+## Frontier H-XPAGE — page-crossing loads/stores
+
+- With running=1, RTBuddy's object (vtable 0xFFFFFFF00781D368) had only the
+  low 32 bits of its vtable pointer zeroed at ~589.7M. A watchpoint found the
+  writer: `stp x1, x1, [x3, #32]` at 0xFFFFFFF00995CB88 (a zeroing loop) storing
+  to 0x…70BFFC. The store crosses a page boundary, and the core wrote all
+  8 bytes to consecutive physical addresses after translating only the first
+  byte. The upper half landed in the next physical page: RTBuddy's object.
+- Fix (logged before the run): any access crossing a 4 KiB boundary is split per byte
+  and translated per byte. Targeted suites: test_emu, simd 30/30, mul 14/14,
+  simdx 30/30.
+- running=1 restored on iop-ans-nub. Predicted signature: no controller-start crash;
+  RTBuddy proceeds to the IOP.
+- Result: (pending)

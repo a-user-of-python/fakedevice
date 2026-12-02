@@ -248,7 +248,13 @@ function createMachine(onUart, onLog) {
     tlbVa = key; tlbPa = base;
     return pa;
   }
+  // H-XPAGE: an access that crosses a 4 KiB boundary is split per byte, so each part goes
+  // through its own translation. Before, the whole access used the first byte's PA, and a
+  // misaligned memset store at the end of one page wrote into whatever physical page
+  // followed (it zeroed half of RTBuddy's vtable pointer).
+  function crosses(addr, size) { return mmuOn && size > 1 && Number(addr & 0xFFFn) + size > 4096; }
   function readMem(addr, size) {
+    if (crosses(addr, size)) { let v = 0n; for (let i = size - 1; i >= 0; i--) v = (v << 8n) | readMem(addr + BigInt(i), 1); return v; }
     if (mmuOn) {
       accessWrite = false;
       const pa = translate(addr);
@@ -258,6 +264,7 @@ function createMachine(onUart, onLog) {
     return readPhys(addr, size);
   }
   function writeMem(addr, val, size) {
+    if (crosses(addr, size)) { for (let i = 0; i < size; i++) writeMem(addr + BigInt(i), (val >> BigInt(8 * i)) & 0xFFn, 1); return; }
     if (mmuOn) {
       accessWrite = true;
       const pa = translate(addr);
