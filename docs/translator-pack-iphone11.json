@@ -1834,5 +1834,12 @@
       }
     },
     "windowResetsNote": "ans#3 (NVMe block) +0x1300 = ANS BOOT_STATUS; 0xde71ce55 = BOOT_STATUS_OK (mainline Linux apple nvme)."
+  },
+  "omitProps": {
+    "note": "Properties left off mirrored nodes: they reference hardware this machine does not provide (the GPIO controller behind ans' SPI pin functions); resolving them would wait for that device forever.",
+    "ans": [
+      "function-spi0_sclk_config",
+      "function-spi0_mosi_config"
+    ]
   }
 }

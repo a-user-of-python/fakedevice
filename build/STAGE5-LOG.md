@@ -410,3 +410,21 @@ Each hypothesis and its predicted signature were logged before the run.
 - Next: find what the controller waits on (thread trace from its start), then the
   NVMe register model (CAP/CC/CSTS/AQA/ASQ/ACQ, Apple linear SQ + NVMMU TCBs) and
   admin commands (identify), then I/O reads from the rootfs image.
+
+## Frontier H-NOSPI — SPI pin functions on ans
+
+- The controller start blocked resolving ans `function-spi0_sclk_config`
+  (a GPIO pin-mux function on phandle 0x23, a GPIO controller this machine
+  doesn't have). The code tolerates the property being absent.
+- Hypothesis (logged before the run): leave function-spi0_sclk_config / _mosi_config
+  off the mirrored ans node (pack.omitProps).
+- Result: MET. The controller proceeds into NVMe init: Identify-data
+  assertions (`ReleaseIDNode: 0 != data`, no NVMe command model yet), then
+  `InitializeWallTime: IOBSD didn't show up in 60 secs` →
+  panic "Could not initialize wall time".
+- Diagnosis: clock scale. The core charges 41 timer ticks per instruction, so
+  60 s of kernel time ≈ 35M instructions, too little for BSD to publish IOBSD.
+  Next hypothesis (H-CLOCK): a configurable, more realistic ticks-per-instruction
+  ratio (pack data), relying on WFI idle-skip for sleeping waits. It needs a full
+  re-validation of the boot (the 41 came from early frontiers). Then the NVMe
+  command model (admin Identify, linear SQ / NVMMU TCBs, I/O reads).
