@@ -45,7 +45,7 @@ function makeAIC(m, base, size, nIrq, log) {
     },
     reads: 0, writes: 0,
     read(off) {
-      off = Number(off); dev.reads++;
+      off = Number(off); dev.reads++; if (!dev.rl) dev.rl = []; if (dev.rl.length < 40) dev.rl.push(off.toString(16));
       if (off === 0x0004) return BigInt(nIrq);
       if (off === 0x2000) return 0n;                    // WHOAMI: cpu 0
       if (off === 0x2004) {                             // EVENT (+ auto-mask)
@@ -68,6 +68,7 @@ function makeAIC(m, base, size, nIrq, log) {
     },
     write(off, val) {
       off = Number(off); dev.writes++; const v = Number(val & 0xFFFFFFFFn) >>> 0;
+      dev.wh = dev.wh || new Map(); const hk = (off >> 4 << 4).toString(16); dev.wh.set(hk, (dev.wh.get(hk) || 0) + 1); if (!dev.wl) dev.wl = []; if (off >= 0x4000 || (off >= 0x3600 && off < 0x3700)) dev.wl.push(off.toString(16) + '=' + v.toString(16));
       if (off === 0x2008) { if (v & 0x80000000) st.ipiPending |= 2; if (v & 1) st.ipiPending |= 1; update(); return; }   // IPI_SEND (self / other: one CPU)
       if (off === 0x200C) { st.ipiPending &= ~((v & 1 ? 1 : 0) | (v & 0x80000000 ? 2 : 0)); update(); return; }
       if (off === 0x2024) { st.ipiMask |= (v & 1 ? 1 : 0) | (v & 0x80000000 ? 2 : 0); update(); return; }
@@ -129,6 +130,57 @@ function makePmgr(name, windows, resetValues = {}) {
   };
 }
 
+
+// ---------------- ASC IOP (ANS2) with RTKit, played by the emulator (frontier 49) ----------------
+// iBoot leaves the ANS IOP running (auto-boot). The emulator is the IOP: there is no firmware.
+// ASC registers (mainline apple-mailbox / apple-rtkit, behaviour reference only):
+//   +0x44 CPU_CONTROL (bit 4 RUN; reads as running)
+//   mailbox at +0x8000: A2I_CTRL +0x110, I2A_CTRL +0x114 (bit16 FULL, bit17 EMPTY),
+//   A2I_SEND0/1 +0x800/+0x808, I2A_RECV0/1 +0x830/+0x838 (reading RECV1 pops).
+// RTKit management endpoint 0, type in msg bits 59:52: HELLO 1 / HELLO_REPLY 2 / STARTEP 5 /
+// SET_IOP_PWR 6 / IOP_PWR_ACK 7 / EPMAP 8 / AP_PWR 0xb. The I2A-not-empty line is a level IRQ.
+function makeAscIop(m, aic, base, size, irq, opts = {}) {
+  const q = [];                                  // IOP -> AP messages: [msg, ep]
+  const log = []; const regs = new Map();
+  const appEps = opts.appEps || [0x20, 0x21];
+  const L = (...a) => { log.push(a); if (log.length > 4096) log.shift(); };
+  const T = (type, rest = 0n) => (BigInt(type) << 52n) | rest;
+  const push = (msg, ep) => { q.push([msg, BigInt(ep)]); L('i2a', msg.toString(16), ep); aic.raise(irq, 1); };
+  if (opts.helloAtReset !== false) push(T(1, (11n << 16n) | 11n), 0);       // pending HELLO (min 11, max 11)
+  function ap2iop(msg, ep) {
+    L('a2i', msg.toString(16), Number(ep));
+    if (ep !== 0n) return;                                                    // app endpoints: later
+    const type = Number((msg >> 52n) & 0xFFn);
+    if (type === 2) {                                                         // HELLO_REPLY -> EPMAP
+      let bitmap = 0n; for (const e of appEps) bitmap |= 1n << BigInt(e - 32);
+      push(T(8, (1n << 51n) | (1n << 32n) | bitmap), 0);                      // base 1 (eps 32..63), LAST
+    } else if (type === 6) push(T(7, msg & 0xFFFFn), 0);                      // IOP power state ack
+    else if (type === 0xb) push(T(0xb, msg & 0xFFFFn), 0);                    // AP power state ack
+  }
+  const dev = {
+    name: "asc-iop", base, size, log, q,
+    read(off) {
+      off = Number(off);
+      let v = 0n;
+      if (off === 0x44) v = 0x10n;
+      else if (off === 0x8110) v = 1n << 17n;                                 // A2I: empty (consumed at once)
+      else if (off === 0x8114) v = q.length ? 0n : (1n << 17n);
+      else if (off === 0x8830) v = q.length ? q[0][0] : 0n;
+      else if (off === 0x8838) { v = q.length ? q[0][1] : 0n; if (q.length) { q.shift(); if (!q.length) aic.raise(irq, 0); } }
+      else v = regs.get(off) || 0n;
+      L('r', off.toString(16), v.toString(16)); return v;
+    },
+    write(off, val) {
+      off = Number(off); L('w', off.toString(16), val.toString(16)); regs.set(off, val);
+      if (off === 0x8808) ap2iop(regs.get(0x8800) || 0n, val);
+    },
+    afterRestore() { aic.raise(irq, q.length ? 1 : 0); },
+    snapshot() { return { q: q.slice(), regs: [...regs] }; },
+    restore(s) { q.length = 0; q.push(...s.q); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
+  };
+  return dev;
+}
+
 function attachDevices(m, pack, log = () => {}) {
   const armIoBase = BigInt(pack.armIo.regAddress);
   const out = {};
@@ -148,10 +200,17 @@ function attachDevices(m, pack, log = () => {}) {
     for (let i = 0; i + 16 <= b.length; i += 16) {
       const a = b.readBigUInt64LE(i), s = b.readBigUInt64LE(i + 8);
       const d = makeLogged(n.name + "#" + (i / 16), armIoBase + a, s);
+      if (pack.iopModel && pack.iopModel.node === n.name && i === 0) d.claims = () => false;   // the IOP model owns window 0
       out[d.name] = d; m.addDevice(d);
     }
+  }
+  if (pack.iopModel && out.aic) {
+    const n = (pack.armIoMirror || []).find(x => x.name === pack.iopModel.node);
+    const b = Buffer.from((n.props.find(p => p.name === "reg") || {}).hex || "", "hex");
+    out.iop = makeAscIop(m, out.aic, armIoBase + b.readBigUInt64LE(0), b.readBigUInt64LE(8), pack.iopModel.mailboxIrq, pack.iopModel);
+    m.addDevice(out.iop);
   }
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged };
+if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged, makeAscIop };

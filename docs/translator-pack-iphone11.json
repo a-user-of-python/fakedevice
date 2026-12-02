@@ -1661,7 +1661,7 @@
     }
   },
   "iBootAddedProps": {
-    "note": "Properties iBoot adds to mirrored nodes at boot. bridge-settings-N are per-bridge fabric tunables (register/value pairs); none are programmed here (empty lists). voltage-states<perf-domain id> are iBoot's DVFM tables (u32 frequency kHz, u32 mV); synthesized plausible values (the emulator has no voltage or clock domain), recorded as such.",
+    "note": "Properties iBoot adds to mirrored nodes at boot. bridge-settings-N are per-bridge fabric tunables (register/value pairs); none are programmed here (empty lists). voltage-states<perf-domain id> are iBoot's DVFM tables (u32 frequency kHz, u32 mV); synthesized plausible values (the emulator has no voltage or clock domain), recorded as such. iop-ans-nub segment-ranges/segment-names: iBoot's description of the IOP firmware it loaded into the region carveout ({u64 phys, u64 iova, u64 remap, u32 size, u32 flags}); here the firmware is the emulator's own IOP model.",
     "pmgr": [
       {
         "name": "bridge-settings-0",
@@ -1791,12 +1791,31 @@
         "name": "voltage-states11-sram",
         "hex": "801a06008a020000c0270900bc02000000350c00ee02000040420f0020030000"
       }
+    ],
+    "iop-ans-nub": [
+      {
+        "name": "segment-ranges",
+        "hex": "00000000080000000000000000000000000000000000000000004000000000000000400008000000000040000000000000000000000000000000400000000000"
+      },
+      {
+        "name": "segment-names",
+        "hex": "5f5f544558543b5f5f4441544100"
+      }
     ]
   },
   "omitNodes": {
     "note": "Mirrored nodes deliberately left out of the ADT: hardware this fake machine does not provide. clpc: the CPU performance controller; its power map needs real silicon DVFM characterisation (the iBoot DVFM tables here are synthesized).",
     "paths": [
       "pmgr/clpc"
+    ]
+  },
+  "iopModel": {
+    "note": "The ANS2 IOP is played by the emulator (no firmware). mailboxIrq = ans interrupts[2] (the index AppleA7IOP registers).",
+    "node": "ans",
+    "mailboxIrq": 419,
+    "appEps": [
+      32,
+      33
     ]
   }
 }

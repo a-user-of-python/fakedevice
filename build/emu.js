@@ -2066,6 +2066,7 @@ function createMachine(onUart, onLog) {
       cntvDeadline = s.cntvDeadline; zvaSize = s.zvaSize; excCount = s.excCount; lastExc = s.lastExc;
       daif = s.daif ?? 0x3C0; irqPin = !!s.irqPin; idleSkip = s.idleSkip || 0; asyncCount = s.asyncCount || 0; recomputeTimer();
       (s.devices || []).forEach((ds, i) => { if (ds && devices[i] && devices[i].restore) devices[i].restore(ds); });
+      devices.forEach(d => { if (d.afterRestore) d.afterRestore(); });
       tlb.clear(); tlbVa = -1; lpKey = -1; lpPage = undefined; fetchPaBase = -1n; fetchPage = null;
     },
     loadBytes, readMem, writeMem,

@@ -301,3 +301,35 @@ data or device-model reset values in the pack; no kernel state is touched.
   (~572M) than this registration.
 - Next: find where registerInterrupt waits (interrupt-controller lookup vs.
   ANS interrupt specifier), then build the ASC/RTKit IOP model.
+
+## Frontier H-CPUS1 / H-NOCLPC / H-SEGMENTS / H-IOP — the storage chain comes alive
+
+- H-CPUS1: AppleInterruptController::start blocked registering its input
+  with IOCPUInterruptController, which is created only after all CPUs check in.
+  The emulator runs one CPU, but the tree lists six. Hypothesis: boot-arg
+  `cpus=1` (standard XNU option). MET: AIC start completes. AppleA7IOP's
+  interrupt registration returns, AppleA7IOPNub is created, and
+  `RTBuddy(ANS2): start` runs. AppleANS2NVMeController and
+  AppleANS2CGNVMeController probe the ANS2 provider (console lines
+  logged). First panic after that: AppleCLPC power_map assertion
+  (virus_power monotonicity) on the synthesized DVFM tables.
+- H-NOCLPC: pmgr/clpc left out of the ADT (pack.omitNodes; this machine has
+  no CLPC characterisation). MET: no panic; boot reaches the root wait.
+- AppleANS2NVMeController::start (0xFFFFFFF0094495AC) blocks in
+  waitForMatchingService("ANS2Endpoint1"), the RTBuddy endpoint service
+  published once the IOP's RTKit endpoint map arrives.
+- H-SEGMENTS: iBoot adds segment-ranges/segment-names to the IOP nub (32-byte
+  entries {phys, iova, remap, size, flags}; names ';'-separated). Added for a
+  __TEXT/__DATA pair in the carveout. MET: RTBuddy's segment parse returns
+  an object.
+- RTBuddy setPowerState(2) (0xFFFFFFF0083A7AC0) runs at ~602M. Its gated
+  action marks a power transition pending and returns kIOReturnNotReady. The
+  boot routines (0xFFFFFFF0083A82E8 / 0xFFFFFFF0083A8404) never run, and no
+  ASC register is ever touched.
+- H-IOP: devices.js gains the ASC/RTKit IOP model (CPU running, apple-mailbox
+  layout, RTKit endpoint-0 handshake: HELLO → EPMAP(0x20,0x21) → power acks;
+  level IRQ on ans interrupts[2] = AIC 419). It sits idle: the AIC shows
+  IRQ 419 registered (MASK_SET 0x4134 bit 3, TARGET 0x368c) but never
+  enabled (no MASK_CLR 0x41b4). Nobody listens on the mailbox yet.
+- Next: follow RTBuddy's pending power transition to what is meant to
+  complete it.

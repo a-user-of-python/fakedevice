@@ -14,11 +14,13 @@ function runTo(m, n, tick) { let last = m.icount; while (m.icount < n && m.statu
 function save(m, file, uart) { fs.writeFileSync(file, zlib.gzipSync(v8.serialize({ snap: m.snapshot(), uart }), { level: 1 })); }
 function load(file) { return v8.deserialize(zlib.gunzipSync(fs.readFileSync(file))); }
 function report(m) {
+  if (m.dev && m.dev.iop) console.log('IOP log:\n' + m.dev.iop.log.slice(0, 80).map(e => e.join(' ')).join('\n'));
   for (const [k, d] of Object.entries(m.dev || {})) {
+    if (k === 'iop') continue;
     if (d.log && d.log.length) console.log('DEV', k, d.log.length, 'accesses; first:', d.log.slice(0, 12).map(e => e[0] + ' +0x' + e[1].toString(16) + '=' + e[3].toString(16)).join(' '));
     if (d.unknown && d.unknown.size) console.log('DEV', k, 'unmodelled:', [...d.unknown].slice(0, 20).map(e => e.join(':')).join(' '));
   }
-  if (m.dev && m.dev.aic) console.log('AIC reads', m.dev.aic.reads, 'writes', m.dev.aic.writes);
+  if (m.dev && m.dev.aic) console.log('AIC reads', m.dev.aic.reads, 'writes', m.dev.aic.writes, 'rl', (m.dev.aic.rl||[]).join(' '), 'wh', [...(m.dev.aic.wh||[])].map(e=>e.join(':')).join(' '), 'wl', (m.dev.aic.wl||[]).join(' '));
   console.log('STUB-MMIO', [...m.mmioLog].sort((a, b) => b[1] - a[1]).slice(0, 40).map(e => e.join(':')).join(' '));
   console.log('IRQ async', m.asyncExceptions, 'daif', m.daif.toString(16), 'idleSkip', m.idleSkip);
 }
