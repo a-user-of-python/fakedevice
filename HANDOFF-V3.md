@@ -401,7 +401,9 @@ already built (§5); this part is placement, proof, and hardening.
 
 1. Boot the f569 seed under the f570 harness. Expected: launchd
    completes init, spawns the job, and the `krnl11#` prompt appears
-   on /dev/console.
+   on /dev/console. The job lives in /System/Library/LaunchDaemons,
+   so the shell runs as ROOT with the whole filesystem in reach —
+   this shell is the device's full root access point, by design.
 2. The acceptance transcript (the harness drives it; keep the full
    UART transcript as the artifact): REAL external binaries against
    the real filesystem — `/bin/df`, `/bin/ps`, `/usr/bin/vm_stat`,
