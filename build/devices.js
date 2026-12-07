@@ -443,6 +443,40 @@ function makeCowDisk(path, lbaShift = 12) {
   };
 }
 
+// GUID partition table in front of the APFS container image (r11). Partition 1 = container, LBA-relative shift `first`.
+function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) { c ^= b[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); } return (~c) >>> 0; }
+function guidBytes(g) { const h = g.replace(/-/g, ''); const b = Buffer.from(h, 'hex'); const o = Buffer.alloc(16);
+  o.writeUInt32LE(b.readUInt32BE(0), 0); o.writeUInt16LE(b.readUInt16BE(4), 4); o.writeUInt16LE(b.readUInt16BE(6), 6); b.copy(o, 8, 8, 16); return o; }
+function makeGptDisk(inner, gpt, lbaShift = 12) {
+  const bs = 1 << lbaShift, first = gpt.firstLba || 6, nEnt = 128, entSz = 128, entBlocks = (nEnt * entSz) / bs;
+  const blocks = first + inner.blocks + entBlocks + 1, last = blocks - 1;
+  const ents = Buffer.alloc(nEnt * entSz);
+  guidBytes(gpt.typeGuid).copy(ents, 0); guidBytes(gpt.partGuid).copy(ents, 16);
+  ents.writeBigUInt64LE(BigInt(first), 32); ents.writeBigUInt64LE(BigInt(first + inner.blocks - 1), 40);
+  Buffer.from(gpt.name || 'Container', 'utf16le').copy(ents, 56, 0, 72);
+  const entCrc = crc32(ents);
+  const hdr = (self, alt, entLba) => { const h = Buffer.alloc(bs); h.write('EFI PART', 0, 'latin1'); h.writeUInt32LE(0x00010000, 8); h.writeUInt32LE(92, 12);
+    h.writeBigUInt64LE(BigInt(self), 24); h.writeBigUInt64LE(BigInt(alt), 32);
+    h.writeBigUInt64LE(BigInt(first), 40); h.writeBigUInt64LE(BigInt(last - entBlocks - 1), 48); guidBytes(gpt.diskGuid).copy(h, 56);
+    h.writeBigUInt64LE(BigInt(entLba), 72); h.writeUInt32LE(nEnt, 80); h.writeUInt32LE(entSz, 84); h.writeUInt32LE(entCrc, 88);
+    h.writeUInt32LE(crc32(h.subarray(0, 92)), 16); return h; };
+  const pmbr = Buffer.alloc(bs); pmbr[446 + 4] = 0xEE; pmbr.writeUInt32LE(1, 446 + 8); pmbr.writeUInt32LE(Math.min(blocks - 1, 0xFFFFFFFF), 446 + 12);
+  pmbr[446 + 1] = 0; pmbr[446 + 2] = 2; pmbr[446 + 5] = 0xFF; pmbr[446 + 6] = 0xFF; pmbr[446 + 7] = 0xFF; pmbr[510] = 0x55; pmbr[511] = 0xAA;
+  const meta = new Map(); meta.set(0, pmbr); meta.set(1, hdr(1, last, 2));
+  for (let i = 0; i < entBlocks; i++) { meta.set(2 + i, ents.subarray(i * bs, (i + 1) * bs)); meta.set(last - entBlocks + i, ents.subarray(i * bs, (i + 1) * bs)); }
+  meta.set(last, hdr(last, 1, last - entBlocks));
+  const stats = inner.stats;
+  return Object.assign(Object.create(inner), {
+    blocks, stats,
+    read(lba, n) { const out = new Uint8Array(n * bs); const f = Number(lba);
+      for (let i = 0; i < n; i++) { const b = f + i; if (meta.has(b)) out.set(meta.get(b), i * bs);
+        else if (b >= first && b < first + inner.blocks) { let j = 1; while (i + j < n && f + i + j < first + inner.blocks && !meta.has(f + i + j)) j++; out.set(inner.read(b - first, j), i * bs); i += j - 1; } }
+      return out; },
+    write(lba, data) { const f = Number(lba); for (let i = 0; i * bs < data.length; i++) { const b = f + i, blk = data.slice(i * bs, (i + 1) * bs);
+      if (b >= first && b < first + inner.blocks) inner.write(b - first, blk); else meta.set(b, blk); } },
+  });
+}
+
 function nodeRegs(pack, name, armIoBase) {
   const n = (pack.armIoMirror || []).find(x => x.name === name); if (!n) return null;
   const b = Buffer.from((n.props.find(p => p.name === 'reg') || {}).hex || '', 'hex');
@@ -479,7 +513,8 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const disk = makeCowDisk(imgPath);
     if (opts.overlay && require('fs').existsSync(opts.overlay)) disk.loadOverlay(opts.overlay);
     out.disk = disk;
-    out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: disk.blocks || nm.blocks, read: disk.read, write: nm.cow ? disk.write : null }));
+    const media = nm.gpt ? makeGptDisk(disk, nm.gpt) : disk;
+    out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: media.blocks || nm.blocks, read: media.read.bind(media), write: nm.cow ? media.write.bind(media) : null }));
     m.addDevice(out.nvme); claimed.add(nm.node + '#' + w);
   }
   // Every other reg window of every mirrored node is a logged window until a model claims it.
@@ -494,4 +529,4 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk };
+if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk };

@@ -619,3 +619,8 @@ Verdict (b6): MET. The boot got past the AES self-test and the AES accelerator s
 ### r10 — AES FIFO status register
 Hypothesis: +0x24 is FIFO status. The driver reads bits 15:8 (fill level, polled <127), 15:11/15:12 (sub-levels) and bit 1 (empty, required before power-down). Commands execute synchronously in the model, so the register reads 0x2.
 Predicted: no "Commands still in FIFO" panic.
+Verdict r10 (b7, resumed from b1-500m; the first b7 resumed from a post-panic snapshot and was void): MET. There is no FIFO panic, and NVMe init completes (7 namespaces, NAND Ready). New stop: "Still waiting for root device" on IOMedia UUID 13DA1632-…. The NVMe log shows only 4 I/O reads on ns1: LBA 0 ×3, then LBA 1. Nothing follows.
+
+### r11 — GPT on namespace 1
+Hypothesis: on device, disk0 (ns1) carries a GUID partition table whose partition 1 (disk0s1) is the APFS container. The volumes are disk0s1sN. The LBA0/LBA1 reads are the partition-scheme probes (MBR, then GPT header). The model serves the bare container with no GPT, so no partition media is published, the APFS container scheme never matches, and the volume UUID never appears. Fix (environment, disk layout only): synthesize a protective MBR, a GPT header and entries at LBA 0–5. Partition 1 has APFS type 7C3457EF-0000-11AA-AA11-00306543ECAC and starts at LBA 6 with the image. A backup GPT sits at the end. Invented but consistent disk and partition GUIDs. The image and overlay stay container-relative.
+Predicted: reads of LBA 2+ (entries), then LBA 6 (NXSB), then the checkpoint area (6+0x3a69…) and omap/volume reads. An APFS container gets published, then a root mount or the next stop.
