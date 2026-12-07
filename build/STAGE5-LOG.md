@@ -579,3 +579,28 @@ was never pushed. This session rebuilds from what the repo holds. Numbering: r-e
   Host check (own reader, independent of the writer's code paths): every object checksum
   valid, each superblock resolves through the container omap, each fs tree walks fully in
   key order, free counts consistent. No kernel verdict yet.
+- r4 verdict (b2, from snap-b1-500m): MET. No roll-call panic; "RTBuddy(SMC/PMP/ANS2/SIO):
+  Resuming", "AppleSEPManager::start: registered", "AppleANS2NVMeController::start: Found the
+  ANS2Endpoint1", ApplePMP started, AppleSmartIO start. New: "RTBuddy(SMC): WARNING: ping
+  timeout" (repeating).
+- r6: SMC EP0 traffic (tools/probe_iop.cjs) shows unanswered type-3 management messages
+  (0x0030_6d6c_0000_0000, 0x0030_b568_0000_0001, …). Hypothesis: RTKit ping; the IOP answers
+  type 4 with the payload echoed. Predicted: ping warnings stop. Verdict: MET — every type-3 now
+  has its type-4 pair in the trace (4 pings by 800M, all acked).
+- r7: SMC app endpoint: after INIT the AP issues key commands (0x13 GET_KEY_INFO CLKH, WKTP,
+  RGEN, LGPE, battery B0*/CH*/BM*; 0x10 READ aDC#, MBSW; 0x11 WRITE NTAP, D1DR) and waits.
+  The model holds no SMC keys; it now answers every key command with SMC result 0x84
+  (key not found), command ID echoed. Predicted: AppleSMC proceeds past its key probe.
+  Verdict: MET — the key walk runs to completion; drivers that need a key say so
+  ("AppleSMCHighVoltageCharger::probe: failed (84)") and continue. A keyed SMC model
+  (battery/thermal keys) is a later frontier if a consumer turns out to need real values.
+- r5 kernel exam (b3, overlay loaded): no panic; boot reaches
+  `Waiting on <dict>…IOMedia…UUID 13DA1632-A062-41AC-899D-0004762289A1…` → "Still waiting for
+  root device". The UUID is the System volume's own (vol_uuid read from the image), so the
+  matcher is right; the NVMe controller simply never ran: zero NVMe commands, zero disk reads
+  after 1.0B. One register polled 960× in 10M instructions: NVMe window +0x1300 → 0.
+- r8: +0x1300 is the ANS BOOT_STATUS already solved at H-ANSBOOT (0xde71ce55). The SEP-era pack
+  copy carried no nvmeModel.resets (its separate nvme-model/nvme.js, never pushed, presumably
+  held the value). Restored as pack data in all 3 copies (packcheck green). Predicted: the
+  controller proceeds to "Obtained 7 namespaces", issues admin commands, then reads block 0 of
+  ns1 and the APFS container probes. Verdict: (b4).

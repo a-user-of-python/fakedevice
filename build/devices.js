@@ -169,6 +169,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
       else st.pendingPwr = msg & 0xFFFFn;                                     // for the final EPMAP reply (the AP's queue
     }                                                                         // runs PWR_ACK -> status 8 before EPMAP's roll call)
     else if (type === 0xb) push(T(0xb, msg & 0xFFFFn), 0);                    // AP power state ack
+    else if (type === 3) push(T(4, msg & ((1n << 52n) - 1n)), 0);              // management ping -> ping ack, payload echoed (r6)
   }
   const dev = {
     name: "asc-iop", base, size, log, q, st,
@@ -344,7 +345,10 @@ function smcApp(sramBase, log) {
   return (msg, ep, push) => {
     const op = Number(msg & 0xFFn);
     if (op === 0x17) push(BigInt(sramBase), ep);
-    else log.push(['smc-key', op.toString(16), ((msg >> 32n) & 0xFFFFFFFFn).toString(16)]);
+    else {                                                    // key commands: the model holds no keys yet —
+      log.push(['smc-key', op.toString(16), ((msg >> 32n) & 0xFFFFFFFFn).toString(16)]);
+      push((msg & 0xF000n) | 0x84n, ep);                      // answer SMC key-not-found, ID echoed (r7)
+    }
   };
 }
 
@@ -432,7 +436,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     if (key === 'sio' && cfg.asio) o.onApp = sioApp();
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
-    out[key].name = 'iop-' + cfg.node;
+    out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;
     m.addDevice(out[key]); claimed.add(cfg.node + '#0');
   }
   if (pack.smcModel && pack.smcModel.sram) { out.smcSram = makeSram('smc-sram', BigInt(pack.smcModel.sram.base), BigInt(pack.smcModel.sram.size)); m.addDevice(out.smcSram); }
