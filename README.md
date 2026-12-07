@@ -11,11 +11,11 @@ underneath it.
 
 ![iOS](https://img.shields.io/badge/iOS-14.8%20(18H17)-000000?style=flat-square)
 ![Device](https://img.shields.io/badge/device-iPhone%2011%20%C2%B7%20t8030%20(A13)-1f6feb?style=flat-square)
-![Boot status](https://img.shields.io/badge/boot-kernel%20init%20done%20%C2%B7%20storage%20next-brightgreen?style=flat-square)
+![Boot status](https://img.shields.io/badge/boot-kernel%20to%20launchd%20%C2%B7%20SEP%20next-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey?style=flat-square)
 
 [**▶ Live website**](https://a-user-of-python.github.io/fakedevice/) ·
-[**Full project state → HANDOFF.md**](HANDOFF.md)
+[**Project state → HANDOFF-V3.md**](HANDOFF-V3.md)
 
 </div>
 
@@ -37,28 +37,27 @@ which kernel is used and how it was obtained.
 
 ## Where the boot stands
 
-*Honest numbers, from the reference core — last full gate-suite pass green.*
+*Artifact-backed state, as of 2026-12-07. Frontier numbers (fNNN) refer
+to entries in the durable log `build/STAGE5-LOG.md`.*
 
 | | |
 |---|---|
-| **Instructions executed** | 800,000,000+ |
-| **Exceptions delivered** | 0 |
-| **Serial console** | **Alive** — 2,633 bytes of real boot log (AUC, ACM, AppleARMBootPerf, CoreAnalyticsHub) |
-| **Boot frontiers closed** | 48 |
-| **Current frontier** | **49 — storage.** The kernel finishes init, then waits for a storage service that never publishes |
-| **Full boot (the v1.3 gate)** | Not yet — and not claimed until it's real |
+| **Kernel boot** | **Done.** The kernel finishes its own initialization and hands over to launchd (the v1.3 kernel-boot gate, 2026-12-01) |
+| **Storage** | **Done.** The emulator stands in for the ANS2 storage processor; NVMe queues are served from the real 14.8 root filesystem image |
+| **Root filesystem** | **Mounts.** All 7 APFS volumes mount; pid 1 execs the real `/sbin/launchd`; FIPSPOST passes (f447, f566) |
+| **Writes persist** | **Proven.** A boot's writes land in a copy-on-write overlay and a second boot adopts them (f559, f560; mount/write mission closed f561) |
+| **Current wall** | **SEP (Secure Enclave).** launchd stalls in MKB_INIT: there is no timeout and no fallback, so the SEP must answer for real (f567). The SEP session bring-up is HANDOFF-V3 Part A |
+| **Full usable shell** | Not yet. A real freestanding shell and a Procursus toolset are staged and waiting on Part A |
 
-**Why storage is the wall:** on the iPhone 11, storage is not a plain
-NVMe controller — it's a separate processor (ANS2) running under RTKit,
-which the boot chain leaves already running on real hardware. There is
-no firmware file for it anywhere in the IPSW (proven four ways — see
-`HANDOFF.md`). So the emulator has to *be* that processor: present the
-storage coprocessor as running, answer the RTKit handshake, and serve
-NVMe queues backed by the real 14.8 root filesystem image. That's
-frontier 49, and it's next.
+**Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
+Processor. The emulator models the SEP's behavior: it has to answer the
+mailbox and RTKit conversation, and keep key state that is real state
+(a keybag created in one boot must open in the next). Nothing is
+planted or patched in the kernel to get around it.
 
-The complete, frontier-by-frontier state of the project lives in
-[**HANDOFF.md**](HANDOFF.md).
+The complete, current state and the work plan live in
+[**HANDOFF-V3.md**](HANDOFF-V3.md). Earlier handoffs are kept for
+history: [`HANDOFF-V2.md`](HANDOFF-V2.md) and [`HANDOFF.md`](HANDOFF.md).
 
 ## How it works
 
@@ -93,30 +92,34 @@ fallback (and is how other iOS versions will be tried later).
 phone: inspect and patch memory and registers, set breakpoints,
 single-step, and type into its serial port.
 
+**A JIT** (block compiler to JS) runs the same kernel byte-identically:
+1.43× on the real boot, checked by differential and lockstep harnesses
+(`test_jit.cjs`, `lockstep.cjs`).
+
 ## Deliverables
 
 | Form | Status |
 |---|---|
 | **Website** — the emulator in a browser tab | [Live](https://a-user-of-python.github.io/fakedevice/) |
-| **iPad app** — native Swift core, no JavaScript | v1.2 released; **v1.3 ships only when the full kernel boot lands** |
+| **iPad app** — native Swift core, no JavaScript | v1.2 released. The v1.3 kernel-boot gate is met; the release waits on the usable shell (HANDOFF-V3 Parts A–C) |
 | macOS app | Dropped — website + iPad only |
 
-The native Swift core is in sync with the reference core through
-frontier 34; the remaining sync is itemized in
-[`SYNC-DELTA.md`](SYNC-DELTA.md) and lands with v1.3.
+The native Swift core was in sync with the reference core through
+frontier 34. Syncing the later frontiers (storage, overlay writes, the
+SEP device model) is Part C1 of HANDOFF-V3.
 
 ## Roadmap
 
 | Stage | Goal | State |
 |---|---|---|
 | 0 | Foundation — interpreter, boot chain, pack | ✅ Done |
-| 1 | Full kernel boot | 🔄 Frontier 49 of the grind |
-| 2 | Storage + root filesystem mounts | ⬜ |
-| 3 | SEP (Secure Enclave) | ⬜ Prepped |
-| 4 | Userspace | ⬜ |
+| 1 | Full kernel boot (to launchd) | ✅ Done |
+| 2 | Storage + root filesystem mounts | ✅ Done (mount and write mission closed f561) |
+| 3 | SEP (Secure Enclave) | 🔄 In progress — HANDOFF-V3 Part A |
+| 4 | Userspace — usable shell | 🔄 Shell and toolset staged; waits on SEP |
 | 5 | Bootable UI — SpringBoard | ⬜ The milestone |
 | 6 | An app running on it | ⬜ |
-| 7 | Productize — v1.3, Krnl11\* rename everywhere | ⬜ |
+| 7 | Productize — v1.3, Krnl11\* rename everywhere | ⬜ (website and repo rename pending) |
 
 After 14.8 boots end to end, the same machine steps up through newer
 iPhone 11 kernels.
@@ -130,19 +133,23 @@ iPhone 11 kernels.
     exception delivery, paged sparse RAM, t8030 UART + MMIO models.
   - `boot.js` — the fake boot chain (`stageBootROM` → `stageLLB` →
     `stageIBoot`), Mach-O loader, `boot_args` and ADT builders.
+  - `devices.js` — device models (AIC, PMGR, ANS2 storage, SEP, and others).
   - `translator-pack-iphone11.json` + `PACK.md` — the machine
     definition as data (see above).
+  - `STAGE5-LOG.md` — the durable boot log: every frontier, hypothesis,
+    and verdict.
   - Tests: `test_emu`, `test_simd` (30 checks), `test_single`,
-    `keytest`, `adtcheck` (ADT parse-back), `packcheck` (19 checks).
+    `keytest`, `adtcheck` (ADT parse-back), `packcheck` (19 checks),
+    `test_jit` (JIT vs interpreter), `lockstep`.
+- `docs/` — the website (`index.html`) and its translator pack copy.
 - `kernelcache/` — `PROVENANCE.md` only. `kernelcache.raw` is
   git-ignored and never committed.
 - `native/` — the iPad app: a SwiftUI shell hosting **FakeDeviceCore**,
   the native Swift emulator core (the same sources compile into the app
   and into the SwiftPM package whose `fakedevice-check` harness
   acceptance-tests them headlessly). See `native/README.md`.
-- `HANDOFF.md` — the complete current state of the project and the
-  frontier-49 work spec.
-- `SYNC-DELTA.md` — the itemized JS → Swift sync checklist.
+- `HANDOFF-V3.md` — the current handoff: proven state, the Part A–D
+  work plan, and the hard rules.
 
 ## Building the web page
 
@@ -163,16 +170,20 @@ node test_simd.mjs
 node keytest.mjs
 node adtcheck.mjs
 node packcheck.mjs
+node test_jit.cjs
 ```
 
 ## Rules the project runs by
 
 - **The kernel is never patched or faked.** Fixes land in the
-  environment only; results are the kernel's real behavior.
+  environment only; results are the kernel's real behavior. Any
+  boot-time policy patch would have to be logged and approved; none
+  has been used.
 - **No milestone is declared from an instruction count alone** — a
-  quiet kernel is a hypothesis, not a boot.
-- **Apple's binaries are never hosted here.** The kernel and root
-  filesystem travel Apple → device directly.
+  quiet kernel is a hypothesis, not a boot. Milestones are claimed only
+  when the boot's own logs and artifacts prove them.
+- **Apple's binaries are never hosted here.** The kernel, root
+  filesystem, and SEP firmware travel Apple → device directly.
 
 ## License
 
