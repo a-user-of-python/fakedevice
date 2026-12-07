@@ -1,3 +1,5 @@
+# this is old and might be outdated
+
 # HANDOFF — Krnl11* (FakeDevice) XNU boot grind
 
 **Prompt for Claude, written 2026-12-01 ~14:50 ET.** You are picking up a
