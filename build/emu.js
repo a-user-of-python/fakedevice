@@ -130,7 +130,7 @@ function createMachine(onUart, onLog, opts = {}) {
         }
       }
     }
-    if (jitPages.size) { const pg0 = isRam(addr) ? pageFor(addr, false) : null; if (pg0 && pg0.jit) { pg0.jit = false; jitInvalidatePA(addr); jitVa.clear(); } }
+    if (jitPages.size && jitPages.has(Number(addr >> 12n))) { jitInvalidatePA(addr); jitVa.clear(); }   // r13: key on the compiled-page set, not a per-array flag
     if (!isRam(addr)) { mmioWrite(addr, val, size); return; }
     const off = Number(addr & 0xFFFn);
     if (off + size <= 4096) {                       // fast path: within one page
@@ -609,7 +609,13 @@ function createMachine(onUart, onLog, opts = {}) {
     }
   }
 
+  const undefLog = [];
   function undef(insn) {
+    if (undefLog.length < 256) {
+      let walked = null, cached = null; try { quietWalk = true; walked = mmuOn ? walkTables(pc) : pc; } catch (e) {} finally { quietWalk = false; }
+      try { cached = mmuOn ? translate(pc) : pc; } catch (e) {}
+      undefLog.push([pc.toString(16), (insn >>> 0).toString(16).padStart(8, "0"), curEl, icount, walked === null ? 'nowalk' : walked.toString(16), cached === null ? 'nocache' : cached.toString(16), fetchPaBase.toString(16), walked === null ? '' : readPhys(walked, 4).toString(16)]);
+    }
     if (inStep && vbarArmed()) throw { __fault: true, undef: true, insn, va: 0n, level: 3, write: false, fetch: false };
     status = "undefined";
     trapInfo = "undefined instruction 0x" + insn.toString(16).padStart(8, "0") + " at PC 0x" + pc.toString(16);
@@ -2480,6 +2486,8 @@ function createMachine(onUart, onLog, opts = {}) {
     get gxfEnters() { return gxfEnters; },
     get exceptions() { return excCount; },
     get lastException() { return lastExc; },
+    get undefLog() { return undefLog; },
+    get curEl() { return curEl; },
     regs: x,
     sysregs, readPhys, writePhys,
     step,
