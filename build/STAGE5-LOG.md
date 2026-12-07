@@ -629,3 +629,9 @@ Verdict r11 (b8): MET. The kernel found the GPT: "Got boot device = …/IOGUIDPa
 ### r12 — NVMe MDTS
 Diagnosis (bp at …947b904 via tools/snap_before.cjs + bp_mem.cjs): request length [req+208] = 0x40000 (64 pages), fPRPSize [req+424] = 0x100 = 8<<MDTS (MDTS=5 → 32 entries + 1). The block layer issues 256 KiB requests, independent of MDTS, while the PRP buffer is sized from MDTS. Hypothesis: the model's MDTS 5 is smaller than the real controller's. MDTS 8 (1 MiB, 2 KiB PRP buffer, one page) covers it.
 Predicted: no PRPEntryCount assert, the shared cache read succeeds, and the boot moves past dyld in launchd.
+Verdict r12 (b9): MET. No PRPEntryCount assert, and the dyld shared cache loads ("dyld: setting comm page"). New stop: initproc exits with reason namespace 2 (signal), subcode 4 = SIGILL.
+
+### r13 — stale code fetched in launchd (JIT coherency)
+Diagnosis (emu.undefLog + tools/probe_fault_page.cjs, deterministic in JIT mode from b1-500m): EL0 undefined instruction at VA 0x18e504000 (shared-cache text, file offset 0xa8000), insn 0x6562206f (ASCII "o be"). At the moment of the fault the page-table walk gives PA 0x80d2e8000, and that PA already holds the correct code (0x540004c0, matching the cache file). So the CPU executed stale bytes: the JIT block carries its words pre-fetched (`c.x(w)`), compiled when the page held old data.
+Hypothesis r13: writePhys skipped invalidation because the per-array `.jit` flag was missing. Change: invalidate on `jitPages.has(pa>>12)`.
+Verdict (b10): NOT MET. Same SIGILL. Next lead: `jitVa` hits are keyed by VA only (`hit.va === pc`) with no PA check. If the VA is remapped to a new PA without a TLBI that clears jitVa (an invalid→valid map needs no TLBI on ARM), the old block keeps running. Fix to try: store the PA in the jitVa entry and re-translate (or compare the TLB PA) before using a hit. Quick check: rerun b10 with JIT=0 past 1.03 G; if launchd survives, the bug is JIT-only.

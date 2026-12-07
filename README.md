@@ -11,7 +11,7 @@ underneath it.
 
 ![iOS](https://img.shields.io/badge/iOS-14.8%20(18H17)-000000?style=flat-square)
 ![Device](https://img.shields.io/badge/device-iPhone%2011%20%C2%B7%20t8030%20(A13)-1f6feb?style=flat-square)
-![Boot status](https://img.shields.io/badge/boot-kernel%20to%20launchd%20%C2%B7%20SEP%20next-brightgreen?style=flat-square)
+![Boot status](https://img.shields.io/badge/boot-root%20mounted%20%C2%B7%20launchd%20runs-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey?style=flat-square)
 
 [**▶ Live website**](https://a-user-of-python.github.io/fakedevice/) ·
@@ -37,17 +37,18 @@ which kernel is used and how it was obtained.
 
 ## Where the boot stands
 
-*Artifact-backed state, as of 2026-12-07. Frontier numbers (fNNN) refer
-to entries in the durable log `build/STAGE5-LOG.md`.*
+*Artifact-backed state as of 2026-12-07. Frontier numbers (fNNN, rNN)
+refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md).*
 
 | | |
 |---|---|
 | **Kernel boot** | **Done.** The kernel finishes its own initialization and hands over to launchd (the v1.3 kernel-boot gate, 2026-12-01) |
-| **Storage** | **Done.** The emulator stands in for the ANS2 storage processor; NVMe queues are served from the real 14.8 root filesystem image |
-| **Root filesystem** | **Mounts.** All 7 APFS volumes mount; pid 1 execs the real `/sbin/launchd`; FIPSPOST passes (f447, f566) |
-| **Writes persist** | **Proven.** A boot's writes land in a copy-on-write overlay and a second boot adopts them (f559, f560; mount/write mission closed f561) |
-| **Current wall** | **SEP (Secure Enclave).** launchd stalls in MKB_INIT: there is no timeout and no fallback, so the SEP must answer for real (f567). The SEP session bring-up is HANDOFF-V3 Part A |
-| **Full usable shell** | Not yet. A real freestanding shell and a Procursus toolset are staged and waiting on Part A |
+| **Storage** | **Done.** The emulator stands in for the ANS2 storage processor. NVMe queues are served from the real 14.8 root filesystem image, wrapped in a synthesized GUID partition table (r11), so the kernel finds `disk0s1` exactly as on a device |
+| **Root filesystem** | **Mounts.** `BSD root: disk0s1s1`: APFS mounts the System volume (`AzulSecuritySky18H17.N104N841OS`). The browser lineage also mounted all 7 volumes (f566). The headless harness authors the 6 data volumes into a copy-on-write overlay (`tools/author_volumes.py`) |
+| **Writes persist** | **Proven.** A boot's writes land in a copy-on-write overlay, and a second boot adopts them (f559–f561) |
+| **launchd** | **Runs.** pid 1 execs the real `/sbin/launchd`, and the dyld shared cache now loads (r12) |
+| **Current work** | An emulator JIT cache-coherency bug: a code page refilled by storage DMA kept a stale compiled block, so launchd hits SIGILL. The first fix (r13) was not enough. The next lead (a VA-keyed JIT lookup with no PA check) is in the log. Behind it is the **SEP wall**: launchd's MKB_INIT needs the Secure Enclave to answer for real (HANDOFF-V3 Part A) |
+| **SpringBoard** | Not yet. After the SEP: system daemons, then display (disp0), GPU (sgx / gfx-asc) and touch models, then backboardd → SpringBoard |
 
 **Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
 Processor. The emulator models the SEP's behavior: it has to answer the
@@ -58,6 +59,20 @@ planted or patched in the kernel to get around it.
 The complete, current state and the work plan live in
 [**HANDOFF-V3.md**](HANDOFF-V3.md). Earlier handoffs are kept for
 history: [`HANDOFF-V2.md`](HANDOFF-V2.md) and [`HANDOFF.md`](HANDOFF.md).
+
+### What the emulated hardware covers
+
+| Block | Model (`build/devices.js`) |
+|---|---|
+| AIC | Interrupt controller: masks, pending, IPIs, timers |
+| PMGR | Power-state registers that read back what the kernel writes |
+| RTKit IOPs (ANS2, SIO, PMP, SMC, SEP) | Mailbox handshake: HELLO, EPMAP, power state, ping, plus per-app endpoints |
+| SMC | SRAM window, key reads answered "not found" |
+| NVMe (ANS2) | Admin and I/O queues, PRP lists, 7 namespaces, MDTS 1 MiB, read-only image + COW overlay, synthesized GPT |
+| AES | Command FIFO parser, FLAG completion interrupt, FIFO status (the IOAESAccelerator self-test passes) |
+| Everything else in the ADT | Logged register windows with pack-defined reset values |
+
+These models drive the headless Node harness. Porting the 2026-12-07 additions (AES, GPT, MDTS) into the website's in-page device layer is still pending.
 
 ## How it works
 
@@ -116,8 +131,8 @@ SEP device model) is Part C1 of HANDOFF-V3.
 | 1 | Full kernel boot (to launchd) | ✅ Done |
 | 2 | Storage + root filesystem mounts | ✅ Done (mount and write mission closed f561) |
 | 3 | SEP (Secure Enclave) | 🔄 In progress — HANDOFF-V3 Part A |
-| 4 | Userspace — usable shell | 🔄 Shell and toolset staged; waits on SEP |
-| 5 | Bootable UI — SpringBoard | ⬜ The milestone |
+| 4 | Userspace — launchd, daemons, usable shell | 🔄 launchd runs and loads the shared cache; shell and toolset staged |
+| 5 | Bootable UI — display, GPU, touch models → SpringBoard | ⬜ The milestone |
 | 6 | An app running on it | ⬜ |
 | 7 | Productize — v1.3, Krnl11\* rename everywhere | ⬜ (website and repo rename pending) |
 
@@ -138,12 +153,25 @@ iPhone 11 kernels.
     definition as data (see above).
   - `STAGE5-LOG.md` — the durable boot log: every frontier, hypothesis,
     and verdict.
+  - `snap.cjs`, `run.cjs` — the headless Node harness: boot or resume
+    from a snapshot, stream the UART to `runs/<tag>-uart.log`, and save a
+    snapshot every 500M instructions.
   - Tests: `test_emu`, `test_simd` (30 checks), `test_single`,
     `keytest`, `adtcheck` (ADT parse-back), `packcheck` (19 checks),
     `test_jit` (JIT vs interpreter), `lockstep`.
+- `tools/` — investigation tools. Python: `ipsw_entry.py` (range-download
+  one IPSW entry), `udif_extract.py` (APFS partition out of a DMG),
+  `apfs.py` / `apfs_cat.py` (container reader, file extractor),
+  `author_volumes.py` (authors the 6 data volumes into the overlay),
+  `dis.py` / `xref.py` / `strref.py` (kernelcache disassembly,
+  cross-references, string references). Node: `bp_regs`, `bp_mem`,
+  `bp_args` (breakpoint probes), `snap_before` (snapshot just before a
+  UART line appears), `probe_nvme`, `probe_undef`, `probe_fault_page`,
+  `trace_fn`, `trace_thread`.
 - `docs/` — the website (`index.html`) and its translator pack copy.
 - `kernelcache/` — `PROVENANCE.md` only. `kernelcache.raw` is
-  git-ignored and never committed.
+  git-ignored and never committed. `rootfs/` (the root image and
+  overlay) and `runs/` (logs and snapshots) are git-ignored too.
 - `native/` — the iPad app: a SwiftUI shell hosting **FakeDeviceCore**,
   the native Swift emulator core (the same sources compile into the app
   and into the SwiftPM package whose `fakedevice-check` harness
@@ -151,17 +179,17 @@ iPhone 11 kernels.
 - `HANDOFF-V3.md` — the current handoff: proven state, the Part A–D
   work plan, and the hard rules.
 
-## Building the web page
+## Building and running
 
-You need Node and a `kernelcache.raw` in `kernelcache/` (see
-`kernelcache/PROVENANCE.md`):
+The website core is generated from `build/`. After any change to
+`emu.js`, `simdx.js` or `boot.js`, run:
 
 ```sh
 cd build
-node build_page4.mjs
+node build_site.mjs
 ```
 
-Run the emulator tests with:
+Tests:
 
 ```sh
 cd build
@@ -172,6 +200,24 @@ node adtcheck.mjs
 node packcheck.mjs
 node test_jit.cjs
 ```
+
+To run the headless boot you need, locally and never committed,
+`kernelcache/kernelcache.raw` (see `kernelcache/PROVENANCE.md`) and
+`rootfs/rootfs-18H17.img` (the Apple_APFS partition of the 18H17 root
+filesystem DMG, from `tools/ipsw_entry.py` + `tools/udif_extract.py`).
+Then:
+
+```sh
+mkdir -p runs && cd runs
+JIT=1 node --max-old-space-size=12000 ../build/run.cjs b1 3000000000
+```
+
+The JIT runs at roughly 3–6 M instructions/s. The root mount happens
+at about 0.9 G instructions.
+
+The repo also ships a [CodeGraph](https://github.com/colbymchenry/codegraph)
+MCP config (`.mcp.json`, version pinned, telemetry off) for code
+navigation in agent sessions. Its index stays local (`.codegraph/`).
 
 ## Rules the project runs by
 
