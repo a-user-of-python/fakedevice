@@ -527,3 +527,55 @@ Each hypothesis and its predicted signature were logged before the run.
   mailbox map, handshake); (3) the AES engine (command FIFO, key slots,
   DMA). The system volume itself is unencrypted on iOS 14, but the kernel
   requires the service before continuing.
+
+## Session 2026-12-07 (cloud) — repo-side reconstruction toward the f566 state
+
+Context: the handoff-V3 working tree (log f447–f577, SEP-era devices, seeds, overlay tools)
+was never pushed. This session rebuilds from what the repo holds. Numbering: r-entries
+(r1, r2, …) for this lineage, so they never collide with the local f-series.
+
+- r1 (assets). Kernelcache range-fetched from Apple's 18H17 IPSW (kernelcache.release.iphone12b):
+  46,748,272 B, SHA-256 2bf684f4…e4f246 — matches HANDOFF-V3 §3. DeviceTree.n104ap.im4p
+  extracted → build/devicetree-n104ap.bin. Rootfs: 018-61920-016.dmg (5.57 GB, UDIF, LZFSE
+  chunks) → tools/udif_extract.py → rootfs/rootfs-18H17.img, the Apple_APFS partition only:
+  8,483,758,080 B = 2,071,230 × 4 KiB; NXSB block_count 0x1f9abe = 2,071,230 agrees exactly.
+  SHA-256 3daf5221…206cec0. (HANDOFF-V3 quotes 8,483,792,384 B / a 66-hex-digit SHA; the
+  container's own block count is the authority here.) All local only, gitignored.
+- r2 (core). docs/index.html carries the newest pushed core: emu.js (f491/f523/f537 era: EL0
+  contexts, stage-1 permission faults) and boot.js (f469–f486 trust-cache handoff, f415–f445
+  root-matching, f409 system-volume-auth-blob, f483 anchor gap). docs/translator-pack is the
+  SEP-era pack (sepModel, aesModel, sio/pmp/smcModel, filesystemsMirror, trustCacheHex).
+  Promoted all three into build/. packcheck 3 copies identical; test_emu, simd, simdx, mul,
+  keytest, adtcheck green.
+- r3 (devices). devices.js rebuilt for that pack: one makeAscIop per RTKit node (ans, sio,
+  pmp, smc, sep) from the pack; SIO asio app (START→STARTED v9, else ACK, tag/ep echoed);
+  SMC app (INIT 0x17 → SRAM base; other keys logged unanswered) + SRAM window; AES completion
+  contract (+0x200 → IntStatus bit0, W1C, level IRQ 455); NVMe window 3 over a read-only
+  image + RAM copy-on-write overlay (writes land in the overlay; overlay file load/save).
+  All 63 devices attach. JIT run: 2.5–4 M instr/s.
+- r4 (first boot b1). PANIC ~650M: `RTBuddy(SMC)::_handleEPRollCall … REQUIRE failed:
+  kRtbIopStatusVersionOk == _processor->getIopStatus()`. SMC is the first IOP touched
+  (iop-smc-nub omits pre-loaded → "RTBuddy(SMC): Resuming..."). Mailbox: AP pops reset
+  HELLO; sends SET_IOP_PWR 0x220; model acked at once (7/0x220); AP sends HELLO_REPLY; model
+  sends EPMAP → panic. Breakpoint trace (runs/probe_status.cjs) on setIopStatus
+  0xFFFFFFF0083A89D0 (stores processor+212): status 4 at the power request; 5 (VersionOk) from
+  the HELLO handler (lr …83B3D14); 8 from the IOP-power-state handler (…83B406C: power state
+  0x20 → 8) — then roll call (…83B3DD0) sees 8. The AP processes queued messages in order, so
+  an instant PWR_ACK is consumed before the EPMAP.
+  Hypothesis r4: the IOP acks SET_IOP_PWR only after the HELLO/EPMAP handshake completes.
+  Model change: during the handshake the ack is held and sent on the AP's final EPMAP reply
+  (the existing H-PWRACK point). Predicted signature: no SMC roll-call panic; SMC reaches
+  power-on; later IOPs (ANS, PMP, SIO, SEP) start their handshakes. Verdict: (b2, below).
+- r5 (volumes). tools/author_volumes.py authors xART (0x100), Preboot (0x10), Data (0x40),
+  Baseband-Data (0x80), Update (0xC0), Hardware (0x140) — names/roles from the
+  /filesystems/fstab mirror — into rootfs/volumes.overlay (46 blocks). Same checkpoint
+  (xid 55) edited in place: 40 blocks allocated from chunk 0 (bitmap bits + chunk/CIB/device
+  free counts 158657 → 158617), container omap leaf gains the 6 superblocks (oids
+  0xc348…0xc356), nx fs_oid[] + next_oid updated in block 0 and the checkpoint copy.
+  Volumes: plain inode numbering (no VOLGRP system-ino-space feature), incompat
+  normalization-insensitive (as System), unencrypted. Data = System's /private/var directory
+  skeleton (85 dirs + the symlink; staged_system_apps and MobileAsset kept as empty dirs,
+  files not copied) + wireless/baseband_data, MobileSoftwareUpdate, hardware.
+  Host check (own reader, independent of the writer's code paths): every object checksum
+  valid, each superblock resolves through the container omap, each fs tree walks fully in
+  key order, free counts consistent. No kernel verdict yet.

@@ -143,6 +143,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   const q = [];                                  // IOP -> AP messages: [msg, ep]
   const log = []; const regs = new Map();
   const appEps = opts.appEps || [0x20, 0x21];
+  const st = { shook: false, pendingPwr: null };   // RTKit handshake state
   // Control-register offsets (pack data): ascwrap-v2 polls 0x810c, one generation below M1's 0x8110/0x8114.
   const A2I_CTRL = opts.a2iCtrl ?? 0x8110, I2A_CTRL = opts.i2aCtrl ?? 0x8114;
   const L = (...a) => { log.push(a); if (log.length > 4096) log.shift(); };
@@ -151,17 +152,26 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   if (opts.helloAtReset !== false) push(T(1, (11n << 16n) | 11n), 0);       // pending HELLO (min 11, max 11)
   function ap2iop(msg, ep) {
     L('a2i', msg.toString(16), Number(ep));
-    if (ep !== 0n) return;                                                    // app endpoints: later
+    if (ep !== 0n) { if (opts.onApp) opts.onApp(msg, ep, push); return; }   // app endpoints: the node's application model, if any
     const type = Number((msg >> 52n) & 0xFFn);
-    if (type === 8) { if (((msg >> 51n) & 1n) && opts.pwrAckAfterEpmap !== false) push(T(7, 0x20n), 0); }   // EPMAP reply (final) -> IOP reports power ON (H-PWRACK)
+    if (type === 8) {                                                         // EPMAP reply (final): handshake complete
+      if ((msg >> 51n) & 1n) {
+        st.shook = true;
+        if (st.pendingPwr !== null) { push(T(7, st.pendingPwr), 0); st.pendingPwr = null; }   // deferred SET_IOP_PWR ack
+        else if (opts.pwrAckAfterEpmap !== false) push(T(7, 0x20n), 0);                       // IOP reports power ON (H-PWRACK)
+      }
+    }
     else if (type === 2) {                                                    // HELLO_REPLY -> EPMAP
       let bitmap = 0n; for (const e of appEps) bitmap |= 1n << BigInt(e - 32);
       push(T(8, (1n << 51n) | (1n << 32n) | bitmap), 0);                      // base 1 (eps 32..63), LAST
-    } else if (type === 6) push(T(7, msg & 0xFFFFn), 0);                      // IOP power state ack
+    } else if (type === 6) {                                                  // IOP power state: acked at once once the
+      if (st.shook) push(T(7, msg & 0xFFFFn), 0);                             // handshake is done; during it the ack waits
+      else st.pendingPwr = msg & 0xFFFFn;                                     // for the final EPMAP reply (the AP's queue
+    }                                                                         // runs PWR_ACK -> status 8 before EPMAP's roll call)
     else if (type === 0xb) push(T(0xb, msg & 0xFFFFn), 0);                    // AP power state ack
   }
   const dev = {
-    name: "asc-iop", base, size, log, q,
+    name: "asc-iop", base, size, log, q, st,
     read(off) {
       off = Number(off);
       let v = 0n;
@@ -178,8 +188,8 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
       if (off === 0x8808) ap2iop(regs.get(0x8800) || 0n, val);
     },
     afterRestore() { aic.raise(irq, q.length ? 1 : 0); },
-    snapshot() { return { q: q.slice(), regs: [...regs] }; },
-    restore(s) { q.length = 0; q.push(...s.q); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
+    snapshot() { return { q: q.slice(), regs: [...regs], st: Object.assign({}, st) }; },
+    restore(s) { q.length = 0; q.push(...s.q); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
   };
   return dev;
 }
@@ -209,6 +219,15 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     if (left > 0 && left <= ps) pages.push([prp2, left]);
     else while (left > 0) { const p = rd64(list + BigInt(idx * 8)); idx++; const n = Math.min(ps, left); pages.push([p, n]); left -= n; if (idx === ps / 8 - 1 && left > 0) { list = rd64(list + BigInt(idx * 8)); idx = 0; } }
     for (const [pa, n] of pages) { for (let i = 0; i < n; i++) wr(pa + BigInt(i), BigInt(data[off + i]), 1); off += n; }
+  }
+  function dmaRead(prp1, prp2, len) {                // PRP list copy out of guest memory
+    const ps = pageSize(), data = new Uint8Array(len); let off = 0, idx = 0, list = prp2;
+    const pages = []; const first = ps - Number(prp1 % BigInt(ps)); pages.push([prp1, Math.min(first, len)]);
+    let left = len - Math.min(first, len);
+    if (left > 0 && left <= ps) pages.push([prp2, left]);
+    else while (left > 0) { const p = rd64(list + BigInt(idx * 8)); idx++; const n = Math.min(ps, left); pages.push([p, n]); left -= n; if (idx === ps / 8 - 1 && left > 0) { list = rd64(list + BigInt(idx * 8)); idx = 0; } }
+    for (const [pa, n] of pages) { for (let i = 0; i < n; i++) data[off + i] = Number(m.readPhys(pa + BigInt(i), 1)); off += n; }
+    return data;
   }
   function identifyCtrl() {
     const b = new Uint8Array(4096), dv = new DataView(b.buffer);
@@ -260,7 +279,10 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
       if (opc === 0x02) {                                            // Read
         const slba = rd64(entry + 40n), nlb = (cdw12 & 0xFFFF) + 1;
         dmaWrite(prp1, prp2, nsid === 1 ? readBlocks(slba, nlb) : new Uint8Array(nlb << lbaShift));
-      } else if (opc === 0x01) status = 0x0B4 >> 0 ? (0x2 << 8) | 0x0 : 0;   // Write: refused (read-only device)
+      } else if (opc === 0x01) {                                     // Write: into the copy-on-write overlay (ns1), else refused
+        const slba = rd64(entry + 40n), nlb = (cdw12 & 0xFFFF) + 1;
+        if (nsid === 1 && opts.write) opts.write(slba, dmaRead(prp1, prp2, nlb << lbaShift)); else status = (0x2 << 8);
+      }
       else if (opc === 0x00) {}                                      // Flush
     }
     complete(cqid, sqid, cid, status, result);
@@ -302,44 +324,141 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
   return dev;
 }
 
-function attachDevices(m, pack, log = () => {}) {
+// ---------------- SIO application endpoint (SmartIO) ----------------
+// Message layout (AppleSmartIO2 / mainline apple-sio, behaviour reference): EP 7:0, TAG 13:8,
+// TYPE 23:16, PARAM 31:24, DATA 63:32. START (2) -> STARTED (0x67) with the protocol version in
+// DATA; any other command -> ACK (0x65), same TAG/EP (pack.sioModel.asio, stage-5 f341-f368).
+function sioApp(version = 9) {
+  return (msg, ep, push) => {
+    const type = Number((msg >> 16n) & 0xFFn), keep = msg & 0xFF3Fn;
+    if (type === 2) push(keep | (0x67n << 16n) | (BigInt(version) << 32n), ep);
+    else push(keep | (0x65n << 16n), ep);
+  };
+}
+
+// ---------------- SMC application endpoint ----------------
+// Message layout (mainline macsmc-rtkit, behaviour reference): MSG 7:0, ID 15:12, SIZE 23:16,
+// WSIZE 31:24, DATA 63:32. INITIALIZE (0x17) answers with the key-payload SRAM base. Every
+// other key command is logged unanswered (pack.smcModel, f375 frontier).
+function smcApp(sramBase, log) {
+  return (msg, ep, push) => {
+    const op = Number(msg & 0xFFn);
+    if (op === 0x17) push(BigInt(sramBase), ep);
+    else log.push(['smc-key', op.toString(16), ((msg >> 32n) & 0xFFFFFFFFn).toString(16)]);
+  };
+}
+
+// Plain RAM window outside DRAM (SMC key-payload SRAM).
+function makeSram(name, base, size) {
+  const mem = new Uint8Array(Number(size));
+  return {
+    name, base, size, mem,
+    read(off, sz) { let v = 0n; for (let i = sz - 1; i >= 0; i--) v = (v << 8n) | BigInt(mem[Number(off) + i]); return v; },
+    write(off, val, sz) { for (let i = 0; i < sz; i++) { mem[Number(off) + i] = Number(val & 0xFFn); val >>= 8n; } },
+    snapshot() { return { mem: mem.slice() }; },
+    restore(s) { mem.set(s.mem); },
+  };
+}
+
+// ---------------- AES engine (AppleS8000AESAccelerator) ----------------
+// Stored-value register file, except the completion contract: a command-FIFO write (+0x200)
+// completes at once (IntStatus +0x18 bit0, level IRQ); IntStatus is write-1-to-clear (f397/f398).
+function makeAes(aic, base, size, irq, resets) {
+  const d = makeLogged('aes', base, size, resets);
+  const r0 = d.read.bind(d), w0 = d.write.bind(d);
+  d.write = (off, val, sz) => {
+    const o = Number(off);
+    if (o === 0x18) { const v = (d.regs.get(0x18) || 0n) & ~val; d.regs.set(0x18, v); if (d.log.length < 4096) d.log.push(['w', o, sz, val]); aic.raise(irq, (v & 1n) ? 1 : 0); return; }
+    w0(off, val, sz);
+    if (o === 0x200) { d.regs.set(0x18, (d.regs.get(0x18) || 0n) | 1n); aic.raise(irq, 1); }
+  };
+  d.read = r0;
+  d.afterRestore = () => aic.raise(irq, ((d.regs.get(0x18) || 0n) & 1n) ? 1 : 0);
+  return d;
+}
+
+// ---------------- Disk image backing: read-only image + copy-on-write overlay ----------------
+// The image is never opened writable. Writes land in a sparse in-memory overlay keyed by block;
+// the overlay can be saved to / loaded from its own file (overlay persistence across boots).
+function makeCowDisk(path, lbaShift = 12) {
+  const fs = require('fs');
+  const fd = path && fs.existsSync(path) ? fs.openSync(path, 'r') : null;
+  const bs = 1 << lbaShift;
+  const blocks = fd !== null ? Math.floor(fs.fstatSync(fd).size / bs) : 0;
+  const ov = new Map();
+  const stats = { reads: 0, writes: 0, writeBlocks: 0 };
+  return {
+    blocks, ov, stats,
+    read(lba, n) {
+      stats.reads++;
+      const out = new Uint8Array(n * bs); const first = Number(lba);
+      for (let i = 0; i < n; i++) {
+        const b = ov.get(first + i);
+        if (b) out.set(b, i * bs);
+        else if (fd !== null && first + i < blocks) fs.readSync(fd, out, i * bs, bs, (first + i) * bs);
+      }
+      return out;
+    },
+    write(lba, data) {
+      stats.writes++; const first = Number(lba);
+      for (let i = 0; i * bs < data.length; i++) { ov.set(first + i, data.slice(i * bs, (i + 1) * bs)); stats.writeBlocks++; }
+    },
+    saveOverlay(file) { const parts = []; for (const [k, v] of [...ov].sort((a, b) => a[0] - b[0])) { const h = Buffer.alloc(8); h.writeBigUInt64LE(BigInt(k)); parts.push(h, Buffer.from(v)); } fs.writeFileSync(file, Buffer.concat(parts)); },
+    loadOverlay(file) { const b = fs.readFileSync(file); for (let o = 0; o + 8 + bs <= b.length; o += 8 + bs) ov.set(Number(b.readBigUInt64LE(o)), new Uint8Array(b.subarray(o + 8, o + 8 + bs))); },
+    snapshot() { return { ov: [...ov] }; },
+    restore(s) { ov.clear(); for (const [k, v] of s.ov) ov.set(k, v); },
+  };
+}
+
+function nodeRegs(pack, name, armIoBase) {
+  const n = (pack.armIoMirror || []).find(x => x.name === name); if (!n) return null;
+  const b = Buffer.from((n.props.find(p => p.name === 'reg') || {}).hex || '', 'hex');
+  const out = []; for (let i = 0; i + 16 <= b.length; i += 16) out.push([armIoBase + b.readBigUInt64LE(i), b.readBigUInt64LE(i + 8)]);
+  return out;
+}
+
+function attachDevices(m, pack, log = () => {}, opts = {}) {
   const armIoBase = BigInt(pack.armIo.regAddress);
   const out = {};
-  if (pack.aic) {
-    out.aic = makeAIC(m, armIoBase + BigInt(pack.aic.regOffset), BigInt(pack.aic.regSize), pack.aic.numIrqs || 896, log);
-    m.addDevice(out.aic);
+  const claimed = new Set();                      // "node#idx" windows owned by a model
+  if (pack.aic) { out.aic = makeAIC(m, armIoBase + BigInt(pack.aic.regOffset), BigInt(pack.aic.regSize), pack.aic.numIrqs || 896, log); m.addDevice(out.aic); }
+  const resets = (pack.iopModel || {}).windowResets || {};
+  // RTKit IOPs played by the emulator: ANS (iopModel), SIO, PMP, SMC, SEP — same transport.
+  const iops = [['iop', pack.iopModel], ['sio', pack.sioModel], ['pmp', pack.pmpModel], ['smc', pack.smcModel], ['sep', pack.sepModel]];
+  for (const [key, cfg] of iops) {
+    if (!cfg || !out.aic) continue;
+    const r = nodeRegs(pack, cfg.node, armIoBase); if (!r) continue;
+    const o = Object.assign({}, cfg);
+    if (key === 'sio' && cfg.asio) o.onApp = sioApp();
+    if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
+    out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
+    out[key].name = 'iop-' + cfg.node;
+    m.addDevice(out[key]); claimed.add(cfg.node + '#0');
   }
-  // Every reg window of every mirrored node becomes a logged window until a model claims it.
-  for (const n of pack.armIoMirror || []) {
-    const reg = (n.props.find(p => p.name === "reg") || {}).hex || "";
-    const b = Buffer.from(reg, "hex");
-    if (n.name === "pmgr") {
-      const wins = [];
-      for (let i = 0; i + 16 <= b.length; i += 16) wins.push([armIoBase + b.readBigUInt64LE(i), b.readBigUInt64LE(i + 8)]);
-      out.pmgr = makePmgr("pmgr", wins, (pack.pmgrModel || {}).resetValues); m.addDevice(out.pmgr); continue;
-    }
-    for (let i = 0; i + 16 <= b.length; i += 16) {
-      const a = b.readBigUInt64LE(i), s = b.readBigUInt64LE(i + 8);
-      const d = makeLogged(n.name + "#" + (i / 16), armIoBase + a, s, ((pack.iopModel || {}).windowResets || {})[n.name + "#" + (i / 16)]);
-      if (pack.iopModel && pack.iopModel.node === n.name && i === 0) d.claims = () => false;   // the IOP model owns window 0
-      if (pack.nvmeModel && pack.nvmeModel.node === n.name && i / 16 === pack.nvmeModel.regIndex) d.claims = () => false;   // the NVMe model owns this window
-      out[d.name] = d; m.addDevice(d);
-    }
-  }
-  if (pack.iopModel && out.aic) {
-    const n = (pack.armIoMirror || []).find(x => x.name === pack.iopModel.node);
-    const b = Buffer.from((n.props.find(p => p.name === "reg") || {}).hex || "", "hex");
-    out.iop = makeAscIop(m, out.aic, armIoBase + b.readBigUInt64LE(0), b.readBigUInt64LE(8), pack.iopModel.mailboxIrq, pack.iopModel);
-    m.addDevice(out.iop);
+  if (pack.smcModel && pack.smcModel.sram) { out.smcSram = makeSram('smc-sram', BigInt(pack.smcModel.sram.base), BigInt(pack.smcModel.sram.size)); m.addDevice(out.smcSram); }
+  if (pack.aesModel && out.aic) {
+    const r = nodeRegs(pack, 'aes', armIoBase);
+    if (r) { out.aes = makeAes(out.aic, r[0][0], r[0][1], pack.aesModel.irq, resets['aes#0']); m.addDevice(out.aes); claimed.add('aes#0'); }
   }
   if (pack.nvmeModel && out.aic) {
-    const n = (pack.armIoMirror || []).find(x => x.name === pack.nvmeModel.node);
-    const b = Buffer.from((n.props.find(p => p.name === "reg") || {}).hex || "", "hex");
-    const i = pack.nvmeModel.regIndex * 16;
-    out.nvme = makeNvme(m, out.aic, armIoBase + b.readBigUInt64LE(i), b.readBigUInt64LE(i + 8), pack.nvmeModel.irq, pack.nvmeModel);
-    m.addDevice(out.nvme);
+    const nm = pack.nvmeModel, r = nodeRegs(pack, nm.node, armIoBase), w = nm.window ?? nm.regIndex;
+    const imgPath = opts.image !== undefined ? opts.image : (nm.image ? require('path').join(__dirname, '..', nm.image) : null);
+    const disk = makeCowDisk(imgPath);
+    if (opts.overlay && require('fs').existsSync(opts.overlay)) disk.loadOverlay(opts.overlay);
+    out.disk = disk;
+    out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: disk.blocks || nm.blocks, read: disk.read, write: nm.cow ? disk.write : null }));
+    m.addDevice(out.nvme); claimed.add(nm.node + '#' + w);
+  }
+  // Every other reg window of every mirrored node is a logged window until a model claims it.
+  for (const n of pack.armIoMirror || []) {
+    const regs = nodeRegs(pack, n.name, armIoBase);
+    if (n.name === 'pmgr') { out.pmgr = makePmgr('pmgr', regs, (pack.pmgrModel || {}).resetValues); m.addDevice(out.pmgr); continue; }
+    regs.forEach(([a, s], i) => {
+      const key = n.name + '#' + i; if (claimed.has(key)) return;
+      const d = makeLogged(key, a, s, resets[key]); out[key] = d; m.addDevice(d);
+    });
   }
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged, makeAscIop, makeNvme };
+if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk };
