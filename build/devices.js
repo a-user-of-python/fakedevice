@@ -235,7 +235,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     dv.setUint16(0, 0x106b, true);                                   // VID Apple
     const put = (o, str, n) => { for (let i = 0; i < n; i++) b[o + i] = i < str.length ? str.charCodeAt(i) : 0x20; };
     put(4, "FAKEDEVICE0000000001", 20); put(24, "APPLE SSD AP0128N (emulated)", 40); put(64, "1.0", 8);
-    b[77] = 5;                                                        // MDTS 2^5 pages
+    b[77] = 8;                                                        // MDTS 2^8 pages = 1 MiB (r12: block layer issues 256 KiB requests; PRP buffer = 8<<MDTS)
     dv.setUint32(80, 0x00010300, true);                               // VER 1.3
     b[512] = 0x66; b[513] = 0x44;                                     // SQES / CQES
     dv.setUint32(516, (opts.namespaces || [1]).length, true);         // NN
