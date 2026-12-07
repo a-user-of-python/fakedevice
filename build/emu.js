@@ -1,4 +1,3 @@
-
 "use strict";
 /*
  * FakeDevice — a light ARM64 (AArch64) interpreter + fake iPhone hardware,
@@ -16,7 +15,7 @@ const DRAM_END = 0x1000000000n;
 const UART_BASE = 0x235200000n;            // t8030 (iPhone 11) UART0
 const UART_UTRSTAT = 0x10n, UART_UTXH = 0x20n, UART_URXH = 0x24n;
 
-function createMachine(onUart, onLog) {
+function createMachine(onUart, onLog, opts = {}) {
   const pages = new Map();
   const x = new Array(31).fill(0n);
   const v = new Array(32).fill(0n);          // AdvSIMD/FP registers, 128-bit each
@@ -27,6 +26,9 @@ function createMachine(onUart, onLog) {
   // the PPL trampoline depends on the switch. Before this, one shared SP made every PPL return
   // leave the kernel on the PPL stack (retab with LR=0 at 0xFFFFFFF007BD6A58).
   let spsel = 1, spAlt = 0n;
+  let curEl = 1;   // current exception level of the executed context (f491: exception
+                   // class, SPSR M bits and the vector group all depend on whether the
+                   // interrupted context was EL0 or EL1; ERET/GEXIT set it from SPSR)
   function setSpsel(n) { if (n !== spsel) { const t = sp; sp = spAlt; spAlt = t; spsel = n; } }
   let N = 0, Z = 0, C = 0, V = 0;
   let icount = 0;
@@ -45,7 +47,12 @@ function createMachine(onUart, onLog) {
   // Interrupt model (H-IRQ): PSTATE.DAIF (bits 9:6 as in SPSR), the CPU's IRQ input pin (driven
   // by the AIC device model), the virtual timer as an FIQ source (Apple routes timers to FIQ),
   // and idle time: WFI with nothing pending lets virtual time jump to the next timer deadline.
-  // idleSkip counts those skipped ticks/41 so icount stays an honest instruction count.
+  // idleSkip counts those skipped ticks/tpi so icount stays an honest instruction count.
+  // H-CLOCK: tpi is a pack constant (pack.timing.ticksPerInsn, default 41) —
+  // the generic-timer rate in ticks per retired instruction. 41 made 60 s of kernel time pass
+  // in only ~35M instructions, too little for BSD to publish IOBSD; a lower ratio gives the
+  // kernel more instructions per unit of kernel time (WFI idle-skip still jumps sleeping waits).
+  let tpi = BigInt(opts.ticksPerInsn || 41);
   let daif = 0x3C0, irqPin = false, idleSkip = 0, fireAtVt = Infinity, asyncCount = 0;
   let cntvDeadline = null;                 // frontier 20: CNTV compare value (ticks) once TVAL/CVAL is written
   let pcRingIdx = 0;
@@ -113,7 +120,16 @@ function createMachine(onUart, onLog) {
     }
     return v;
   }
+  const watchPAs = [];                     // {lo, hi} PA ranges — backdoor (diagnostic)
+  const watchPALog = [];                   // {pc, lr, pa, val, size}
   function writePhys(addr, val, size) {
+    if (watchPAs.length !== 0 && isRam(addr)) {
+      for (const w of watchPAs) {
+        if (addr < w.hi && addr + BigInt(size) > w.lo) {
+          if (watchPALog.length < 512) watchPALog.push({ pc: curInsnPc, lr: x[30], pa: addr, val, size });
+        }
+      }
+    }
     if (jitPages.size) { const pg0 = isRam(addr) ? pageFor(addr, false) : null; if (pg0 && pg0.jit) { pg0.jit = false; jitInvalidatePA(addr); jitVa.clear(); } }
     if (!isRam(addr)) { mmioWrite(addr, val, size); return; }
     const off = Number(addr & 0xFFFn);
@@ -153,22 +169,91 @@ function createMachine(onUart, onLog) {
     }
     return null;
   }
+  // f523: stage-1 PERMISSION faults. walkTables historically returned a
+  // PA for any present descriptor and never consulted AP/UXN/PXN, so
+  // every COW/read-only page was silently writable: launchd's dyld
+  // rebased the shared cache's DATA pages in place through its COW
+  // mapping (PTE AP=3, EL0 RO — f522) and corrupted the page-cache
+  // pages every later process faults in (the fsck name-table death,
+  // f511-f522). Enforce the leaf permissions hardware enforces at
+  // EL0 (for the EL1 rescoping see permDenied / STAGE5-LOG f537).
+  // Deliberate non-goals: PAN is state-modelled but NOT enforced here
+  // (LDTR/STTR are not distinguished from LDR/STR, so enforcing PAN
+  // would fault legitimate copyin/copyout paths); AF is not enforced
+  // (the kernel installs AF=1); APTable bits are not enforced; AT
+  // instructions (quietWalk) keep translation-only semantics.
+  // Checks run only under inStep (guest execution, interpreter or JIT):
+  // host-side readMem/writeMem calls are the debugger path and, like a
+  // hardware debugger, do not take guest permission faults (test_el0's
+  // host readback relies on this, reading results while curEl = 0).
+  function permDenied(ap, uxn, pxn) {
+    // EL0 only (f537 rescoping): at EL1 the kernel's raw AP values are
+    // remap indices on Apple silicon (SPRR), not raw ARM semantics —
+    // the kernel writes through AP=2 physmap aliases in normal
+    // operation (bzero, f525-f537), so EL1 accesses stay unchecked,
+    // exactly as they were before f523. The convicted defect (dyld's
+    // COW rebase) is an EL0 access and is fully covered below.
+    if (curEl !== 0) return false;
+    if (accessFetch) return uxn === 1;                // EL0: no-execute
+    if (ap === 0 || ap === 2) return true;            // EL0: no access
+    if (ap === 3 && accessWrite) return true;         // EL0: read-only
+    return false;
+  }
+  function permFault(va, level) {
+    lastWalkLevel = level === undefined ? 3 : level;
+    if (quietWalk) return null;
+    const rec = { __fault: true, va, level: lastWalkLevel, write: accessWrite, fetch: accessFetch, undef: false, perm: true };
+    if (inStep && vbarArmed()) throw rec;
+    if (status === "ready") {
+      status = "trap";
+      trapInfo = "permission fault at VA 0x" + va.toString(16) + " (fetch/data from PC 0x" + pc.toString(16) + ")";
+    }
+    return null;
+  }
+  // Packed TLB permission bits, stored above the 48-bit PA in TLB
+  // values: [49:48] = AP, [50] = UXN, [51] = PXN, [54:52] = fault
+  // level. walkTables records them at every leaf so translate() can
+  // re-check TLB hits (a page first read, then written, must still
+  // fault if its PTE is RO).
+  let lastWalkPerm = 0n;
+  function packPerm(desc, level) {
+    const ap = (desc >> 6n) & 3n, uxn = (desc >> 54n) & 1n, pxn = (desc >> 53n) & 1n;
+    return (ap << 48n) | (uxn << 50n) | (pxn << 51n) | (BigInt(level) << 52n);
+  }
+  function packedDenied(packed) {
+    return permDenied(Number((packed >> 48n) & 3n), Number((packed >> 50n) & 1n), Number((packed >> 51n) & 1n));
+  }
+  // SCTLR_EL1.SPAN rule (ARM ARM): on taking an exception to EL1, if
+  // SCTLR_EL1 bit 23 (SPAN) is 0, PSTATE.PAN is set to 1; if 1, PAN is
+  // left unchanged. Call AFTER SPSR_EL1 has been composed (SPSR keeps
+  // the interrupted context's PAN; eret restores it). f457: without
+  // this, a fault inside a copyin/copyout PAN-off window ran its whole
+  // handler with PAN=0 and the exception-return AST block panicked at
+  // machine_switch_context's PAN check; on hardware PAN is 1 there.
+  function panOnExceptionEntry() {
+    const sctlr = sysregs.get("3,0,1,0,0") || 0n;                  // SCTLR_EL1
+    if (((sctlr >> 23n) & 1n) === 0n) sysregs.set("3,0,4,2,3", 1n);   // PAN = 1
+  }
   function deliverException(rec) {
     const vbar = sysregs.get("3,0,12,0,0") || 0n;
     if (!vbar) return false;
+    const fromEl0 = curEl === 0;             // f491: exception class/vector/SPSR all
+                                             // differ for an interrupted EL0 context
     let ec, iss;
     if (rec.undef) { ec = 0x00n; iss = 0n; }                       // unknown reason
     else {
-      ec = rec.fetch ? 0x21n : 0x25n;                              // instruction / data abort, current EL
-      iss = BigInt(0x04 + rec.level) | (rec.write && !rec.fetch ? (1n << 24n) : 0n);   // FSC: translation fault at level; WnR
+      ec = rec.fetch ? (fromEl0 ? 0x20n : 0x21n) : (fromEl0 ? 0x24n : 0x25n);   // aborts: EL0 / current EL
+      iss = BigInt((rec.perm ? 0x0C : 0x04) + rec.level) | (rec.write && !rec.fetch ? (1n << 6n) : 0n);   // FSC: translation (0x04+L) or permission (0x0C+L, f523); WnR is ISS bit 6 (f457: was bit 24)
     }
     sysregs.set("3,0,5,2,0", (ec << 26n) | (1n << 25n) | iss);     // ESR_EL1 (IL=1)
     sysregs.set("3,0,6,0,0", rec.undef ? 0n : rec.va);             // FAR_EL1
     sysregs.set("3,0,4,0,1", rec.elr);                             // ELR_EL1
     const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
     const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;   // SPSR_EL1.PAN = current PAN (stage-5 frontier 18)
-    sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (spsel ? 0b0101n : 0b0100n));    // SPSR_EL1: NZCV+PAN+DAIF, EL1h/EL1t
-    pc = vbar + (spsel ? 0x200n : 0x000n);   // sync exception, current EL: SP_ELx group (+0x200) or SP_EL0 group (+0x000)
+    sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (fromEl0 ? 0b0000n : (spsel ? 0b0101n : 0b0100n)));    // SPSR_EL1: NZCV+PAN+DAIF, EL0t / EL1h / EL1t
+    panOnExceptionEntry();
+    pc = vbar + (fromEl0 ? 0x400n : (spsel ? 0x200n : 0x000n));   // sync exception: lower-EL AArch64 group (+0x400) or current-EL groups
+    curEl = 1;
     setSpsel(1);                             // exception entry always runs on SP_EL1
     daif = 0x3C0;                            // ...with D, A, I, F masked
     excCount++;
@@ -199,7 +284,17 @@ function createMachine(onUart, onLog) {
     const vaBits = isT1 ? vaBits1 : 64 - t0sz;
     const stride = g - 3;                                             // index bits per level
     const levels = Math.max(1, Math.ceil((vaBits - g) / stride));
-    let table = ttbr & ((1n << 48n) - 1n) & ~((1n << BigInt(g)) - 1n);
+    // Root base: BADDR is aligned to the INITIAL table's size, which is
+    // smaller than the granule when the initial level is partial
+    // (idxBits < stride): table bytes = 2^idxBits * 8, capped at the
+    // granule size. f462: forcing granule alignment here sent every
+    // walk for a 39-bit-VA user map (root = 64 B table at 0x...FFFC0)
+    // to a stale tree 0xC000 lower; the real tree was never walked and
+    // the first exec re-faulted forever. Descendant tables are always
+    // full-size and keep the granule mask below.
+    const idxBits0 = Math.max(0, vaBits - (g + stride * (levels - 1)));
+    const rootAlign = Math.min(g, idxBits0 + 3);
+    let table = ttbr & ((1n << 48n) - 1n) & ~((1n << BigInt(rootAlign)) - 1n);
     for (let L = 4 - levels; L <= 3; L++) {
       const shift = g + stride * (3 - L);
       // At the initial level only (vaBits - shift) index bits are real;
@@ -213,9 +308,13 @@ function createMachine(onUart, onLog) {
       if (type === 0n) return walkFault(va, L);                       // invalid descriptor
       if (L === 3) {
         if (type !== 3n) return walkFault(va, 3);
+        lastWalkPerm = packPerm(desc, 3);
+        if (inStep && !quietWalk && packedDenied(lastWalkPerm)) return permFault(va, 3);
         return (desc & ((1n << 48n) - (1n << BigInt(g)))) | (va & ((1n << BigInt(g)) - 1n));
       }
       if (type === 1n) {                                              // block descriptor
+        lastWalkPerm = packPerm(desc, L);
+        if (inStep && !quietWalk && packedDenied(lastWalkPerm)) return permFault(va, L);
         return (desc & ((1n << 48n) - 1n) & ~((1n << BigInt(shift)) - 1n)) | (va & ((1n << BigInt(shift)) - 1n));
       }
       if (type === 3n) {                                              // table descriptor
@@ -237,16 +336,25 @@ function createMachine(onUart, onLog) {
     return upper ? ((p | ~mask) & M64) : (p & mask);
   }
   function flushTlb() { tlb.clear(); tlbVa = -1; fetchPaBase = -1n; fetchPage = null; if (jitVa) jitVa.clear(); }
+  const PA48 = (1n << 48n) - 1n;                // TLB values: PA in [47:0], perms packed above (f523)
   function translate(va) {
     const key = Number(va >> 12n);              // numeric key (was a string: slow)
-    if (key === tlbVa) return tlbPa + (va & 0xFFFn);
+    if (key === tlbVa) {
+      if (inStep && !quietWalk && packedDenied(tlbPa)) { permFault(va, Number((tlbPa >> 52n) & 7n)); return null; }
+      return (tlbPa & PA48) + (va & 0xFFFn);
+    }
     const hit = tlb.get(key);
-    if (hit !== undefined) { tlbVa = key; tlbPa = hit; return hit + (va & 0xFFFn); }
+    if (hit !== undefined) {
+      tlbVa = key; tlbPa = hit;
+      if (inStep && !quietWalk && packedDenied(hit)) { permFault(va, Number((hit >> 52n) & 7n)); return null; }
+      return (hit & PA48) + (va & 0xFFFn);
+    }
     const pa = walkTables(va);
     if (pa === null) return null;
     const base = pa & ~0xFFFn;
-    tlb.set(key, base);
-    tlbVa = key; tlbPa = base;
+    const packed = base | lastWalkPerm;
+    tlb.set(key, packed);
+    tlbVa = key; tlbPa = packed;
     return pa;
   }
   // H-XPAGE: an access that crosses a 4 KiB boundary is split per byte, so each part goes
@@ -254,18 +362,39 @@ function createMachine(onUart, onLog) {
   // misaligned memset store at the end of one page wrote into whatever physical page
   // followed (it zeroed half of RTBuddy's vtable pointer).
   function crosses(addr, size) { return mmuOn && size > 1 && Number(addr & 0xFFFn) + size > 4096; }
+  const readWatchVAs = [];                 // {lo, hi} VA ranges — backdoor (diagnostic, reads)
+  const readWatchLog = [];                 // {pc, lr, va, val, size}
   function readMem(addr, size) {
     if (crosses(addr, size)) { let v = 0n; for (let i = size - 1; i >= 0; i--) v = (v << 8n) | readMem(addr + BigInt(i), 1); return v; }
+    let v;
     if (mmuOn) {
       accessWrite = false;
       const pa = translate(addr);
       if (pa === null) return 0n;
-      return readPhys(pa, size);
+      v = readPhys(pa, size);
+    } else {
+      v = readPhys(addr, size);
     }
-    return readPhys(addr, size);
+    if (readWatchVAs.length !== 0) {
+      for (const w of readWatchVAs) {
+        if (addr < w.hi && addr + BigInt(size) > w.lo) {
+          if (readWatchLog.length < 512) readWatchLog.push({ pc: curInsnPc, lr: x[30], va: addr, val: v, size });
+        }
+      }
+    }
+    return v;
   }
+  const watchVAs = [];                     // {lo, hi} VA ranges — backdoor (diagnostic)
+  const watchLog = [];                     // {pc, lr, va, val, size}
   function writeMem(addr, val, size) {
     if (crosses(addr, size)) { for (let i = 0; i < size; i++) writeMem(addr + BigInt(i), (val >> BigInt(8 * i)) & 0xFFn, 1); return; }
+    if (watchVAs.length !== 0) {
+      for (const w of watchVAs) {
+        if (addr < w.hi && addr + BigInt(size) > w.lo) {
+          if (watchLog.length < 512) watchLog.push({ pc: curInsnPc, lr: x[30], va: addr, val, size });
+        }
+      }
+    }
     if (mmuOn) {
       accessWrite = true;
       const pa = translate(addr);
@@ -379,24 +508,48 @@ function createMachine(onUart, onLog) {
   function sysKey(op0, op1, crn, crm, op2) { return op0 + "," + op1 + "," + crn + "," + crm + "," + op2; }
   // Frontier 20: the generic-timer timebase. XNU's mach_absolute_time reads
   // CNTVCT_EL0 (791 read sites in this kernelcache; CNTVOFF_EL0 is 0 on this
-  // fake machine, so virtual count == physical count). One tick = 41ns of
-  // CNTFRQ time per retired instruction, matching the old CNTPCT fake.
-  let tpi = 41n;                               // timer ticks per instruction (pack: timing.ticksPerInsn)
+  // fake machine, so virtual count == physical count). One tick = 1/CNTFRQ of
+  // time; the counter advances tpi ticks per retired instruction
+  // (H-CLOCK pack constant; the old CNTPCT fake used a fixed 41).
   const ticksNow = () => BigInt(icount + idleSkip) * tpi;
   function recomputeTimer() {
     const ctl = sysregs.get("3,3,14,3,1") || 0n;
     fireAtVt = (cntvDeadline !== null && (ctl & 3n) === 1n) ? Number((cntvDeadline + tpi - 1n) / tpi) : Infinity;
   }
-  // Asynchronous exception entry (IRQ / FIQ), current EL. ELR = the instruction not yet executed.
+  // Asynchronous exception entry (IRQ / FIQ). ELR = the instruction not yet executed.
+  // f491: from EL0 the entry is the lower-EL AArch64 group (+0x400) with SPSR M = EL0t.
   function deliverAsync(kind) {
     const vbar = sysregs.get("3,0,12,0,0") || 0n;
     if (!vbar) return false;
+    const fromEl0 = curEl === 0;
     sysregs.set("3,0,4,0,1", pc);
     const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
     const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;
-    sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (spsel ? 0b0101n : 0b0100n));
-    pc = vbar + (spsel ? 0x200n : 0x000n) + (kind === "fiq" ? 0x100n : 0x80n);
+    sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (fromEl0 ? 0b0000n : (spsel ? 0b0101n : 0b0100n)));
+    panOnExceptionEntry();                       // SCTLR_EL1.SPAN rule, same as sync entry (f457)
+    pc = vbar + (fromEl0 ? 0x400n : (spsel ? 0x200n : 0x000n)) + (kind === "fiq" ? 0x100n : 0x80n);
+    curEl = 1;
     setSpsel(1); daif = 0x3C0; asyncCount++;
+    return true;
+  }
+  // SVC (f491): a real synchronous exception to EL1 — EC 0x15, ISS = the
+  // instruction's imm16, ELR = the return address (SVC + 4), FAR untouched.
+  // Before this, SVC was a host trap that halted the machine, so no user
+  // syscall could ever be delivered to the kernel.
+  function deliverSvc(imm, retPc) {
+    const vbar = sysregs.get("3,0,12,0,0") || 0n;
+    if (!vbar) return false;
+    const fromEl0 = curEl === 0;
+    sysregs.set("3,0,5,2,0", (0x15n << 26n) | (1n << 25n) | BigInt(imm & 0xFFFF));   // ESR_EL1: SVC_64
+    sysregs.set("3,0,4,0,1", retPc);                             // ELR_EL1
+    const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
+    const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;
+    sysregs.set("3,0,4,0,0", nzcv | panBit | BigInt(daif) | (fromEl0 ? 0b0000n : (spsel ? 0b0101n : 0b0100n)));
+    panOnExceptionEntry();
+    pc = vbar + (fromEl0 ? 0x400n : (spsel ? 0x200n : 0x000n));
+    curEl = 1;
+    setSpsel(1); daif = 0x3C0; excCount++;
+    lastExc = "svc #" + imm + " -> vector 0x" + pc.toString(16);
     return true;
   }
   function mrs(op0, op1, crn, crm, op2) {
@@ -406,7 +559,7 @@ function createMachine(onUart, onLog) {
       case "3,3,4,2,1": return BigInt(daif);               // DAIF
       case "3,0,0,0,0": return 0x611F01A0n;              // MIDR_EL1 (stub value)
       case "3,0,0,0,5": return 0n;                       // MPIDR_EL1: boot core 0
-      case "3,0,4,2,2": return 4n;                       // CurrentEL = EL1
+      case "3,0,4,2,2": return BigInt(curEl) << 2n;      // CurrentEL (f491: tracks the executed context)
       case "3,3,0,0,1": return 0x8444C004n;              // CTR_EL0 (plausible)
       case "3,0,0,4,0": return 0x111111n;                // ID_AA64PFR0_EL1 (plausible)
       case "3,3,13,0,2": return ticksNow();              // CNTPCT_EL0
@@ -487,7 +640,24 @@ function createMachine(onUart, onLog) {
     const o = Number(pa & 0xFFFn);
     return (fetchPage[o] | (fetchPage[o + 1] << 8) | (fetchPage[o + 2] << 16) | (fetchPage[o + 3] << 24)) >>> 0;
   }
-
+  function step() {
+    curInsnPc = pc;
+    inStep = true;
+    try {
+      return stepBody();
+    } catch (e) {
+      if (e && e.__fault) {
+        e.elr = curInsnPc;
+        if (deliverException(e)) { status = "ready"; return true; }
+        status = "trap";
+        trapInfo = e.undef
+          ? "undefined instruction, and VBAR_EL1 is not set yet — nowhere to deliver it"
+          : "translation fault at VA 0x" + e.va.toString(16) + ", and VBAR_EL1 is not set yet — nowhere to deliver it";
+        return false;
+      }
+      throw e;
+    } finally { inStep = false; }
+  }
   // ================= JIT v1 (block translator to JavaScript) =================
   // Each basic block (a run of covered instructions inside one 4 KiB code page) is compiled once
   // into a JavaScript function; V8 turns that into native code. Semantics come from the same
@@ -752,6 +922,7 @@ function createMachine(onUart, onLog) {
         C = Number((spsr >> 29n) & 1n); V = Number((spsr >> 28n) & 1n);
         sysregs.set("3,0,4,2,3", (spsr >> 22n) & 1n);
         setSpsel(Number(spsr & 1n)); daif = Number(spsr & 0x3C0n);
+        curEl = (spsr & 0xFn) === 0n ? 0 : 1;                                 // f491: same SPSR.M decode as ERET
         pc = gxfBank.get("3,0,4,0,1") || 0n;
       }
       return true;
@@ -759,13 +930,17 @@ function createMachine(onUart, onLog) {
     if (((insn & 0xFFFE0000) >>> 0) === 0x00200000) { pc = nextPc; return true; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4400000) { status = "halted"; trapInfo = "HLT at PC 0x" + pc.toString(16); return false; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4200000) { status = "halted"; trapInfo = "BRK #" + ((insn >> 5) & 0xFFFF) + " at PC 0x" + pc.toString(16); return false; }
-    if (((insn & 0xFFE0001F) >>> 0) === 0xD4000001) return trap("SVC", "#" + ((insn >> 5) & 0xFFFF));
+    if (((insn & 0xFFE0001F) >>> 0) === 0xD4000001) {          // SVC: deliver to the kernel (f491)
+      if (deliverSvc((insn >> 5) & 0xFFFF, nextPc)) return true;
+      return trap("SVC", "#" + ((insn >> 5) & 0xFFFF));
+    }
     if (insn === 0xD69F03E0 || insn === 0xD69F0BFF || insn === 0xD69F0FFF) {   // ERET / ERETAA / ERETAB
       const spsr = sysregs.get("3,0,4,0,0") || 0n;                            // SPSR_EL1
       N = Number((spsr >> 31n) & 1n); Z = Number((spsr >> 30n) & 1n);
       C = Number((spsr >> 29n) & 1n); V = Number((spsr >> 28n) & 1n);
       sysregs.set("3,0,4,2,3", (spsr >> 22n) & 1n);                          // PAN restored from SPSR_EL1.PAN
       setSpsel(Number(spsr & 1n));                                            // SPSR.M[0]: back to SP_EL1 or SP_EL0
+      curEl = (spsr & 0xFn) === 0n ? 0 : 1;                                   // f491: SPSR.M[3:0]: EL0t -> EL0, EL1t/EL1h -> EL1
       daif = Number(spsr & 0x3C0n);
       pc = sysregs.get("3,0,4,0,1") || 0n;                                    // ELR_EL1
       return true;
@@ -857,7 +1032,7 @@ function createMachine(onUart, onLog) {
       const bytes = (size === 0 && opc >= 2) ? 16 : (1 << size);
       const isLoad = (opc & 1) === 1;
       const base = getReg(rn, true);
-      let addr;
+      let addr, wb = null;
       if ((insn & 0x3F000000) === 0x3C000000 && (insn & 0x00200C00) === 0x00200800) {   // register offset
         // (H-FPIMM: bit 21 is imm12[11] in the unsigned-offset class 0x3D; testing it first sent every
         // SIMD/FP load/store with imm12 >= 0x800 down this path, e.g. str d0, [x21, #31528] stored at +0.)
@@ -874,13 +1049,14 @@ function createMachine(onUart, onLog) {
         if (imm & 0x100n) imm |= ~0x1FFn;
         const mode = (insn >> 10) & 3;
         if (mode === 0) addr = base + imm;
-        else if (mode === 1) { addr = base; setReg(rn, base + imm, true); }
-        else if (mode === 3) { addr = base + imm; setReg(rn, addr, true); }
+        else if (mode === 1) { addr = base; wb = base + imm; }
+        else if (mode === 3) { addr = base + imm; wb = addr; }
         else return undef(insn);
       }
       if (isLoad) v[rd] = readV(addr, bytes) & M128;
       else writeV(addr, v[rd], bytes);
-      pc = nextPc; return true;
+      if (wb !== null) setReg(rn, wb, true);   // writeback AFTER the access (f501b: committing it
+      pc = nextPc; return true;                // before let a demand fault advance the base twice)
     }
     if ((insn & 0x3A000000) === 0x28000000 && ((insn >> 26) & 1) === 1) {
       // LDP / STP (SIMD&FP) + LDNP / STNP. The guard mask must NOT include
@@ -1969,6 +2145,23 @@ function createMachine(onUart, onLog) {
       setReg(rd, old, false);
       pc = nextPc; return true;
     }
+    if (((insn & 0xFFA00400) >>> 0) === 0xF8200400) {
+      // LDRAA / LDRAB (f496): load with pointer authentication, 64-bit only.
+      // Offset = sign-extended imm9 << 3; bit 22 = key A/B (keys not
+      // modelled — both strip identically); bit 11 = pre-index writeback
+      // of the effective address. Without this handler the word fell into
+      // the generic load/store space below and executed as a pre-index
+      // STR with imm = imm9: dyld's authenticated vtable dispatch
+      // (LDRAA x9, [x8, #0x78]!) stored a stale register into the vtable
+      // and launchd called through 0x5. Authentication = pacStrip, the
+      // same no-key model as AUTIA / BLRAA.
+      let imm = BigInt((insn >> 12) & 0x1FF);
+      if (imm & 0x100n) imm -= 0x200n;
+      const addr = (getReg(rn, true) + ((imm << 3n) & M64)) & M64;
+      setReg(rd, pacStrip(readMem(addr, 8)), false);
+      if ((insn >> 11) & 1) setReg(rn, addr, true);
+      pc = nextPc; return true;
+    }
     if ((insn & 0x3B000000) === 0x39000000 || (insn & 0x3B000000) === 0x38000000) {
       const size = (insn >>> 30) & 3, opc = (insn >>> 22) & 3;
       const bytes = 1 << size;
@@ -2239,7 +2432,7 @@ function createMachine(onUart, onLog) {
     snapshot() {
       const pg = [];
       for (const [k, p] of pages) pg.push([k, p.slice()]);
-      return { pages: pg, x: x.slice(), v: v.slice(), sp, pc, spsel, spAlt, N, Z, C, V, icount, status, trapInfo,
+      return { pages: pg, x: x.slice(), v: v.slice(), sp, pc, spsel, spAlt, curEl, N, Z, C, V, icount, status, trapInfo,
         mmuOn, sysregs: [...sysregs], gxfBank: [...gxfBank], inGL, gxfEnters, uartRxQueue: uartRxQueue.slice(),
         cntvDeadline, zvaSize, excCount, lastExc, daif, irqPin, idleSkip, asyncCount,
         devices: devices.map(d => d.snapshot ? d.snapshot() : null) };
@@ -2248,7 +2441,7 @@ function createMachine(onUart, onLog) {
       pages.clear(); for (const [k, p] of s.pages) pages.set(k, p.slice());
       for (let i = 0; i < 31; i++) x[i] = s.x[i];
       for (let i = 0; i < 32; i++) v[i] = s.v[i];
-      sp = s.sp; pc = s.pc; spsel = s.spsel; spAlt = s.spAlt; N = s.N; Z = s.Z; C = s.C; V = s.V;
+      sp = s.sp; pc = s.pc; spsel = s.spsel; spAlt = s.spAlt; curEl = s.curEl ?? 1; N = s.N; Z = s.Z; C = s.C; V = s.V;
       icount = s.icount; status = s.status; trapInfo = s.trapInfo; mmuOn = s.mmuOn;
       sysregs.clear(); for (const [k, val] of s.sysregs) sysregs.set(k, val);
       gxfBank.clear(); for (const [k, val] of s.gxfBank) gxfBank.set(k, val);
@@ -2271,16 +2464,17 @@ function createMachine(onUart, onLog) {
     get mmuOn() { return mmuOn; },
     addDevice(d) { devices.push(d); },
     setIrqPin(b) { irqPin = !!b; },
+    get daif() { return daif; },
+    get asyncExceptions() { return asyncCount; },
+    get idleSkip() { return idleSkip; },
+    get vtime() { return icount + idleSkip; },
+    get ticksPerInsn() { return Number(tpi); },
+    setTicksPerInsn(n) { tpi = BigInt(n); recomputeTimer(); },
     setJit(on) { jitOn = !!on; jitCache.clear(); jitPages.clear(); },
     get jitStats() { return jitStats; },
     jitCompileOne(word, at) { return jitInsn(word >>> 0, BigInt(at), 0); },
     jitRun, jitCache,
     get nzcv() { return (N << 3) | (Z << 2) | (C << 1) | V; },
-    setTicksPerInsn(n) { tpi = BigInt(n); recomputeTimer(); },
-    get daif() { return daif; },
-    get asyncExceptions() { return asyncCount; },
-    get idleSkip() { return idleSkip; },
-    get vtime() { return icount + idleSkip; },
     get devices() { return devices; },
     get inGL() { return inGL; },
     get gxfEnters() { return gxfEnters; },
@@ -2312,6 +2506,11 @@ function createMachine(onUart, onLog) {
     // ---- backdoor: open access to the fake phone ----
     getReg, setReg,
     breakpoints,
+    watchVAs, watchLog, watchPAs, watchPALog,
+    readWatchVAs, readWatchLog,
+    addWatch(lo, hi) { watchVAs.push({ lo, hi }); },
+    addWatchPA(lo, hi) { watchPAs.push({ lo, hi }); },
+    addReadWatch(lo, hi) { readWatchVAs.push({ lo, hi }); },
     addBreakpoint(addr) { breakpoints.add((addr & M64).toString(16)); },
     clearBreakpoints() { breakpoints.clear(); },
     peekBytes(addr, len) {
@@ -2339,7 +2538,7 @@ function createMachine(onUart, onLog) {
     resume() { if (status === "breakpoint" || status === "wfi") status = "ready"; },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     reset() {
-      pages.clear(); sysregs.clear(); gxfBank.clear(); inGL = false; spsel = 1; spAlt = 0n; gxfEnters = 0; mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null; daif = 0x3C0; irqPin = false; idleSkip = 0; fireAtVt = Infinity; asyncCount = 0;
+      pages.clear(); sysregs.clear(); gxfBank.clear(); inGL = false; spsel = 1; spAlt = 0n; curEl = 1; gxfEnters = 0; mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null; daif = 0x3C0; irqPin = false; idleSkip = 0; fireAtVt = Infinity; asyncCount = 0;
       x.fill(0n); v.fill(0n); sp = 0n; pc = 0n; N = Z = C = V = 0;
       icount = 0; status = "ready"; trapInfo = ""; mmuOn = false;
     }

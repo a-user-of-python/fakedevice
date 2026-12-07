@@ -7,7 +7,7 @@ const KC = process.env.KC || __dirname + '/../kernelcache/kernelcache.raw';
 function machine(onUart) {
   const m = E.createMachine(onUart, () => {});
   B.bootKernel(m, fs.readFileSync(KC), () => {});
-  m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK);
+  m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK, () => {}, { overlay: process.env.OVERLAY || (__dirname + '/../rootfs/volumes.overlay') });
   if (process.env.JIT) m.setJit(true);
   return m;
 }
@@ -15,9 +15,10 @@ function runTo(m, n, tick) { let last = m.icount; while (m.icount < n && m.statu
 function save(m, file, uart) { fs.writeFileSync(file, zlib.gzipSync(v8.serialize({ snap: m.snapshot(), uart }), { level: 1 })); }
 function load(file) { return v8.deserialize(zlib.gunzipSync(fs.readFileSync(file))); }
 function report(m) {
+  if (!m.dev) return;
   if (m.dev && m.dev.iop) console.log('IOP log:\n' + m.dev.iop.log.filter((e, i, a) => !(e[0] === 'r' && i > 0 && a[i - 1][0] === 'r' && a[i - 1][1] === e[1])).slice(0, 80).map(e => e.join(' ')).join('\n'));
   for (const [k, d] of Object.entries(m.dev || {})) {
-    if (k === 'iop') continue;
+    if (k === 'iop' || k === 'disk' || !d) continue;
     if (k === 'nvme') { console.log('NVMe log:\n' + d.log.filter((e, i, a) => !(e[0] === 'r' && i > 0 && a[i - 1][0] === 'r' && a[i - 1][1] === e[1])).slice(0, 120).map(e => e.join(' ')).join('\n')); continue; }
     if (d.log && d.log.length) console.log('DEV', k, d.log.length, 'accesses; first:', d.log.slice(0, 12).map(e => e[0] + ' +0x' + e[1].toString(16) + '=' + e[3].toString(16)).join(' '));
     if (d.unknown && d.unknown.size) console.log('DEV', k, 'unmodelled:', [...d.unknown].slice(0, 20).map(e => e.join(':')).join(' '));

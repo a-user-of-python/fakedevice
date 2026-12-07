@@ -527,3 +527,105 @@ Each hypothesis and its predicted signature were logged before the run.
   mailbox map, handshake); (3) the AES engine (command FIFO, key slots,
   DMA). The system volume itself is unencrypted on iOS 14, but the kernel
   requires the service before continuing.
+
+## Session 2026-12-07 (cloud) — repo-side reconstruction toward the f566 state
+
+Context: the handoff-V3 working tree (log f447–f577, SEP-era devices, seeds, overlay tools)
+was never pushed. This session rebuilds from what the repo holds. Numbering: r-entries
+(r1, r2, …) for this lineage, so they never collide with the local f-series.
+
+- r1 (assets). Kernelcache range-fetched from Apple's 18H17 IPSW (kernelcache.release.iphone12b):
+  46,748,272 B, SHA-256 2bf684f4…e4f246 — matches HANDOFF-V3 §3. DeviceTree.n104ap.im4p
+  extracted → build/devicetree-n104ap.bin. Rootfs: 018-61920-016.dmg (5.57 GB, UDIF, LZFSE
+  chunks) → tools/udif_extract.py → rootfs/rootfs-18H17.img, the Apple_APFS partition only:
+  8,483,758,080 B = 2,071,230 × 4 KiB; NXSB block_count 0x1f9abe = 2,071,230 agrees exactly.
+  SHA-256 3daf5221…206cec0. (HANDOFF-V3 quotes 8,483,792,384 B / a 66-hex-digit SHA; the
+  container's own block count is the authority here.) All local only, gitignored.
+- r2 (core). docs/index.html carries the newest pushed core: emu.js (f491/f523/f537 era: EL0
+  contexts, stage-1 permission faults) and boot.js (f469–f486 trust-cache handoff, f415–f445
+  root-matching, f409 system-volume-auth-blob, f483 anchor gap). docs/translator-pack is the
+  SEP-era pack (sepModel, aesModel, sio/pmp/smcModel, filesystemsMirror, trustCacheHex).
+  Promoted all three into build/. packcheck 3 copies identical; test_emu, simd, simdx, mul,
+  keytest, adtcheck green.
+- r3 (devices). devices.js rebuilt for that pack: one makeAscIop per RTKit node (ans, sio,
+  pmp, smc, sep) from the pack; SIO asio app (START→STARTED v9, else ACK, tag/ep echoed);
+  SMC app (INIT 0x17 → SRAM base; other keys logged unanswered) + SRAM window; AES completion
+  contract (+0x200 → IntStatus bit0, W1C, level IRQ 455); NVMe window 3 over a read-only
+  image + RAM copy-on-write overlay (writes land in the overlay; overlay file load/save).
+  All 63 devices attach. JIT run: 2.5–4 M instr/s.
+- r4 (first boot b1). PANIC ~650M: `RTBuddy(SMC)::_handleEPRollCall … REQUIRE failed:
+  kRtbIopStatusVersionOk == _processor->getIopStatus()`. SMC is the first IOP touched
+  (iop-smc-nub omits pre-loaded → "RTBuddy(SMC): Resuming..."). Mailbox: AP pops reset
+  HELLO; sends SET_IOP_PWR 0x220; model acked at once (7/0x220); AP sends HELLO_REPLY; model
+  sends EPMAP → panic. Breakpoint trace (runs/probe_status.cjs) on setIopStatus
+  0xFFFFFFF0083A89D0 (stores processor+212): status 4 at the power request; 5 (VersionOk) from
+  the HELLO handler (lr …83B3D14); 8 from the IOP-power-state handler (…83B406C: power state
+  0x20 → 8) — then roll call (…83B3DD0) sees 8. The AP processes queued messages in order, so
+  an instant PWR_ACK is consumed before the EPMAP.
+  Hypothesis r4: the IOP acks SET_IOP_PWR only after the HELLO/EPMAP handshake completes.
+  Model change: during the handshake the ack is held and sent on the AP's final EPMAP reply
+  (the existing H-PWRACK point). Predicted signature: no SMC roll-call panic; SMC reaches
+  power-on; later IOPs (ANS, PMP, SIO, SEP) start their handshakes. Verdict: (b2, below).
+- r5 (volumes). tools/author_volumes.py authors xART (0x100), Preboot (0x10), Data (0x40),
+  Baseband-Data (0x80), Update (0xC0), Hardware (0x140) — names/roles from the
+  /filesystems/fstab mirror — into rootfs/volumes.overlay (46 blocks). Same checkpoint
+  (xid 55) edited in place: 40 blocks allocated from chunk 0 (bitmap bits + chunk/CIB/device
+  free counts 158657 → 158617), container omap leaf gains the 6 superblocks (oids
+  0xc348…0xc356), nx fs_oid[] + next_oid updated in block 0 and the checkpoint copy.
+  Volumes: plain inode numbering (no VOLGRP system-ino-space feature), incompat
+  normalization-insensitive (as System), unencrypted. Data = System's /private/var directory
+  skeleton (85 dirs + the symlink; staged_system_apps and MobileAsset kept as empty dirs,
+  files not copied) + wireless/baseband_data, MobileSoftwareUpdate, hardware.
+  Host check (own reader, independent of the writer's code paths): every object checksum
+  valid, each superblock resolves through the container omap, each fs tree walks fully in
+  key order, free counts consistent. No kernel verdict yet.
+- r4 verdict (b2, from snap-b1-500m): MET. No roll-call panic; "RTBuddy(SMC/PMP/ANS2/SIO):
+  Resuming", "AppleSEPManager::start: registered", "AppleANS2NVMeController::start: Found the
+  ANS2Endpoint1", ApplePMP started, AppleSmartIO start. New: "RTBuddy(SMC): WARNING: ping
+  timeout" (repeating).
+- r6: SMC EP0 traffic (tools/probe_iop.cjs) shows unanswered type-3 management messages
+  (0x0030_6d6c_0000_0000, 0x0030_b568_0000_0001, …). Hypothesis: RTKit ping; the IOP answers
+  type 4 with the payload echoed. Predicted: ping warnings stop. Verdict: MET — every type-3 now
+  has its type-4 pair in the trace (4 pings by 800M, all acked).
+- r7: SMC app endpoint: after INIT the AP issues key commands (0x13 GET_KEY_INFO CLKH, WKTP,
+  RGEN, LGPE, battery B0*/CH*/BM*; 0x10 READ aDC#, MBSW; 0x11 WRITE NTAP, D1DR) and waits.
+  The model holds no SMC keys; it now answers every key command with SMC result 0x84
+  (key not found), command ID echoed. Predicted: AppleSMC proceeds past its key probe.
+  Verdict: MET — the key walk runs to completion; drivers that need a key say so
+  ("AppleSMCHighVoltageCharger::probe: failed (84)") and continue. A keyed SMC model
+  (battery/thermal keys) is a later frontier if a consumer turns out to need real values.
+- r5 kernel exam (b3, overlay loaded): no panic; boot reaches
+  `Waiting on <dict>…IOMedia…UUID 13DA1632-A062-41AC-899D-0004762289A1…` → "Still waiting for
+  root device". The UUID is the System volume's own (vol_uuid read from the image), so the
+  matcher is right; the NVMe controller simply never ran: zero NVMe commands, zero disk reads
+  after 1.0B. One register polled 960× in 10M instructions: NVMe window +0x1300 → 0.
+- r8: +0x1300 is the ANS BOOT_STATUS already solved at H-ANSBOOT (0xde71ce55). The SEP-era pack
+  copy carried no nvmeModel.resets (its separate nvme-model/nvme.js, never pushed, presumably
+  held the value). Restored as pack data in all 3 copies (packcheck green). Predicted: the
+  controller proceeds to "Obtained 7 namespaces", issues admin commands, then reads block 0 of
+  ns1 and the APFS container probes. Verdict: (b4).
+- r8 verdict (b5): MET once a harness bug was fixed — makeNvme.restore() cleared the register
+  file without re-seeding the pack resets (b4 resumed from a pre-init snapshot and read 0
+  again); restore now re-seeds resets and the queue state. b5: "Obtained 7 namespaces from
+  DT", "ANS2 NVMe interrupt index - 0x4", "Successfully initialized NVMe CoastGuard".
+- Asset note: DeviceTree.n104ap.im4p's payload is LZFSE-compressed; the first extraction
+  wrote the compressed bytes. Re-extracted decompressed: 220,328 B.
+
+### r9 — AES command FIFO + FLAG completion
+Hypothesis: "cannot find IOAESAccelerator" happens because the AppleS8000AES self-test sleeps on an async completion that never arrives. The IRQ handler at …91e0118 takes the bit-5 path, reads the completion code from +0x30 and compares it with [obj+340]. Model: parse the FIFO words at +0x200 (lengths KEY1/IV5/DATA4/STORE_IV2/FLAG1); a FLAG with bit27 queues its low byte at +0x30 and sets IntStatus bit 5.
+Predicted: no IOAESAccelerator panic; the boot moves on.
+Verdict (b6): MET. The boot got past the AES self-test and the AES accelerator start, through ACM, SSE, PPM and AppleSEPKeyStore. New panic: "AppleS8000AESAccelerator::Powering Down AES Block while Commands still in FIFO" (…91e2700). It comes from `tbz [regs+0x24], #1` at …91e1de8.
+
+### r10 — AES FIFO status register
+Hypothesis: +0x24 is FIFO status. The driver reads bits 15:8 (fill level, polled <127), 15:11/15:12 (sub-levels) and bit 1 (empty, required before power-down). Commands execute synchronously in the model, so the register reads 0x2.
+Predicted: no "Commands still in FIFO" panic.
+Verdict r10 (b7, resumed from b1-500m; the first b7 resumed from a post-panic snapshot and was void): MET. There is no FIFO panic, and NVMe init completes (7 namespaces, NAND Ready). New stop: "Still waiting for root device" on IOMedia UUID 13DA1632-…. The NVMe log shows only 4 I/O reads on ns1: LBA 0 ×3, then LBA 1. Nothing follows.
+
+### r11 — GPT on namespace 1
+Hypothesis: on device, disk0 (ns1) carries a GUID partition table whose partition 1 (disk0s1) is the APFS container. The volumes are disk0s1sN. The LBA0/LBA1 reads are the partition-scheme probes (MBR, then GPT header). The model serves the bare container with no GPT, so no partition media is published, the APFS container scheme never matches, and the volume UUID never appears. Fix (environment, disk layout only): synthesize a protective MBR, a GPT header and entries at LBA 0–5. Partition 1 has APFS type 7C3457EF-0000-11AA-AA11-00306543ECAC and starts at LBA 6 with the image. A backup GPT sits at the end. Invented but consistent disk and partition GUIDs. The image and overlay stay container-relative.
+Predicted: reads of LBA 2+ (entries), then LBA 6 (NXSB), then the checkpoint area (6+0x3a69…) and omap/volume reads. An APFS container gets published, then a root mount or the next stop.
+Verdict r11 (b8): MET. The kernel found the GPT: "Got boot device = …/IOGUIDPartitionScheme/Container", "BSD root: disk0s1s1". apfs mountroot: checkpoint xid 55, mounted volume AzulSecuritySky18H17.N104N841OS (UUID 13DA1632-…), and launchd ran (initproc). New stop: NVMe assert "PRPEntryCount <= fPRPSize/8+1" (AppleNVMeRequest.cpp:779), then "disk0s1: resource shortage" on the 4 MB dyld shared cache read. initproc exits: "dyld cache load error: code signature registration for shared cache failed" / libSystem not loaded.
+
+### r12 — NVMe MDTS
+Diagnosis (bp at …947b904 via tools/snap_before.cjs + bp_mem.cjs): request length [req+208] = 0x40000 (64 pages), fPRPSize [req+424] = 0x100 = 8<<MDTS (MDTS=5 → 32 entries + 1). The block layer issues 256 KiB requests, independent of MDTS, while the PRP buffer is sized from MDTS. Hypothesis: the model's MDTS 5 is smaller than the real controller's. MDTS 8 (1 MiB, 2 KiB PRP buffer, one page) covers it.
+Predicted: no PRPEntryCount assert, the shared cache read succeeds, and the boot moves past dyld in launchd.

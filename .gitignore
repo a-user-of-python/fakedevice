@@ -13,3 +13,6 @@ xcuserdata/
 
 # Apple device tree extracted from the IPSW (Apple binary, never committed)
 build/devicetree-*.bin
+rootfs/
+runs/
+__pycache__/

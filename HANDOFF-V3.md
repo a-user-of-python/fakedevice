@@ -619,3 +619,6 @@ during C, reusing the same hooks).
 ---
 
 *End of Handoff V3. The log is the truth; this file is the map.*
+
+## Tooling: CodeGraph
+`.mcp.json` registers the CodeGraph MCP server (`@colbymchenry/codegraph@1.6.7`, telemetry off). Its index is local-only (`.codegraph/`, never committed). In a fresh container run `npx -y @colbymchenry/codegraph@1.6.7 init -y --local-only .` once to build it. CLI: `codegraph explore <question>`.

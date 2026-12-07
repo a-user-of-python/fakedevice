@@ -3537,7 +3537,7 @@
     }
   },
   "nvmeModel": {
-    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true \u2014 writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04.",
+    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true \u2014 writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 \u2014 the field was dropped from this pack copy).",
     "node": "ans",
     "window": 3,
     "irq": 422,
@@ -3551,7 +3551,18 @@
       7
     ],
     "image": "rootfs/rootfs-18H17.img",
-    "cow": true
+    "cow": true,
+    "resets": {
+      "4864": "0xde71ce55"
+    },
+    "gpt": {
+      "note": "r11: on device ns1 (disk0) carries a GUID partition table; partition 1 (disk0s1) is the APFS container. The image is the bare container, so the model synthesizes protective MBR + GPT (LBA 0-5) + backup GPT at the end; partition 1 starts at firstLba. Type GUID = APFS; disk/partition GUIDs are invented but stable.",
+      "firstLba": 6,
+      "typeGuid": "7C3457EF-0000-11AA-AA11-00306543ECAC",
+      "diskGuid": "F4E3D2C1-B0A9-4887-9665-544332211000",
+      "partGuid": "F4E3D2C1-B0A9-4887-9665-544332211001",
+      "name": "Container"
+    }
   },
   "omitProps": {
     "note": "Properties left off mirrored nodes: they reference hardware this machine does not provide (the GPIO controller behind ans' SPI pin functions); resolving them would wait for that device forever.",
