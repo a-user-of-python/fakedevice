@@ -604,3 +604,9 @@ was never pushed. This session rebuilds from what the repo holds. Numbering: r-e
   held the value). Restored as pack data in all 3 copies (packcheck green). Predicted: the
   controller proceeds to "Obtained 7 namespaces", issues admin commands, then reads block 0 of
   ns1 and the APFS container probes. Verdict: (b4).
+- r8 verdict (b5): MET once a harness bug was fixed — makeNvme.restore() cleared the register
+  file without re-seeding the pack resets (b4 resumed from a pre-init snapshot and read 0
+  again); restore now re-seeds resets and the queue state. b5: "Obtained 7 namespaces from
+  DT", "ANS2 NVMe interrupt index - 0x4", "Successfully initialized NVMe CoastGuard".
+- Asset note: DeviceTree.n104ap.im4p's payload is LZFSE-compressed; the first extraction
+  wrote the compressed bytes. Re-extracted decompressed: 220,328 B.

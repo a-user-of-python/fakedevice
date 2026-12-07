@@ -208,7 +208,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
   const lbaShift = 12, blocks = BigInt(opts.blocks || 2071238);
   const readBlocks = opts.read || ((lba, n) => new Uint8Array(n << lbaShift));
   const st = { asqTail: 0, ioSq: {}, ioCq: {}, cq: {}, sqHead: {} };     // cq[id] = {base, size, tail, phase, head}
-  let intMask = 0, pending = false;
+  let intMask = 0, pending = false;   // (re-derived on restore from the queues)
   const line = () => aic.raise(irq, pending && !(intMask & 1) ? 1 : 0);   // H-INTMS: INTMS/INTMC gate the vector
   const pageSize = () => 1 << (12 + Number(((regs.get(0x14) || 0n) >> 7n) & 0xFn));
   const rd64 = a => m.readPhys(a, 8), wr = (a, v, n) => m.writePhys(a, v, n);
@@ -320,7 +320,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
       }
     },
     snapshot() { return { regs: [...regs], st: JSON.parse(JSON.stringify(st, (k, v) => typeof v === 'bigint' ? 'B' + v : v)) }; },
-    restore(s) { regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); },
+    restore(s) { regs.clear(); for (const [k, v] of Object.entries(opts.resets || {})) regs.set(Number(k), BigInt(v)); for (const [k, v] of s.regs) regs.set(k, v); if (s.st) { const r = JSON.parse(JSON.stringify(s.st), (k, v) => typeof v === 'string' && /^B\d+$/.test(v) ? BigInt(v.slice(1)) : v); for (const k of Object.keys(st)) st[k] = r[k] ?? st[k]; } },
   };
   return dev;
 }
