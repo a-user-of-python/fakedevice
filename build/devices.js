@@ -365,19 +365,48 @@ function makeSram(name, base, size) {
 }
 
 // ---------------- AES engine (AppleS8000AESAccelerator) ----------------
-// Stored-value register file, except the completion contract: a command-FIFO write (+0x200)
-// completes at once (IntStatus +0x18 bit0, level IRQ); IntStatus is write-1-to-clear (f397/f398).
+// Register window: stored-value RAM except the engine contract.
+//  +0x18 IntStatus (W1C)  +0x1c IntEnable  +0x200 command FIFO  +0x30 flag FIFO (read pops a
+//  completed FLAG code; 0x100 = empty).
+// Command FIFO: commands are parsed by the top nibble (KEY 1, IV 2 + 4 words, DATA 5 + 3 words,
+// STORE_IV 6 + 1 word, FLAG 8). IntStatus bit0 = FIFO has room (f397/f398); a FLAG with
+// bit27 (send IRQ) queues its code (bits 7:0) and sets IntStatus bit5 (r9: the driver's
+// completion path, …91e01c8 tbnz w20,#5 → …91e1b50 reads +0x30). Level IRQ = IntStatus & IntEnable.
+// DATA commands are counted, not yet executed (no DART DMA model yet) — logged.
 function makeAes(aic, base, size, irq, resets) {
   const d = makeLogged('aes', base, size, resets);
   const r0 = d.read.bind(d), w0 = d.write.bind(d);
+  const st = { pend: [], flags: [], stats: { cmds: 0, data: 0, flags: 0 } };
+  const LEN = { 1: 1, 2: 5, 5: 4, 6: 2, 8: 1 };
+  const line = () => aic.raise(irq, ((d.regs.get(0x18) || 0n) & (d.regs.get(0x1c) ?? 0xFFFFFFFFn)) ? 1 : 0);
+  const setStat = bits => { d.regs.set(0x18, (d.regs.get(0x18) || 0n) | bits); line(); };
+  function cmd(words) {
+    const op = words[0] >>> 28; st.stats.cmds++;
+    if (op === 5) st.stats.data++;
+    if (op === 8) { st.stats.flags++; if (words[0] & (1 << 27)) { st.flags.push(words[0] & 0xFF); setStat(0x20n); } }
+  }
   d.write = (off, val, sz) => {
     const o = Number(off);
-    if (o === 0x18) { const v = (d.regs.get(0x18) || 0n) & ~val; d.regs.set(0x18, v); if (d.log.length < 4096) d.log.push(['w', o, sz, val]); aic.raise(irq, (v & 1n) ? 1 : 0); return; }
+    if (o === 0x18) { d.regs.set(0x18, (d.regs.get(0x18) || 0n) & ~val); if (d.log.length < 4096) d.log.push(['w', o, sz, val]); line(); return; }
     w0(off, val, sz);
-    if (o === 0x200) { d.regs.set(0x18, (d.regs.get(0x18) || 0n) | 1n); aic.raise(irq, 1); }
+    if (o === 0x1c) { line(); return; }
+    if (o === 0x200) {
+      const w = Number(val & 0xFFFFFFFFn) >>> 0; st.pend.push(w);
+      const need = LEN[st.pend[0] >>> 28] || 1;
+      if (st.pend.length >= need) { cmd(st.pend.splice(0, need)); }
+      setStat(1n);                                            // FIFO has room again
+    }
   };
-  d.read = r0;
-  d.afterRestore = () => aic.raise(irq, ((d.regs.get(0x18) || 0n) & 1n) ? 1 : 0);
+  d.read = (off, sz) => {
+    if (Number(off) === 0x30) { const v = st.flags.length ? BigInt(st.flags.shift()) : 0x100n; if (d.log.length < 4096) d.log.push(['r', 0x30, sz, v]); return v; }
+    if (Number(off) === 0x24) return 0x2n;   // FIFO status: commands execute synchronously -> level 0, bit1 EMPTY (r10)
+    return r0(off, sz);
+  };
+  d.st = st;
+  const snap0 = d.snapshot, rest0 = d.restore;
+  d.snapshot = () => Object.assign(snap0(), { aes: JSON.parse(JSON.stringify(st)) });
+  d.restore = s => { rest0(s); if (s.aes) Object.assign(st, s.aes); };
+  d.afterRestore = line;
   return d;
 }
 

@@ -610,3 +610,12 @@ was never pushed. This session rebuilds from what the repo holds. Numbering: r-e
   DT", "ANS2 NVMe interrupt index - 0x4", "Successfully initialized NVMe CoastGuard".
 - Asset note: DeviceTree.n104ap.im4p's payload is LZFSE-compressed; the first extraction
   wrote the compressed bytes. Re-extracted decompressed: 220,328 B.
+
+### r9 — AES command FIFO + FLAG completion
+Hypothesis: "cannot find IOAESAccelerator" happens because the AppleS8000AES self-test sleeps on an async completion that never arrives. The IRQ handler at …91e0118 takes the bit-5 path, reads the completion code from +0x30 and compares it with [obj+340]. Model: parse the FIFO words at +0x200 (lengths KEY1/IV5/DATA4/STORE_IV2/FLAG1); a FLAG with bit27 queues its low byte at +0x30 and sets IntStatus bit 5.
+Predicted: no IOAESAccelerator panic; the boot moves on.
+Verdict (b6): MET. The boot got past the AES self-test and the AES accelerator start, through ACM, SSE, PPM and AppleSEPKeyStore. New panic: "AppleS8000AESAccelerator::Powering Down AES Block while Commands still in FIFO" (…91e2700). It comes from `tbz [regs+0x24], #1` at …91e1de8.
+
+### r10 — AES FIFO status register
+Hypothesis: +0x24 is FIFO status. The driver reads bits 15:8 (fill level, polled <127), 15:11/15:12 (sub-levels) and bit 1 (empty, required before power-down). Commands execute synchronously in the model, so the register reads 0x2.
+Predicted: no "Commands still in FIFO" panic.
