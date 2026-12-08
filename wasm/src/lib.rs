@@ -40,6 +40,8 @@ type Page = Box<[u8; 4096]>;
 
 pub struct Machine {
     pub x: [u64; 31],
+    /// AdvSIMD/FP registers, 128 bits each.
+    pub vr: [u128; 32],
     pub sp: u64,
     pub pc: u64,
     pub n: u8,
@@ -131,7 +133,7 @@ impl Default for Machine { fn default() -> Self { Self::new() } }
 impl Machine {
     pub fn new() -> Self {
         Machine {
-            x: [0; 31], sp: 0, pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
+            x: [0; 31], vr: [0; 32], sp: 0, pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
             status: Status::Ready, last_insn: 0,
             sysregs: HashMap::new(), uart_rx: Default::default(),
             pages: HashMap::default(), pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
@@ -251,14 +253,14 @@ impl Machine {
 
     // ---------------- registers & flags ----------------
     #[inline(always)]
-    fn get(&self, i: u32, is_sp: bool) -> u64 { if i == 31 { if is_sp { self.sp } else { 0 } } else { self.x[i as usize] } }
+    pub(crate) fn get(&self, i: u32, is_sp: bool) -> u64 { if i == 31 { if is_sp { self.sp } else { 0 } } else { self.x[i as usize] } }
     #[inline(always)]
-    fn set(&mut self, i: u32, val: u64, is_sp: bool) {
+    pub(crate) fn set(&mut self, i: u32, val: u64, is_sp: bool) {
         if i == 31 { if is_sp { self.sp = val; } return; }
         self.x[i as usize] = val;
     }
     #[inline(always)]
-    fn flags_add(&mut self, a: u64, b: u64, r: u64, bits: u32) {
+    pub(crate) fn flags_add(&mut self, a: u64, b: u64, r: u64, bits: u32) {
         let mask = wmask(bits);
         self.n = ((r & sign_bit(bits)) != 0) as u8;
         self.z = ((r & mask) == 0) as u8;
@@ -266,7 +268,7 @@ impl Machine {
         self.v = (((!(a ^ b)) & (a ^ r) & sign_bit(bits)) != 0) as u8;
     }
     #[inline(always)]
-    fn flags_sub(&mut self, a: u64, b: u64, r: u64, bits: u32) {
+    pub(crate) fn flags_sub(&mut self, a: u64, b: u64, r: u64, bits: u32) {
         let mask = wmask(bits);
         self.n = ((r & sign_bit(bits)) != 0) as u8;
         self.z = ((r & mask) == 0) as u8;
@@ -281,7 +283,7 @@ impl Machine {
         self.v = 0;
     }
     #[inline(always)]
-    fn cond_holds(&self, cond: u32) -> bool {
+    pub(crate) fn cond_holds(&self, cond: u32) -> bool {
         let r = match cond >> 1 {
             0 => self.z == 1,
             1 => self.c == 1,
@@ -303,7 +305,7 @@ impl Machine {
         if upper { p | !mask } else { p & mask }
     }
 
-    fn undef(&mut self, insn: u32) -> bool {
+    pub(crate) fn undef(&mut self, insn: u32) -> bool {
         self.status = Status::Undefined;
         self.last_insn = insn;
         false
@@ -367,9 +369,10 @@ impl Machine {
 
         }
 
-        // AdvSIMD/FP space, incl. SIMD&FP loads/stores (V bit 26): not ported yet.
-        if (insn >> 25) & 7 == 7 || (insn & 0x0A00_0000 == 0x0800_0000 && (insn >> 26) & 1 == 1) {
-            return self.undef(insn);
+        // AdvSIMD/FP (simd.rs): op0 x111, plus the load/store space (SIMD&FP forms).
+        // Words it does not claim fall through to the integer decoder, as in emu.js.
+        if op0 & 7 == 7 || op0 & 5 == 4 {
+            if let Some(r) = self.simd(h, insn) { return r; }
         }
 
         if op0 == 8 || op0 == 9 {
@@ -921,3 +924,4 @@ fn js_bigint_of_double(d: f64) -> u64 {
 }
 
 pub mod wasm_api;
+mod simd;
