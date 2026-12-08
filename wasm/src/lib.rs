@@ -88,6 +88,7 @@ pub struct Machine {
     pub(crate) tlb_map: HashMap<u64, u64, BuildHasherDefault<PageHasher>>,
     pub(crate) tlb_tag: Box<[u64; sys::TLBN]>,
     pub(crate) tlb_val: Box<[u64; sys::TLBN]>,
+    pub(crate) dcache: Box<[fast::D]>,
     pub(crate) tlb_live: bool,
 }
 
@@ -171,6 +172,7 @@ impl Machine {
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
             tlb_live: false,
+            dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
         }
     }
 
@@ -407,7 +409,7 @@ impl Machine {
         let r = match self.fetch(h) {
             Ok(None) => Ok(false),
             Ok(Some(_)) if self.status == Status::Trap => Ok(false),
-            Ok(Some(insn)) => self.exec_r(h, insn),
+            Ok(Some(insn)) => self.exec_d(h, insn),
             Err(e) => Err(e),
         };
         self.in_step = false;
@@ -418,7 +420,7 @@ impl Machine {
     pub fn exec<H: Host>(&mut self, h: &mut H, insn: u32) -> bool {
         let start = self.pc;
         self.in_step = true;
-        let r = self.exec_r(h, insn);
+        let r = self.exec_d(h, insn);
         self.in_step = false;
         self.finish(r, start)
     }
@@ -1008,4 +1010,5 @@ fn js_bigint_of_double(d: f64) -> u64 {
 
 pub mod wasm_api;
 mod simd;
+mod fast;
 pub mod sys;

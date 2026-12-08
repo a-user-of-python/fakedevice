@@ -1,0 +1,310 @@
+// Predecoded fast path. Each instruction word is decoded once into a small record `D`
+// and kept in a direct-mapped cache keyed by the word itself (decoding is a pure function
+// of the word, so no invalidation is ever needed: self-modifying code just fetches a new
+// word). The hot integer forms run from the record; everything else (`SLOW`) runs the full
+// decoder in lib.rs, so behaviour stays exactly that of exec_r. Every handler below is a
+// copy of the matching exec_r arm; the differential fuzzers run through this path.
+use crate::{decode_bitmask, sext, sext_imm, shift_reg, wmask, Host, Machine};
+use crate::sys::Exc;
+
+pub(crate) const DCACHE: usize = 1 << 15;
+
+#[derive(Clone, Copy)]
+pub(crate) struct D { op: u8, a: u8, b: u8, c: u8, e: u8, f: u8, insn: u32, imm: u64 }
+pub(crate) const D_EMPTY: D = D { op: SLOW, a: 0, b: 0, c: 0, e: 0, f: 0, insn: u32::MAX, imm: 0 };
+
+const SLOW: u8 = 0;
+const ADDI: u8 = 1; const SUBI: u8 = 2; const ADDSI: u8 = 3; const SUBSI: u8 = 4;
+const MOVI: u8 = 5; const MOVK: u8 = 6; const LOGI: u8 = 7; const ANDSI: u8 = 8;
+const ADDR: u8 = 9; const SUBR: u8 = 10; const ADDSR: u8 = 11; const SUBSR: u8 = 12;
+const LOGR: u8 = 13; const MOVR: u8 = 14;
+const B: u8 = 15; const BL: u8 = 16; const BCOND: u8 = 17; const CBZ: u8 = 18; const CBNZ: u8 = 19;
+const TBZ: u8 = 20; const TBNZ: u8 = 21; const BR: u8 = 22; const BLR: u8 = 23;
+const LDST: u8 = 24; const LDP: u8 = 25; const STP: u8 = 26; const CSEL: u8 = 27; const MADD: u8 = 28;
+const NOP: u8 = 29; const ADR: u8 = 30; const ADRP: u8 = 31;
+
+#[inline(always)]
+fn slot(insn: u32) -> usize { ((insn ^ (insn >> 15)) as usize) & (DCACHE - 1) }
+
+fn d(op: u8, insn: u32) -> D { D { op, a: (insn & 31) as u8, b: ((insn >> 5) & 31) as u8, c: ((insn >> 16) & 31) as u8, e: 0, f: (insn >> 31) as u8, insn, imm: 0 } }
+
+/// Decodes the forms the fast path handles; anything else is SLOW. Only words that neither
+/// sys_insn nor simd claim are given a fast op (bit 26 clear for loads/stores, no 0xD5xx).
+fn decode(insn: u32) -> D {
+    let sf = insn >> 31;
+    let bits = if sf != 0 { 64 } else { 32 };
+    let op0 = (insn >> 25) & 0xF;
+    if op0 == 8 || op0 == 9 {
+        if insn & 0x1F00_0000 == 0x1000_0000 {
+            let mut x = d(if sf != 0 { ADRP } else { ADR }, insn);
+            x.imm = sext_imm(((insn >> 3) & 0x1F_FFFC) | ((insn >> 29) & 3), 21);
+            return x;
+        }
+        match (insn >> 23) & 0x3F {
+            0x22 | 0x23 => {
+                let op = [ADDI, ADDSI, SUBI, SUBSI][((insn >> 29) & 3) as usize];
+                let mut x = d(op, insn);
+                x.imm = ((insn >> 10) & 0xFFF) as u64;
+                if (insn >> 22) & 1 != 0 { x.imm <<= 12; }
+                return x;
+            }
+            0x24 => {
+                let opc = (insn >> 29) & 3;
+                let Some(imm) = decode_bitmask((insn >> 22) & 1, (insn >> 16) & 0x3F, (insn >> 10) & 0x3F, bits) else { return d(SLOW, insn) };
+                let mut x = d(if opc == 3 { ANDSI } else { LOGI }, insn);
+                x.e = opc as u8; x.imm = imm;
+                return x;
+            }
+            0x25 => {
+                let opc = (insn >> 29) & 3;
+                let hw = ((insn >> 21) & 3) * 16;
+                let imm16 = ((insn >> 5) & 0xFFFF) as u64;
+                let wm = wmask(bits);
+                return match opc {
+                    2 => { let mut x = d(MOVI, insn); x.imm = (imm16 << hw) & wm; x }
+                    0 => { let mut x = d(MOVI, insn); x.imm = !(imm16 << hw) & wm; x }
+                    3 => { let mut x = d(MOVK, insn); x.e = hw as u8; x.imm = imm16; x }
+                    _ => d(SLOW, insn),
+                };
+            }
+            _ => return d(SLOW, insn),
+        }
+    }
+    if op0 == 10 || op0 == 11 {
+        if insn & 0x7C00_0000 == 0x1400_0000 {
+            let mut x = d(if sf != 0 { BL } else { B }, insn);
+            x.imm = sext_imm(insn & 0x3FF_FFFF, 26) << 2;
+            return x;
+        }
+        if insn & 0xFF00_0010 == 0x5400_0000 {
+            let mut x = d(BCOND, insn);
+            x.e = (insn & 0xF) as u8; x.imm = sext_imm((insn >> 5) & 0x7FFFF, 19) << 2;
+            return x;
+        }
+        if insn & 0x7E00_0000 == 0x3400_0000 {
+            let mut x = d(if (insn >> 24) & 1 != 0 { CBNZ } else { CBZ }, insn);
+            x.imm = sext_imm((insn >> 5) & 0x7FFFF, 19) << 2;
+            return x;
+        }
+        if insn & 0x7E00_0000 == 0x3600_0000 {
+            let mut x = d(if (insn >> 24) & 1 != 0 { TBNZ } else { TBZ }, insn);
+            x.e = (((insn >> 31) << 5) | ((insn >> 19) & 0x1F)) as u8;
+            x.imm = sext_imm((insn >> 5) & 0x3FFF, 14) << 2;
+            return x;
+        }
+        if insn & 0xFFFF_FC1F == 0xD61F_0000 || insn & 0xFFFF_FC1F == 0xD65F_0000 { return d(BR, insn); }
+        if insn & 0xFFFF_FC1F == 0xD63F_0000 { return d(BLR, insn); }
+        return d(SLOW, insn);
+    }
+    if op0 & 5 == 4 {
+        if (insn >> 26) & 1 != 0 { return d(SLOW, insn); }       // SIMD&FP forms: simd.rs
+        if insn & 0x7A00_0000 == 0x2800_0000 {                    // LDP/STP (not LDPSW: opc 1)
+            let opc = (insn >> 30) & 3;
+            let mode = (insn >> 23) & 7;
+            if !(opc == 0 || opc == 2) || !matches!(mode, 0 | 1 | 2 | 3) { return d(SLOW, insn); }
+            let size: u64 = if opc == 2 { 8 } else { 4 };
+            let mut x = d(if (insn >> 22) & 1 != 0 { LDP } else { STP }, insn);
+            x.c = ((insn >> 10) & 31) as u8;
+            x.e = size as u8;
+            x.f = mode as u8;                                      // 1 post, 3 pre, else offset
+            x.imm = sext_imm((insn >> 15) & 0x7F, 7).wrapping_mul(size);
+            return x;
+        }
+        let unsigned_off = insn & 0x3B00_0000 == 0x3900_0000;
+        if unsigned_off || (insn & 0x3B00_0000 == 0x3800_0000 && (insn >> 21) & 1 == 0) {
+            let size = (insn >> 30) & 3;
+            let opc = (insn >> 22) & 3;
+            let bytes = 1u32 << size;
+            if unsigned_off && size == 3 && opc == 3 { return d(NOP, insn); }   // PRFM
+            let mut x = d(LDST, insn);
+            x.c = bytes as u8;
+            x.e = opc as u8;
+            if unsigned_off { x.f = 0; x.imm = (((insn >> 10) & 0xFFF) * bytes) as u64; }
+            else {
+                let m = (insn >> 10) & 3;
+                if m == 2 { return d(SLOW, insn); }
+                x.f = m as u8;                                     // 0 unscaled, 1 post, 3 pre
+                x.imm = sext_imm((insn >> 12) & 0x1FF, 9);
+            }
+            x.f |= (sf as u8) << 4;
+            return x;
+        }
+        return d(SLOW, insn);
+    }
+    if op0 & 7 == 5 {
+        if insn & 0x1F20_0000 == 0x0B00_0000 {
+            let sht = (insn >> 22) & 3;
+            if sht == 3 { return d(SLOW, insn); }
+            let op = [ADDR, ADDSR, SUBR, SUBSR][((insn >> 29) & 3) as usize];
+            let mut x = d(op, insn);
+            x.e = sht as u8; x.imm = ((insn >> 10) & 0x3F) as u64;
+            return x;
+        }
+        if insn & 0x1F00_0000 == 0x0A00_0000 {
+            let opc = (insn >> 29) & 3;
+            let sht = (insn >> 22) & 3;
+            let inv = (insn >> 21) & 1;
+            let amt = (insn >> 10) & 0x3F;
+            if opc == 1 && inv == 0 && amt == 0 && (insn >> 5) & 31 == 31 { return d(MOVR, insn); }  // MOV Rd, Rm
+            let mut x = d(LOGR, insn);
+            x.e = (opc | (inv << 2) | (sht << 4)) as u8; x.imm = amt as u64;
+            return x;
+        }
+        if insn & 0x1FE0_0000 == 0x1A80_0000 {
+            let op = (insn >> 30) & 1;
+            let op2 = (insn >> 10) & 3;
+            if op2 > 1 { return d(SLOW, insn); }
+            let mut x = d(CSEL, insn);
+            x.e = ((insn >> 12) & 0xF) as u8; x.imm = (op | (op2 << 1)) as u64;
+            return x;
+        }
+        if insn & 0x1FE0_0000 == 0x1B00_0000 {
+            let mut x = d(MADD, insn);
+            x.e = ((insn >> 10) & 31) as u8; x.imm = ((insn >> 15) & 1) as u64;
+            return x;
+        }
+    }
+    d(SLOW, insn)
+}
+
+impl Machine {
+    /// Executes `insn` (fetched at the current PC) through the predecoded cache.
+    #[inline(always)]
+    pub(crate) fn exec_d<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<bool, Exc> {
+        let s = slot(insn);
+        let mut x = self.dcache[s];
+        if x.insn != insn { x = decode(insn); self.dcache[s] = x; }
+        if x.op == SLOW { return self.exec_r(h, insn); }
+        self.icount += 1;
+        let pc = self.pc;
+        let next = pc.wrapping_add(4);
+        let (rd, rn, rm) = (x.a as u32, x.b as u32, x.c as u32);
+        let sf = x.f & 1;
+        let bits: u32 = if sf != 0 { 64 } else { 32 };
+        let wm = wmask(bits);
+        match x.op {
+            ADDI => { let a = self.get(rn, true) & wm; self.set(rd, a.wrapping_add(x.imm) & wm, true); }
+            SUBI => { let a = self.get(rn, true) & wm; self.set(rd, a.wrapping_sub(x.imm) & wm, true); }
+            ADDSI => {
+                let a = self.get(rn, true) & wm; let r = a.wrapping_add(x.imm);
+                self.flags_add(a, x.imm, r, bits);
+                if rd != 31 { self.set(rd, r & wm, false); }
+            }
+            SUBSI => {
+                let a = self.get(rn, true) & wm; let r = a.wrapping_sub(x.imm);
+                self.flags_sub(a, x.imm, r, bits);
+                if rd != 31 { self.set(rd, r & wm, false); }
+            }
+            MOVI => self.set(rd, x.imm, false),
+            MOVK => {
+                let hw = x.e as u32;
+                let r = (self.get(rd, false) & !(0xFFFFu64 << hw)) | (x.imm << hw);
+                self.set(rd, r & wm, false);
+            }
+            LOGI => {
+                let a = self.get(rn, false) & wm;
+                let r = (match x.e { 1 => a | x.imm, 2 => a ^ x.imm, _ => a & x.imm }) & wm;
+                self.set(rd, r, true);
+            }
+            ANDSI => {
+                let r = self.get(rn, false) & wm & x.imm & wm;
+                self.flags_logic(r, bits);
+                if rd != 31 { self.set(rd, r, false); }
+            }
+            ADDR | SUBR | ADDSR | SUBSR => {
+                let b = shift_reg(self.get(rm, false), x.e as u32, x.imm as u32, bits);
+                let a = self.get(rn, false) & wm;
+                let sub = x.op == SUBR || x.op == SUBSR;
+                let r = if sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
+                if x.op == ADDSR || x.op == SUBSR {
+                    if sub { self.flags_sub(a, b, r, bits) } else { self.flags_add(a, b, r, bits) }
+                    if rd != 31 { self.set(rd, r & wm, false); }
+                } else { self.set(rd, r & wm, false); }
+            }
+            MOVR => { let v = shift_reg(self.get(rm, false), 0, 0, bits); self.set(rd, v & wm, false); }
+            LOGR => {
+                let opc = x.e & 3;
+                let mut b = shift_reg(self.get(rm, false), (x.e >> 4) as u32, x.imm as u32, bits);
+                if x.e & 4 != 0 { b = !b & wm; }
+                let a = self.get(rn, false) & wm;
+                let r = (match opc { 1 => a | b, 2 => a ^ b, _ => a & b }) & wm;
+                if opc == 3 { self.flags_logic(r, bits); if rd != 31 { self.set(rd, r, false); } }
+                else { self.set(rd, r, false); }
+            }
+            ADR => { self.set(rd, pc.wrapping_add(x.imm), false); }
+            ADRP => { self.set(rd, (pc & !0xFFF).wrapping_add(x.imm << 12), false); }
+            B => { self.pc = pc.wrapping_add(x.imm); return Ok(true); }
+            BL => { self.set(30, next, false); self.pc = pc.wrapping_add(x.imm); return Ok(true); }
+            BCOND => { self.pc = if self.cond_holds(x.e as u32) { pc.wrapping_add(x.imm) } else { next }; return Ok(true); }
+            CBZ | CBNZ => {
+                let isz = self.get(rd, false) & wm == 0;
+                let take = if x.op == CBNZ { !isz } else { isz };
+                self.pc = if take { pc.wrapping_add(x.imm) } else { next }; return Ok(true);
+            }
+            TBZ | TBNZ => {
+                let bit = (self.get(rd, false) >> x.e) & 1;
+                let take = if x.op == TBNZ { bit == 1 } else { bit == 0 };
+                self.pc = if take { pc.wrapping_add(x.imm) } else { next }; return Ok(true);
+            }
+            BR => { self.pc = self.get(rn, false); return Ok(true); }
+            BLR => { let t = self.get(rn, false); self.set(30, next, false); self.pc = t; return Ok(true); }
+            LDST => {
+                let bytes = x.c as u32;
+                let opc = x.e;
+                let mode = x.f & 15;
+                let sf = x.f >> 4;
+                let wm = wmask(if sf != 0 { 64 } else { 32 });
+                let base = self.get(rn, true);
+                let (addr, wb) = match mode {
+                    1 => (base, Some(base.wrapping_add(x.imm))),
+                    3 => { let a = base.wrapping_add(x.imm); (a, Some(a)) }
+                    _ => (base.wrapping_add(x.imm), None),
+                };
+                if opc == 0 {
+                    let v = self.get(rd, false);
+                    self.write_mem(h, addr, v, bytes)?;
+                } else {
+                    let raw = self.read_mem(h, addr, bytes)?;
+                    let val = match opc { 1 => raw, 2 => sext(raw, bytes * 8) & wm, _ => sext(raw, bytes * 8) };
+                    self.set(rd, if sf != 0 || opc == 3 { val } else { val & 0xFFFF_FFFF }, false);
+                }
+                if let Some(w) = wb { self.set(rn, w, true); }
+            }
+            LDP | STP => {
+                let size = x.e as u32;
+                let base = self.get(rn, true);
+                let addr = base.wrapping_add(x.imm);
+                let (is_pre, is_post) = (x.f == 3, x.f == 1);
+                let a0 = if is_post { base } else { addr };
+                if x.op == LDP {
+                    let v1 = self.read_mem(h, a0, size)?;
+                    self.set(rd, v1, false);
+                    let v2 = self.read_mem(h, a0.wrapping_add(size as u64), size)?;
+                    self.set(rm, v2, false);
+                } else {
+                    let v1 = self.get(rd, false);
+                    let v2 = self.get(rm, false);
+                    self.write_mem(h, a0, v1, size)?;
+                    self.write_mem(h, a0.wrapping_add(size as u64), v2, size)?;
+                }
+                if is_pre || is_post { self.set(rn, addr, true); }
+            }
+            CSEL => {
+                let a = self.get(rn, false) & wm;
+                let b = self.get(rm, false) & wm;
+                let r = if self.cond_holds(x.e as u32) { a } else {
+                    match x.imm { 0 => b, 2 => b.wrapping_add(1), 1 => !b, _ => b.wrapping_neg() }
+                };
+                self.set(rd, r & wm, false);
+            }
+            MADD => {
+                let prod = (self.get(rn, false) & wm).wrapping_mul(self.get(rm, false) & wm);
+                let acc = self.get(x.e as u32, false) & wm;
+                self.set(rd, (if x.imm != 0 { acc.wrapping_sub(prod) } else { acc.wrapping_add(prod) }) & wm, false);
+            }
+            _ => {}   // NOP (PRFM)
+        }
+        self.pc = next;
+        Ok(true)
+    }
+}
