@@ -393,16 +393,19 @@ impl Machine {
 // A block is a straight run of fast-path records starting at one PC, ending at a branch,
 // the end of the page, the idle PC, or the first SLOW word. It is keyed like the fetch
 // cache (VA page tag + mem_epoch) plus the idle PC it was built under.
-// Before each record runs, its word is re-read from the host page and compared, so a
-// rewritten instruction simply ends the block and takes the normal step path.
+// Pages blocks are built from are code pages: writes to them bypass the write cache and
+// bump code_epoch (see Machine::note_write), which retires every block; a block checks the
+// epoch after each record that may store, so a rewritten instruction is never run stale.
 pub(crate) const BLKN: usize = 16384;
 pub(crate) const BLKMAX: usize = 16;
 
-pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub len: u32, pub ptr: *mut u8, pub ds: [D; BLKMAX] }
-impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, len: 0, ptr: std::ptr::null_mut(), ds: [D_EMPTY; BLKMAX] } } }
+pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub cep: u32, pub len: u32, pub ptr: *mut u8, pub ds: [D; BLKMAX] }
+impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, cep: 0, len: 0, ptr: std::ptr::null_mut(), ds: [D_EMPTY; BLKMAX] } } }
 
 #[inline(always)]
 fn bslot(pc: u64) -> usize { ((pc >> 2) ^ (pc >> 14)) as usize & (BLKN - 1) }
+#[inline(always)]
+fn may_store(x: &D) -> bool { matches!(x.op, STP | HCALL | SAFE) || (x.op == LDST && x.e == 0) }
 #[inline(always)]
 fn is_branch(op: u8) -> bool { (B..=BLR).contains(&op) || (RETPAC..=BLRPAC).contains(&op) }
 
@@ -414,7 +417,7 @@ impl Machine {
         let tag = self.vtag(pc);
         let s = bslot(pc);
         let b = &self.blocks[s];
-        if b.pc == pc && b.tag == tag && b.ep == self.mem_epoch && b.idle == self.idle_pc {
+        if b.pc == pc && b.tag == tag && b.ep == self.mem_epoch && b.idle == self.idle_pc && b.cep == self.code_epoch {
             return if b.len == 0 { None } else { Some(b as *const Blk) };
         }
         self.build_block(s, tag)
@@ -426,7 +429,7 @@ impl Machine {
         if pc & 3 != 0 { return None; }
         let ptr = self.fetch_ptr(pc)?;                      // page must already be in the fetch cache
         let mut b = std::mem::replace(&mut self.blocks[s], Blk::empty());
-        b.pc = pc; b.tag = tag; b.ep = self.mem_epoch; b.idle = self.idle_pc; b.ptr = ptr; b.len = 0;
+        b.pc = pc; b.tag = tag; b.ep = self.mem_epoch; b.idle = self.idle_pc; b.cep = self.code_epoch; b.ptr = ptr; b.len = 0;
         let mut a = pc;
         while (b.len as usize) < BLKMAX {
             if b.len > 0 && (a & 0xFFF == 0 || Some(a) == self.idle_pc) { break; }
@@ -439,6 +442,7 @@ impl Machine {
             a = a.wrapping_add(4);
         }
         self.blocks[s] = b;
+        self.mark_code_page(ptr);
         if self.blocks[s].len == 0 { None } else { Some(&self.blocks[s] as *const Blk) }
     }
 
@@ -463,8 +467,6 @@ impl Machine {
                 let x = &b.ds[j];
                 if checks && j > 0 && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
                 let pc = self.pc;
-                let w = unsafe { crate::load_n(b.ptr.add((pc & 0xFFF) as usize), 4) } as u32;
-                if w != x.insn { break; }
                 let r = if x.op == SAFE {
                     #[cfg(feature = "prof")] crate::prof::hit(2, x.insn);
                     self.exec_r(h, x.insn)
@@ -482,6 +484,8 @@ impl Machine {
                 // A trap without an exception (no vector table) ends the run, as in the run loop;
                 // a SAFE word that did not fall through (exception entry) ends the block.
                 if self.status != crate::Status::Ready || (x.op == SAFE && self.pc != pc.wrapping_add(4)) { done = usize::MAX; break; }
+                // A store that reached a code page made every block stale (this one included).
+                if may_store(x) && self.code_epoch != b.cep { done = usize::MAX; break; }
             }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.

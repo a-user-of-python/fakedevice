@@ -125,6 +125,10 @@ pub struct Machine {
     // Only filled during a step, after an access succeeded (so EL0 permission held).
     vrc: Box<[VEnt]>, vwc: Box<[VEnt]>, vfc: Box<[VEnt]>,
     pub(crate) mem_epoch: u32,
+    /// Host pages that hold built blocks. Writes to them never use the write cache (vwc),
+    /// so every such write passes note_write(), which bumps `code_epoch` (all blocks stale).
+    pub(crate) code_pages: std::collections::HashSet<usize, BuildHasherDefault<PageHasher>>,
+    pub(crate) code_epoch: u32,
     pub(crate) blocks: Box<[fast::Blk]>,
     pub(crate) tlb_live: bool,
 }
@@ -213,7 +217,7 @@ impl Machine {
             tlb_live: false,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1,
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1,
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
@@ -246,7 +250,21 @@ impl Machine {
         Some(unsafe { &mut *p })
     }
 
-    pub fn clear_ram(&mut self) { self.pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; self.bump_mem_epoch(); }
+    pub fn clear_ram(&mut self) { self.pages.clear(); self.code_pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; self.bump_mem_epoch(); }
+    /// A write landed in host page `p`: if blocks were built from it, they are all stale.
+    #[inline(always)]
+    fn note_write(&mut self, p: *mut u8) {
+        if !self.code_pages.is_empty() && self.code_pages.contains(&(p as usize)) {
+            self.code_epoch = self.code_epoch.wrapping_add(1);
+            #[cfg(feature = "prof")] crate::prof::ev(9);
+        }
+    }
+    /// Page `p` now holds blocks: drop it from the write cache so writes reach note_write().
+    pub(crate) fn mark_code_page(&mut self, p: *mut u8) {
+        if self.code_pages.insert(p as usize) {
+            for e in self.vwc.iter_mut() { if e.ptr == p { *e = VEnt::EMPTY; } }
+        }
+    }
     pub(crate) fn bump_mem_epoch(&mut self) {
         self.mem_epoch = self.mem_epoch.wrapping_add(1);
         if self.mem_epoch == 0 { self.vrc.fill(VEnt::EMPTY); self.vwc.fill(VEnt::EMPTY); self.vfc.fill(VEnt::EMPTY); self.mem_epoch = 1; }
@@ -258,6 +276,7 @@ impl Machine {
     fn vfill(&mut self, which: u8, va: u64, pa: u64) {
         if !self.in_step || !Self::is_ram(pa) { return; }
         let Some(p) = self.page(pa, which == 1).map(|p| p.as_mut_ptr()) else { return };
+        if which == 1 && self.code_pages.contains(&(p as usize)) { return; }
         let e = VEnt { tag: self.vtag(va), ep: self.mem_epoch, ptr: p };
         let s = vslot(va);
         match which { 0 => self.vrc[s] = e, 1 => self.vwc[s] = e, _ => self.vfc[s] = e }
@@ -320,6 +339,7 @@ impl Machine {
         let sz = size as usize;
         if off + sz <= 4096 {
             let p = self.page(addr, true).unwrap();
+            let pp = p.as_mut_ptr();
             match sz {
                 8 => p[off..off + 8].copy_from_slice(&val.to_le_bytes()),
                 4 => p[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes()),
@@ -327,11 +347,15 @@ impl Machine {
                 1 => p[off] = val as u8,
                 _ => p[off..off + sz].copy_from_slice(&val.to_le_bytes()[..sz]),
             }
+            self.note_write(pp);
             return;
         }
         for i in 0..size as u64 {
             let a = addr + i;
-            self.page(a, true).unwrap()[(a & 0xFFF) as usize] = (val >> (8 * i)) as u8;
+            let p = self.page(a, true).unwrap();
+            p[(a & 0xFFF) as usize] = (val >> (8 * i)) as u8;
+            let pp = p.as_mut_ptr();
+            self.note_write(pp);
         }
     }
 
@@ -400,6 +424,8 @@ impl Machine {
             if Self::is_ram(a) {
                 let p = self.page(a, true).unwrap();
                 p[po..po + n].copy_from_slice(&bytes[off..off + n]);
+                let pp = p.as_mut_ptr();
+                self.note_write(pp);
             }
             off += n;
         }
