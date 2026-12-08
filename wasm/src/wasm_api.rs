@@ -45,10 +45,10 @@ pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BU
 #[no_mangle] pub extern "C" fn krnl_icount() -> u64 { m().icount }
 #[no_mangle] pub extern "C" fn krnl_get_pc() -> u64 { m().pc }
 #[no_mangle] pub extern "C" fn krnl_set_pc(v: u64) { m().pc = v }
-#[no_mangle] pub extern "C" fn krnl_get_sp() -> u64 { m().sp }
-#[no_mangle] pub extern "C" fn krnl_set_sp(v: u64) { m().sp = v }
-#[no_mangle] pub extern "C" fn krnl_get_x(i: u32) -> u64 { m().x[i as usize] }
-#[no_mangle] pub extern "C" fn krnl_set_x(i: u32, v: u64) { m().x[i as usize] = v }
+#[no_mangle] pub extern "C" fn krnl_get_sp() -> u64 { m().r[32] }
+#[no_mangle] pub extern "C" fn krnl_set_sp(v: u64) { m().r[32] = v }
+#[no_mangle] pub extern "C" fn krnl_get_x(i: u32) -> u64 { if i < 31 { m().r[i as usize] } else { 0 } }
+#[no_mangle] pub extern "C" fn krnl_set_x(i: u32, v: u64) { if i < 31 { m().r[i as usize] = v } }
 #[no_mangle] pub extern "C" fn krnl_get_nzcv() -> u32 { m().nzcv() }
 #[no_mangle] pub extern "C" fn krnl_set_nzcv(f: u32) { let mm = m(); mm.n = ((f >> 3) & 1) as u8; mm.z = ((f >> 2) & 1) as u8; mm.c = ((f >> 1) & 1) as u8; mm.v = (f & 1) as u8; }
 #[no_mangle] pub extern "C" fn krnl_read_phys(addr: u64, size: u32) -> u64 { m().read_phys(&mut JsHost, addr, size) }

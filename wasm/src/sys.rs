@@ -62,7 +62,7 @@ impl Machine {
     #[inline(always)]
     fn vbar_armed(&self) -> bool { self.sr(VBAR) != 0 }
     pub(crate) fn set_spsel(&mut self, n: u8) {
-        if n != self.spsel { std::mem::swap(&mut self.sp, &mut self.sp_alt); self.spsel = n; }
+        if n != self.spsel { std::mem::swap(&mut self.r[32], &mut self.sp_alt); self.spsel = n; }
     }
     #[inline(always)]
     fn nzcv_bits(&self) -> u64 { ((self.n as u64) << 31) | ((self.z as u64) << 30) | ((self.c as u64) << 29) | ((self.v as u64) << 28) }
@@ -268,7 +268,7 @@ impl Machine {
     // ---------------- system registers ----------------
     fn mrs(&self, key: u32) -> u64 {
         match key {
-            SP_EL0 => if self.spsel != 0 { self.sp_alt } else { self.sp },
+            SP_EL0 => if self.spsel != 0 { self.sp_alt } else { self.r[32] },
             SPSEL => self.spsel as u64,
             DAIF => self.daif as u64,
             0xC000 => 0x611F_01A0,                       // MIDR_EL1 (3,0,0,0,0)
@@ -294,7 +294,7 @@ impl Machine {
     }
     fn msr(&mut self, key: u32, val: u64) {
         match key {
-            SP_EL0 => { if self.spsel != 0 { self.sp_alt = val } else { self.sp = val } return; }
+            SP_EL0 => { if self.spsel != 0 { self.sp_alt = val } else { self.r[32] = val } return; }
             SPSEL => { self.set_spsel((val & 1) as u8); return; }
             DAIF => { self.daif = (val & 0x3C0) as u32; return; }
             _ => {}
@@ -359,9 +359,9 @@ impl Machine {
             return Ok(Some(true));
         }
         if matches!(insn, 0xD503_23BF | 0xD503_23FF | 0xD503_239F | 0xD503_23DF | 0xD503_20FF) {
-            self.x[30] = self.pac_strip(self.x[30]); self.pc = next; return Ok(Some(true));
+            self.r[30] = self.pac_strip(self.r[30]); self.pc = next; return Ok(Some(true));
         }
-        if insn == 0xD503_219F || insn == 0xD503_21DF { self.x[17] = self.pac_strip(self.x[17]); self.pc = next; return Ok(Some(true)); }
+        if insn == 0xD503_219F || insn == 0xD503_21DF { self.r[17] = self.pac_strip(self.r[17]); self.pc = next; return Ok(Some(true)); }
         if insn & 0xFFFF_F000 == 0xD503_2000 {                                                  // HINT space
             if (insn >> 5) & 0x7F == 3 {                                                       // WFI
                 if self.irq_pin || self.vt() >= self.fire_at_vt { self.pc = next; return Ok(Some(true)); }

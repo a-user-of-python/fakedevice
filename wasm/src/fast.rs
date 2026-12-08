@@ -26,11 +26,41 @@ const NOP: u8 = 29; const ADR: u8 = 30; const ADRP: u8 = 31;
 #[inline(always)]
 fn slot(insn: u32) -> usize { ((insn ^ (insn >> 15)) as usize) & (DCACHE - 1) }
 
+// Register slots (see Machine::r): reads of register 31 are either the zero register (slot
+// 31) or SP (32); writes to it either discard (33) or go to SP (32).
+const fn rz(i: u8) -> u8 { i }                               // read, 31 = zero register
+const fn rsp(i: u8) -> u8 { if i == 31 { 32 } else { i } }   // read or write, 31 = SP
+const fn wz(i: u8) -> u8 { if i == 31 { 33 } else { i } }    // write, 31 = discard
+
 fn d(op: u8, insn: u32) -> D { D { op, a: (insn & 31) as u8, b: ((insn >> 5) & 31) as u8, c: ((insn >> 16) & 31) as u8, e: 0, f: (insn >> 31) as u8, insn, imm: 0 } }
 
 /// Decodes the forms the fast path handles; anything else is SLOW. Only words that neither
 /// sys_insn nor simd claim are given a fast op (bit 26 clear for loads/stores, no 0xD5xx).
-fn decode(insn: u32) -> D {
+fn decode(insn: u32) -> D { slots(decode_raw(insn)) }
+
+/// Turns raw register numbers into Machine::r slots, per op (mirrors get/set's is_sp flags).
+fn slots(mut x: D) -> D {
+    let (a, b, c) = (x.a, x.b, x.c);
+    match x.op {
+        ADDI | SUBI => { x.a = rsp(a); x.b = rsp(b); }
+        ADDSI | SUBSI => { x.a = wz(a); x.b = rsp(b); }
+        MOVI | ADR | ADRP => { x.a = wz(a); }
+        MOVK => { x.c = rz(a); x.a = wz(a); }
+        LOGI => { x.a = rsp(a); x.b = rz(b); }
+        ANDSI => { x.a = wz(a); x.b = rz(b); }
+        ADDR | SUBR | ADDSR | SUBSR | LOGR | CSEL | MOVR => { x.a = wz(a); x.b = rz(b); x.c = rz(c); }
+        MADD => { x.a = wz(a); x.b = rz(b); x.c = rz(c); x.e = rz(x.e); }
+        CBZ | CBNZ | TBZ | TBNZ => { x.a = rz(a); }
+        BR | BLR => { x.b = rz(b); }
+        LDST => { x.a = if x.e == 0 { rz(a) } else { wz(a) }; x.b = rsp(b); }
+        LDP => { x.a = wz(a); x.c = wz(c); x.b = rsp(b); }
+        STP => { x.a = rz(a); x.c = rz(c); x.b = rsp(b); }
+        _ => {}
+    }
+    x
+}
+
+fn decode_raw(insn: u32) -> D {
     let sf = insn >> 31;
     let bits = if sf != 0 { 64 } else { 32 };
     let op0 = (insn >> 25) & 0xF;
@@ -193,124 +223,124 @@ impl Machine {
         let bits: u32 = if W64 { 64 } else { 32 };
         let wm = wmask(bits);
         match x.op {
-            ADDI => { let a = self.get(rn, true) & wm; self.set(rd, a.wrapping_add(x.imm) & wm, true); }
-            SUBI => { let a = self.get(rn, true) & wm; self.set(rd, a.wrapping_sub(x.imm) & wm, true); }
+            ADDI => { let a = self.r[rn as usize] & wm; self.r[rd as usize] = a.wrapping_add(x.imm) & wm; }
+            SUBI => { let a = self.r[rn as usize] & wm; self.r[rd as usize] = a.wrapping_sub(x.imm) & wm; }
             ADDSI => {
-                let a = self.get(rn, true) & wm; let r = a.wrapping_add(x.imm);
+                let a = self.r[rn as usize] & wm; let r = a.wrapping_add(x.imm);
                 self.flags_add(a, x.imm, r, bits);
-                if rd != 31 { self.set(rd, r & wm, false); }
+                if rd != 31 { self.r[rd as usize] = r & wm; }
             }
             SUBSI => {
-                let a = self.get(rn, true) & wm; let r = a.wrapping_sub(x.imm);
+                let a = self.r[rn as usize] & wm; let r = a.wrapping_sub(x.imm);
                 self.flags_sub(a, x.imm, r, bits);
-                if rd != 31 { self.set(rd, r & wm, false); }
+                if rd != 31 { self.r[rd as usize] = r & wm; }
             }
-            MOVI => self.set(rd, x.imm, false),
+            MOVI => self.r[rd as usize] = x.imm,
             MOVK => {
                 let hw = x.e as u32;
-                let r = (self.get(rd, false) & !(0xFFFFu64 << hw)) | (x.imm << hw);
-                self.set(rd, r & wm, false);
+                let r = (self.r[x.c as usize] & !(0xFFFFu64 << hw)) | (x.imm << hw);
+                self.r[rd as usize] = r & wm;
             }
             LOGI => {
-                let a = self.get(rn, false) & wm;
+                let a = self.r[rn as usize] & wm;
                 let r = (match x.e { 1 => a | x.imm, 2 => a ^ x.imm, _ => a & x.imm }) & wm;
-                self.set(rd, r, true);
+                self.r[rd as usize] = r;
             }
             ANDSI => {
-                let r = self.get(rn, false) & wm & x.imm & wm;
+                let r = self.r[rn as usize] & wm & x.imm & wm;
                 self.flags_logic(r, bits);
-                if rd != 31 { self.set(rd, r, false); }
+                if rd != 31 { self.r[rd as usize] = r; }
             }
             ADDR | SUBR | ADDSR | SUBSR => {
-                let b = shift_reg(self.get(rm, false), x.e as u32, x.imm as u32, bits);
-                let a = self.get(rn, false) & wm;
+                let b = shift_reg(self.r[rm as usize], x.e as u32, x.imm as u32, bits);
+                let a = self.r[rn as usize] & wm;
                 let sub = x.op == SUBR || x.op == SUBSR;
                 let r = if sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
                 if x.op == ADDSR || x.op == SUBSR {
                     if sub { self.flags_sub(a, b, r, bits) } else { self.flags_add(a, b, r, bits) }
-                    if rd != 31 { self.set(rd, r & wm, false); }
-                } else { self.set(rd, r & wm, false); }
+                    if rd != 31 { self.r[rd as usize] = r & wm; }
+                } else { self.r[rd as usize] = r & wm; }
             }
-            MOVR => { let v = shift_reg(self.get(rm, false), 0, 0, bits); self.set(rd, v & wm, false); }
+            MOVR => { let v = shift_reg(self.r[rm as usize], 0, 0, bits); self.r[rd as usize] = v & wm; }
             LOGR => {
                 let opc = x.e & 3;
-                let mut b = shift_reg(self.get(rm, false), (x.e >> 4) as u32, x.imm as u32, bits);
+                let mut b = shift_reg(self.r[rm as usize], (x.e >> 4) as u32, x.imm as u32, bits);
                 if x.e & 4 != 0 { b = !b & wm; }
-                let a = self.get(rn, false) & wm;
+                let a = self.r[rn as usize] & wm;
                 let r = (match opc { 1 => a | b, 2 => a ^ b, _ => a & b }) & wm;
-                if opc == 3 { self.flags_logic(r, bits); if rd != 31 { self.set(rd, r, false); } }
-                else { self.set(rd, r, false); }
+                if opc == 3 { self.flags_logic(r, bits); if rd != 31 { self.r[rd as usize] = r; } }
+                else { self.r[rd as usize] = r; }
             }
-            ADR => { self.set(rd, pc.wrapping_add(x.imm), false); }
-            ADRP => { self.set(rd, (pc & !0xFFF).wrapping_add(x.imm << 12), false); }
+            ADR => { self.r[rd as usize] = pc.wrapping_add(x.imm); }
+            ADRP => { self.r[rd as usize] = (pc & !0xFFF).wrapping_add(x.imm << 12); }
             B => { self.pc = pc.wrapping_add(x.imm); return Ok(true); }
-            BL => { self.set(30, next, false); self.pc = pc.wrapping_add(x.imm); return Ok(true); }
+            BL => { self.r[30] = next; self.pc = pc.wrapping_add(x.imm); return Ok(true); }
             BCOND => { self.pc = if self.cond_holds(x.e as u32) { pc.wrapping_add(x.imm) } else { next }; return Ok(true); }
             CBZ | CBNZ => {
-                let isz = self.get(rd, false) & wm == 0;
+                let isz = self.r[rd as usize] & wm == 0;
                 let take = if x.op == CBNZ { !isz } else { isz };
                 self.pc = if take { pc.wrapping_add(x.imm) } else { next }; return Ok(true);
             }
             TBZ | TBNZ => {
-                let bit = (self.get(rd, false) >> x.e) & 1;
+                let bit = (self.r[rd as usize] >> x.e) & 1;
                 let take = if x.op == TBNZ { bit == 1 } else { bit == 0 };
                 self.pc = if take { pc.wrapping_add(x.imm) } else { next }; return Ok(true);
             }
-            BR => { self.pc = self.get(rn, false); return Ok(true); }
-            BLR => { let t = self.get(rn, false); self.set(30, next, false); self.pc = t; return Ok(true); }
+            BR => { self.pc = self.r[rn as usize]; return Ok(true); }
+            BLR => { let t = self.r[rn as usize]; self.r[30] = next; self.pc = t; return Ok(true); }
             LDST => {
                 let bytes = x.c as u32;
                 let opc = x.e;
                 let mode = x.f & 15;
                 let sf = x.f >> 4;
                 let wm = wmask(if sf != 0 { 64 } else { 32 });
-                let base = self.get(rn, true);
+                let base = self.r[rn as usize];
                 let (addr, wb) = match mode {
                     1 => (base, Some(base.wrapping_add(x.imm))),
                     3 => { let a = base.wrapping_add(x.imm); (a, Some(a)) }
                     _ => (base.wrapping_add(x.imm), None),
                 };
                 if opc == 0 {
-                    let v = self.get(rd, false);
+                    let v = self.r[rd as usize];
                     self.write_mem(h, addr, v, bytes)?;
                 } else {
                     let raw = self.read_mem(h, addr, bytes)?;
                     let val = match opc { 1 => raw, 2 => sext(raw, bytes * 8) & wm, _ => sext(raw, bytes * 8) };
-                    self.set(rd, if sf != 0 || opc == 3 { val } else { val & 0xFFFF_FFFF }, false);
+                    self.r[rd as usize] = if sf != 0 || opc == 3 { val } else { val & 0xFFFF_FFFF };
                 }
-                if let Some(w) = wb { self.set(rn, w, true); }
+                if let Some(w) = wb { self.r[rn as usize] = w; }
             }
             LDP | STP => {
                 let size = x.e as u32;
-                let base = self.get(rn, true);
+                let base = self.r[rn as usize];
                 let addr = base.wrapping_add(x.imm);
                 let (is_pre, is_post) = (x.f == 3, x.f == 1);
                 let a0 = if is_post { base } else { addr };
                 if x.op == LDP {
                     let v1 = self.read_mem(h, a0, size)?;
-                    self.set(rd, v1, false);
+                    self.r[rd as usize] = v1;
                     let v2 = self.read_mem(h, a0.wrapping_add(size as u64), size)?;
-                    self.set(rm, v2, false);
+                    self.r[rm as usize] = v2;
                 } else {
-                    let v1 = self.get(rd, false);
-                    let v2 = self.get(rm, false);
+                    let v1 = self.r[rd as usize];
+                    let v2 = self.r[rm as usize];
                     self.write_mem(h, a0, v1, size)?;
                     self.write_mem(h, a0.wrapping_add(size as u64), v2, size)?;
                 }
-                if is_pre || is_post { self.set(rn, addr, true); }
+                if is_pre || is_post { self.r[rn as usize] = addr; }
             }
             CSEL => {
-                let a = self.get(rn, false) & wm;
-                let b = self.get(rm, false) & wm;
+                let a = self.r[rn as usize] & wm;
+                let b = self.r[rm as usize] & wm;
                 let r = if self.cond_holds(x.e as u32) { a } else {
                     match x.imm { 0 => b, 2 => b.wrapping_add(1), 1 => !b, _ => b.wrapping_neg() }
                 };
-                self.set(rd, r & wm, false);
+                self.r[rd as usize] = r & wm;
             }
             MADD => {
-                let prod = (self.get(rn, false) & wm).wrapping_mul(self.get(rm, false) & wm);
-                let acc = self.get(x.e as u32, false) & wm;
-                self.set(rd, (if x.imm != 0 { acc.wrapping_sub(prod) } else { acc.wrapping_add(prod) }) & wm, false);
+                let prod = (self.r[rn as usize] & wm).wrapping_mul(self.r[rm as usize] & wm);
+                let acc = self.r[x.e as usize] & wm;
+                self.r[rd as usize] = (if x.imm != 0 { acc.wrapping_sub(prod) } else { acc.wrapping_add(prod) }) & wm;
             }
             _ => {}   // NOP (PRFM)
         }

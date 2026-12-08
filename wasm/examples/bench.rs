@@ -6,7 +6,7 @@ fn main() {
         0x8B03_0084, 0xF900_07E4, 0xF940_07E5, 0xCA05_0086, 0xF100_0463, 0x54FF_FF61, 0xD440_0000u32];
     let bytes: Vec<u8> = prog.iter().flat_map(|w| w.to_le_bytes()).collect();
     let mut m = Machine::new();
-    m.load_bytes(DRAM_BASE, &bytes); m.pc = DRAM_BASE; m.sp = DRAM_BASE + 0x100000;
+    m.load_bytes(DRAM_BASE, &bytes); m.pc = DRAM_BASE; m.set_sp(DRAM_BASE + 0x100000);
     let t = std::time::Instant::now();
     m.run(&mut NullHost, u64::MAX);
     let s = t.elapsed().as_secs_f64();

@@ -64,10 +64,10 @@ unsafe fn store_n(p: *mut u8, val: u64, size: u32) {
 }
 
 pub struct Machine {
-    pub x: [u64; 31],
+    /// r[0..31] = X0..X30, r[31] = zero register (always 0), r[32] = SP, r[33] = discard slot.
+    pub r: [u64; 34],
     /// AdvSIMD/FP registers, 128 bits each.
     pub vr: [u128; 32],
-    pub sp: u64,
     pub pc: u64,
     pub n: u8,
     pub z: u8,
@@ -192,9 +192,11 @@ fn decode_bitmask(nbit: u32, immr: u32, imms: u32, bits: u32) -> Option<u64> {
 impl Default for Machine { fn default() -> Self { Self::new() } }
 
 impl Machine {
+    #[inline(always)] pub fn sp(&self) -> u64 { self.r[32] }
+    #[inline(always)] pub fn set_sp(&mut self, v: u64) { self.r[32] = v; }
     pub fn new() -> Self {
         Machine {
-            x: [0; 31], vr: [0; 32], sp: 0, pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
+            r: [0; 34], vr: [0; 32], pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
             status: Status::Ready, last_insn: 0,
             sysregs: HashMap::new(), uart_rx: Default::default(),
             pages: HashMap::default(), pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
@@ -388,11 +390,11 @@ impl Machine {
 
     // ---------------- registers & flags ----------------
     #[inline(always)]
-    pub(crate) fn get(&self, i: u32, is_sp: bool) -> u64 { if i == 31 { if is_sp { self.sp } else { 0 } } else { self.x[i as usize] } }
+    pub(crate) fn get(&self, i: u32, is_sp: bool) -> u64 { if i == 31 { if is_sp { self.r[32] } else { 0 } } else { self.r[i as usize] } }
     #[inline(always)]
     pub(crate) fn set(&mut self, i: u32, val: u64, is_sp: bool) {
-        if i == 31 { if is_sp { self.sp = val; } return; }
-        self.x[i as usize] = val;
+        if i == 31 { if is_sp { self.r[32] = val; } return; }
+        self.r[i as usize] = val;
     }
     #[inline(always)]
     pub(crate) fn flags_add(&mut self, a: u64, b: u64, r: u64, bits: u32) {
