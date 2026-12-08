@@ -880,3 +880,32 @@ Next, in order (environment only):
   3. Decode the AKS "load bag" sks op; the SEP model defines the bag it creates and must open it (real state).
   4. Author /private/var/keybags/systembag.kb the way restore would (MKBKeyBagCreateSystem path), from 1–3.
 Local only: rootfs/dsc/dsc (the extracted shared cache, git-ignored with rootfs/).
+## r45 hypothesis (NVMe namespaces typed and writable)
+DetermineNamespaces (0x…9442214) reads each namespace's EmbeddedDeviceType from Identify Namespace byte 384 (< 14;
+type 5 has a special path). We returned 0 for all: "Identified nsid[N] as nstype[0]" x7, so no effaceable device.
+Change (environment): Identify reports the DT table's size and type-1 (zero-based); ns 2..7 become writable media in
+the overlay (key nsid*2^44+lba). Predicted signature: "Identified nsid[6] as nstype[5]" (and the others by table);
+an IONVMeEffaceableDevice / AppleEffaceableStorage start on ns 6, which finds the area unformatted (zeros) and either
+formats it or reports it unformatted. MKB stop otherwise unchanged (no keybag yet). Risk: the firmware / syscfg /
+NVRAM consumers now attach to empty media and may fail differently — record whatever appears.
+## r45 verdict — MET (after correcting the numbering)
+Byte 384 carries the DT table's type as-is (one-based): type 5 is NVRAM ("Set NVRAM NSID"), so the first try
+(zero-based) mis-typed everything and panicked silently in the debugger path (pc 0x…7bda100, no UART message).
+With the DT numbering: "Identified nsid[1..7] as nstype[1,2,3,4,5,6,8]"; AppleEmbeddedNVMeNVRAM: "NVRAM size is
+65536 bytes"; block devices for ns 2, 3, 6, 7; "[effaceable:INIT] started" with "[effaceable:ERR ] unable to find
+content" — the effaceable area is empty (never formatted), exactly as an un-restored device. Boot reaches the same
+MKB stop. ns 2..7 writes now persist in the overlay (key nsid*2^44+lba).
+## r46 — effaceable on-media format, partly decoded (static; next session continues)
+AppleEffaceableStorage (0x…904c800..) on ns 6 (1 x 4 KiB block). Geometry comes from the block device's ops table
+(ops+8 .. +32: groups / UnitsPerGroup / UnitSize / CopiesPerUnit / CopySize; published as properties by 0x…904d1a0).
+Unit read (0x…904d730): bytes [0:16] of a copy are XORed with [16:32] (whitening); the rest is [32:len].
+Header check (0x…904d81c): u32 +0 magic 0x46616365; +4 major version == 1; +8 minor version (0 = unknown,
+0xFFFFFFFF = invalid); +56 generation (same sentinels); +60 checksum = ops72->fn64 chained over hdr[0:16], hdr[32:60]
+(28 B) and hdr[64:unitSize] (0x…904dc68; the function behind ops72+64 still to identify — crc32 suspected).
+Empty area: "[effaceable:ERR ] unable to find content", "[effaceable:INIT] started" — the driver runs, unformatted.
+It formats only on request ("formatting storage" 0x…904e3c0, user client format from a trusted root = restore).
+MobileKeyBag (dsc 0x1953d3ac0..): KBisxARTBasedKeyBag(handle, dict) = AKS bag config byte+2 bit 6 (handle) or a
+key in the bag plist — a property of an existing bag, not a way around the wipe key. KBLoadLoadKeyBagFile 0x1953d5180.
+Remaining to build the keybag, in order: geometry values + checksum function (dynamic: one wasm breakpoint run) ->
+author a formatted area with a wipe locker -> MKB payload crypto (AES with the locker's key/IV) -> the AKS load-bag
+sks op and the bag the SEP model owns -> /private/var/keybags/systembag.kb.

@@ -47,8 +47,8 @@ refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md)
 | **Root filesystem** | **Mounts, all 7 volumes.** System (`AzulSecuritySky18H17.N104N841OS`) plus the 6 data volumes authored into a copy-on-write overlay (`tools/author_volumes.py`) |
 | **Writes persist** | **Proven.** A boot's writes land in the overlay and a second boot adopts them (f559–f561) |
 | **launchd** | **Runs.** pid 1 execs the real `/sbin/launchd`, the dyld shared cache loads, MSUEarlyBootTask runs, FIPSPOST_USER passes |
-| **Current frontier** | **MKB_INIT.** launchd cannot load the keybag and stops: `MKB_INIT: Can't load the keybag. tears in rain... Time to die`. The Secure Enclave model must answer AppleSEPKeyStore for real. Done so far: the SEP boots its firmware, the keystore (sks) codecs are decoded, negotiation succeeds (r41a) and the kernel's refkey is created with a real P-256 key (r43). Next: there is no system keybag yet. A restore would create it with a wipe key in the NVMe effaceable storage; that path is mapped in r44 |
-| **Shell** | **Built and staged, not yet running.** `krnl11-sh` ([`shell/`](shell/README.md)) is placed on the disk image with a launchd job and a trust-cache entry; it starts once launchd gets past MKB_INIT |
+| **Current frontier** | **MKB_INIT.** launchd cannot load the keybag and stops: `MKB_INIT: Can't load the keybag. tears in rain... Time to die`. The Secure Enclave model must answer AppleSEPKeyStore for real. Done so far: the SEP boots its firmware, the keystore (sks) codecs are decoded, negotiation succeeds (r41a) and the kernel's refkey is created with a real P-256 key (r43). Next: there is no system keybag yet. A restore would create it with a wipe key in the NVMe effaceable storage. The NVMe namespaces are now typed so the effaceable driver starts (r45); its on-media format is being decoded (r46) |
+| **Shell** | **Built and staged, not yet running.** `krnl11-sh` is placed on the disk image with a launchd job and a trust-cache entry; it starts once launchd gets past MKB_INIT. How to use it: [`shell/USAGE.md`](shell/USAGE.md) |
 | **SpringBoard** | Not yet. After the keybag: system daemons, then display, GPU and touch models, then backboardd → SpringBoard |
 
 **Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
@@ -70,7 +70,7 @@ The complete, current state and the work plan live in
 | RTKit IOPs (ANS2, SIO, PMP, SMC, SEP) | Mailbox handshake: HELLO, EPMAP, power state, ping, plus per-app endpoints |
 | SEP (sepOS model) | Boots the firmware image from the Preboot volume; endpoint discovery; keystore (sks, EP 8) codecs with the SHA-256 header checksum; negotiate and refkey create answered (P-256 keypairs under the model's own device key) |
 | SMC | SRAM window, key reads answered "not found" |
-| NVMe (ANS2) | Admin and I/O queues, PRP lists, 7 namespaces, MDTS 1 MiB, read-only image + COW overlay, synthesized GPT |
+| NVMe (ANS2) | Admin and I/O queues, PRP lists, MDTS 1 MiB, read-only image + COW overlay, synthesized GPT. 7 namespaces typed from the device tree (root, firmware, syscfg, control bits, NVRAM, effaceable, …); namespaces 2–7 writable and persisted in the overlay |
 | AES | Command FIFO parser, FLAG completion interrupt, FIFO status (the IOAESAccelerator self-test passes) |
 | Everything else in the ADT | Logged register windows with pack-defined reset values |
 
@@ -129,16 +129,21 @@ SEP device model) is Part C1 of HANDOFF-V3.
 
 ## Roadmap
 
+Stages in the order the boot depends on them. Each one unblocks the next.
+
 | Stage | Goal | State |
 |---|---|---|
-| 0 | Foundation — interpreter, boot chain, pack | ✅ Done |
-| 1 | Full kernel boot (to launchd) | ✅ Done |
-| 2 | Storage + root filesystem mounts | ✅ Done (mount and write mission closed f561) |
-| 3 | SEP (Secure Enclave) | 🔄 In progress — firmware boots, negotiate + refkey answered; system keybag next |
-| 4 | Userspace — launchd, daemons, usable shell | 🔄 launchd runs to MKB_INIT; krnl11-sh built and placed |
-| 5 | Bootable UI — display, GPU, touch models → SpringBoard | ⬜ The milestone |
-| 6 | An app running on it | ⬜ |
-| 7 | Productize — v1.3, Krnl11\* rename everywhere | ⬜ (website and repo rename pending) |
+| 0 | Foundation: interpreter, boot chain, translator pack | ✅ Done |
+| 1 | Kernel boot to launchd | ✅ Done |
+| 2 | Storage + root filesystem: NVMe, all 7 APFS volumes mount, writes persist | ✅ Done |
+| 3 | launchd starts: shared cache, mount phases, MSUEarlyBootTask, FIPS POST | ✅ Done |
+| 4 | SEP keystore: firmware boots, sks codecs, negotiate, refkey (P-256) | ✅ Done (r41a–r43) |
+| 5 | **System keybag**: NVMe namespaces typed (✅ r45, effaceable driver starts) → effaceable formatted with a wipe locker → `systembag.kb` + the SEP's load-bag op | 🔄 **Current frontier** (MKB_INIT, "tears in rain") |
+| 6 | launchd init completes: LaunchDaemons load, system daemons start | ⬜ Blocked on 5 |
+| 7 | **Shell**: `krnl11#` prompt on the console, the acceptance transcript, real tools | 🟨 Built and placed; runs as soon as 6 happens |
+| 8 | Bootable UI: display, GPU, touch models → backboardd → SpringBoard | ⬜ |
+| 9 | An app running on it | ⬜ |
+| 10 | Productize: website + iPad app releases, Krnl11\* rename everywhere | ⬜ |
 
 After 14.8 boots end to end, the same machine steps up through newer
 iPhone 11 kernels.

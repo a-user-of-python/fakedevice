@@ -507,11 +507,25 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     dv.setUint32(516, (opts.namespaces || [1]).length, true);         // NN
     return b;
   }
+  // Namespaces 2..N (firmware, syscfg, NVRAM, effaceable, …): writable media of the DT table's size, kept in the
+  // same copy-on-write overlay as ns 1 under key nsid * 2^44 + lba, so they persist with it (r45). Unwritten = zeros.
+  const NSK = 2 ** 44, bsz = 1 << lbaShift;
+  function nsRead(nsid, slba, nlb) {
+    const out = new Uint8Array(nlb * bsz); if (!opts.nsStore) return out;
+    for (let i = 0; i < nlb; i++) { const b = opts.nsStore.get(nsid * NSK + Number(slba) + i); if (b) out.set(b, i * bsz); }
+    return out;
+  }
+  function nsWrite(nsid, slba, data) { for (let i = 0; i * bsz < data.length; i++) opts.nsStore.set(nsid * NSK + Number(slba) + i, data.slice(i * bsz, (i + 1) * bsz)); }
   function identifyNs(nsid) {
     const b = new Uint8Array(4096), dv = new DataView(b.buffer);
-    const nb = nsid === 1 ? blocks : 256n;
+    // r45: the namespace's EmbeddedDeviceType rides in the vendor area at byte 384 (DetermineNamespaces 0x…9442214,
+    // must be < 14), with the DT "namespaces" table's numbering: Root 1, Firmware 2, SysConfig 3, ControlBits 4,
+    // NVRAM 5 ("Set NVRAM NSID"), Effaceable 6, … (0 = untyped).
+    const ent = (opts.nsTable || []).find(e => e.nsid === nsid);
+    const nb = nsid === 1 ? blocks : BigInt(ent ? Math.max(1, ent.blocks) : 256);
     dv.setBigUint64(0, nb, true); dv.setBigUint64(8, nb, true); dv.setBigUint64(16, nb, true);
     b[26] = 0; dv.setUint32(128, lbaShift << 16, true);              // FLBAS 0, LBAF0: 4 KiB
+    if (ent && (!opts.nsTyped || opts.nsTyped.includes(nsid))) b[384] = ent.type;
     return b;
   }
   function complete(cqid, sqid, cid, status, result = 0) {
@@ -554,7 +568,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
       if (opc === 0x02) {                                            // Read
         const slba = rd64(entry + 40n), nlb = (cdw12 & 0xFFFF) + 1;
         let data;
-        try { data = nsid === 1 ? readBlocks(slba, nlb) : new Uint8Array(nlb << lbaShift); }
+        try { data = nsid === 1 ? readBlocks(slba, nlb) : nsRead(nsid, slba, nlb); }
         catch (e) {   // on-demand media (the page's UDIF disk): complete the command once its data has arrived
           if (!e || !e.pending) throw e;
           L('read-pending', String(slba), nlb); inflight++;
@@ -565,7 +579,9 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
         dmaWrite(prp1, prp2, data);
       } else if (opc === 0x01) {                                     // Write: into the copy-on-write overlay (ns1), else refused
         const slba = rd64(entry + 40n), nlb = (cdw12 & 0xFFFF) + 1;
-        if (nsid === 1 && opts.write) opts.write(slba, dmaRead(prp1, prp2, nlb << lbaShift)); else status = (0x2 << 8);
+        if (nsid === 1 && opts.write) opts.write(slba, dmaRead(prp1, prp2, nlb << lbaShift));
+        else if (nsid !== 1 && opts.nsStore) nsWrite(nsid, slba, dmaRead(prp1, prp2, nlb << lbaShift));
+        else status = (0x2 << 8);
       }
       else if (opc === 0x00) {}                                      // Flush
     }
@@ -812,7 +828,12 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     out.disk = disk;
     const media = nm.gpt ? makeGptDisk(disk, nm.gpt) : disk;
     if (media.volumes) { media.icNow = () => Number(m.icount); out.volumes = media.volumes; }
-    out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: media.blocks || nm.blocks, read: media.read.bind(media), write: nm.cow ? media.write.bind(media) : null }));
+    // The DT "namespaces" table: u32 triples (nsid, EmbeddedDeviceType one-based, size in 4 KiB blocks).
+    const nsHex = ((pack.armIoMirror || []).find(n => n.name === nm.node) || { props: [] }).props.find(p => p.name === 'namespaces');
+    const nsTable = [];
+    if (nsHex) for (let i = 0; i + 24 <= nsHex.hex.length; i += 24) { const w3 = [0, 8, 16].map(o => parseInt(nsHex.hex.substr(i + o, 8).match(/../g).reverse().join(''), 16)); nsTable.push({ nsid: w3[0], type: w3[1], blocks: w3[2] }); }
+    out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: media.blocks || nm.blocks, read: media.read.bind(media), write: nm.cow ? media.write.bind(media) : null,
+      nsTable, nsTyped: process.env.NS_TYPED ? process.env.NS_TYPED.split(',').map(Number) : undefined, nsStore: nm.cow ? (disk.ov || new Map()) : null }));
     m.addDevice(out.nvme); claimed.add(nm.node + '#' + w);
   }
   // Every other reg window of every mirrored node is a logged window until a model claims it.
