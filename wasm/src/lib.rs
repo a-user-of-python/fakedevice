@@ -1085,8 +1085,8 @@ impl Machine {
                 self.write_mem(h, addr, v, bytes)?;
             } else {
                 let raw = self.read_mem(h, addr, bytes)?;
-                let val = match opc { 1 => raw, 2 => sext(raw, bytes * 8) & wm, _ => sext(raw, bytes * 8) };
-                self.set(rd, if sf != 0 || opc == 3 { val } else { val & 0xFFFF_FFFF }, false);
+                let val = match opc { 1 => raw, 2 => sext(raw, bytes * 8), _ => sext(raw, bytes * 8) & 0xFFFF_FFFF };   // opc 2: Xt, 3: Wt
+                self.set(rd, if sf != 0 || opc == 2 { val } else { val & 0xFFFF_FFFF }, false);
             }
             if let Some(w) = wb { self.set(rn, w, true); }
             self.pc = next; return Ok(true);

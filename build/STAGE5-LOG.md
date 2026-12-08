@@ -717,3 +717,20 @@ OOL [min 1, max 64] both directions -> xART service starts; init_data_protection
 
 ## r27 verdict — MET (panic gone) / still no AP->SEP request
 To 1.8G: no panic; AppleSEPARTService starts ("_ensure_nvram_readable: Got IODTNVRAM OK"), ANS2 endpoint found, AppleCredentialManager matches. All 10 discovery messages consumed. Still zero AP->SEP messages. Next: find what init_data_protection (seputil) now blocks on.
+
+## r28 finding — init_data_protection blocks forever in gethostuuid
+WASM core (CORE=wasm, ~45 s to 1.8G), assets rebuilt from the public IPSW (rootfs System volume extracted with udif_extract: 8,483,758,080 B, sha256 3daf5221…; author_volumes overlay regenerated). Census (tools/svc_census_w.cjs, svc_return_w.cjs): at 1.2795G a process stats "/private/xarts" from its main image, then calls syscall 142 gethostuuid(uuid, timeout={0,0} = wait forever) and is still inside it 150M insns later. The gigalocker is "/private/xarts/<uuid>.gl", so this is init_data_protection waiting for IOPlatformUUID.
+Kernel (0x…8107100): IOPlatformUUID is built from /chosen "unique-chip-id" (+ "chip-id") as a v5 UUID and published; with no unique-chip-id it returns without publishing (cbz x0 after getProperty). Our /chosen has chip-id but no unique-chip-id (real iBoot always writes the ECID there).
+## r28 hypothesis
+Add /chosen/unique-chip-id (u64 ECID, model-fixed value, pack chosenEnv hex) -> IOPlatformUUID published -> gethostuuid returns, init_data_protection proceeds to the gigalocker / first AP->SEP xART request (logged), new console output past the Preboot mount.
+## r28 verdict — MET (new stop)
+IOPlatformUUID published; gethostuuid returns. Console: "init_data_protection: Gigalocker file (/private/xarts/4AFFF97C-6754-558B-BD88-FA70E68811BE.gl) doesn't exist" -> "Failed to initialize gigalocker: 2" -> panic "userspace panic: boot task failure: data-protection - exited due to exit(2)". Restore creates the gigalocker (seputil --gigalocker-init talks to sepOS); it is restore-time state like the authored volumes.
+## r29 finding — gigalocker logic (seputil 0x100007744)
+init_data_protection mode: needs /private/xarts/<IOPlatformUUID>.gl to exist with size > 4 MiB (st_size>>21 > 2), then calls the SEP user client (selector 0x2c = 44, the path as 1024-byte input) -> "Gigalocker initialization completed". Missing file: only --gigalocker-init (restore) creates it: open(O_RDWR|O_CREAT|O_EXCL, 0600), F_PREALLOCATE contiguous, ftruncate 6 MiB, fsync (helper 0x1000095b4) — zero-filled, then the same selector-44 call.
+## r29 hypothesis
+Author that restore-time file into the overlay (author_volumes.py: xART root, 6 MiB, one contiguous zero extent, mode 0600 root; J_DSTREAM_ID + J_FILE_EXTENT + extent-ref J_PHYS_EXT; volume file/alloc counters). Prediction: console "Gigalocker file (...) exists"; seputil issues IOConnectCall selector 44 -> the kernel's SEP user client sends the first AP->SEP request on an xART endpoint (sep appLog a2i), or a new, specific error.
+## r29 verdict — MET (gigalocker) / new stop: emulator bug
+Console: "Gigalocker file (...) exists" + "Gigalocker initialization completed" (no SEP traffic). Then panic "boot task failure: data-protection - exited due to SIGSEGV". tools/el0_faults_w.cjs + step_trace_w.cjs: pc 0x19ddbce2c `ldrsb x8, [x10, #0x1b]` (0x39806d48) loaded byte 0xff as x8 = 0xffffffff; `cmn x8, #1` missed, `ldr x0, [x9, x8, lsl #3]` -> FAR 0x96db2e150.
+ROOT CAUSE (both cores): LDRSB/LDRSH immediate/register forms had the opc widths swapped — opc 2 (Xt) was sign-extended to 32 bits and opc 3 (Wt) to 64. Differential fuzzing could not see it (both cores agreed); llvm-mc confirms 0x39806d48 = ldrsb x8. Fixed in emu.js (generic ld/st), wasm lib.rs h_ldst, fast.rs LDST, jit.rs ldst_body.
+## r30 hypothesis
+With the LDRSB/LDRSH fix, init_data_protection completes; launchd moves to the next boot task (keybag: keybagd --init) — first AppleKeyStore / sks traffic or a new, specific stop.

@@ -104,6 +104,12 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   return {
     core: "wasm", exports: e,
     loadBytes, readMem, writeMem, readPhys, writePhys, sysregs, regs,
+    peekQuiet(addr, len) {                       // backdoor reads that never disturb the CPU state
+      const out = new Uint8Array(len), s = e.krnl_status();
+      for (let i = 0; i < len; i++) out[i] = Number(readMem(addr + BigInt(i), 1));
+      e.krnl_set_status(s);
+      return out;
+    },
     get pc() { return u(e.krnl_get_pc()); }, set pc(v) { e.krnl_set_pc(i64(v)); },
     get sp() { return u(e.krnl_get_sp()); }, set sp(v) { e.krnl_set_sp(i64(v)); },
     get status() { return STATUS[e.krnl_status()]; },

@@ -68,6 +68,25 @@ def alloc(n):
     dev[4] -= n
     return got
 
+def alloc_contig(n):
+    """Allocate n physically contiguous blocks inside one bitmap chunk (F_PREALLOCATE F_ALLOCATECONTIG)."""
+    for a, c in cibs.items():
+        for ci in range(struct.unpack_from('<I', c, 36)[0]):
+            o = 40 + 32 * ci
+            cxid, caddr, bc, fc, bm = struct.unpack_from('<QQIIQ', c, o)
+            if bm == 0 or fc < n: continue
+            if bm not in bitmaps: bitmaps[bm] = bytearray(d.read(bm))
+            m = bitmaps[bm]; run = 0
+            for blk in range(bc):
+                free = not (m[blk >> 3] >> (blk & 7)) & 1 and not (blk < 64 and caddr == 0)
+                run = run + 1 if free else 0
+                if run == n:
+                    first = blk - n + 1
+                    for b in range(first, blk + 1): m[b >> 3] |= 1 << (b & 7)
+                    struct.pack_into('<I', c, o + 20, fc - n); dev[4] -= n
+                    return caddr + first
+    raise AssertionError('no contiguous run of %d blocks' % n)
+
 # ---------------- B-tree bulk builder ----------------
 NODE_HDR = 56
 def build_tree(entries, *, fixed, subtype, physical, bt_flags, alloc_oid, info_kv=(0, 0)):
@@ -171,6 +190,7 @@ def sort_key(k):
     oid_t = struct.unpack_from('<Q', k)[0]; oid, t = oid_t & ((1 << 60) - 1), oid_t >> 60
     if t == J_DREC: return (oid, t, struct.unpack_from('<I', k, 8)[0], k[12:])
     if t == J_XATTR: return (oid, t, 0, k[10:])
+    if t == 8: return (oid, t, struct.unpack_from('<Q', k, 8)[0], b'')
     return (oid, t, 0, b'')
 
 # ---------------- System records (for the Data skeleton) ----------------
@@ -195,6 +215,22 @@ class Vol:
         rt = root_tmpl
         self.children = {2: []}
         self.root_tmpl = rt
+        self.phys_ext = []; self.nfiles = 0; self.file_blocks = 0
+    def zero_file(self, parent, name, nbytes, mode=0o100600, owner=0, group=0):
+        """Regular file with one contiguous, zero-filled extent (what open+F_PREALLOCATE+ftruncate+fsync leaves)."""
+        ino = self.next_ino; self.next_ino += 1
+        nblk = (nbytes + BS - 1) // BS; pa = alloc_contig(nblk)
+        for b in range(pa, pa + nblk): d.write(b, bytes(BS))
+        # j_inode_val_t fixed part (private_id = ino: the data stream id), then xfields: name, dstream
+        v = struct.pack('<QQQQQQQiIIIIIHHQ', parent, ino, TS, TS, TS, TS, 0x8000, 1, 0, 0, 0, owner, group, mode, 0, 0)
+        ds = struct.pack('<QQQQQ', nbytes, nblk * BS, 0, nbytes, 0)       # size, alloced_size, crypto id, bytes written/read
+        inode_rec = v + xfields([(4, 2, name.encode() + b'\0'), (8, 0x20, ds)])
+        extra = [(ikey(ino, 6), struct.pack('<I', 1)),                        # J_DSTREAM_ID refcnt 1
+                 (ikey(ino, 8) + struct.pack('<Q', 0), struct.pack('<QQQ', nbytes if nbytes % BS == 0 else nblk * BS, pa, 0))]  # J_FILE_EXTENT
+        self.raw(parent, name, ino, 8, inode_rec, extra)
+        self.phys_ext.append((ikey(pa, 2), struct.pack('<QQi', nblk | (1 << 60), ino, 1)))     # J_PHYS_EXT kind NEW
+        self.nfiles += 1; self.file_blocks += nblk
+        return ino
     def mkdir(self, parent, name, tmpl=None, mode=0o40755, owner=0, group=0):
         ino = self.next_ino; self.next_ino += 1
         self.children.setdefault(parent, []).append((name, ino, 4)); self.children[ino] = []
@@ -227,6 +263,11 @@ def sys_dir_tmpl(ino): return inode_of(ino)
 
 vols = []
 v = Vol('xART', 0x100); vols.append(v)
+# The gigalocker restore creates on xART (seputil --gigalocker-init: open O_CREAT|O_EXCL 0600, F_PREALLOCATE
+# contiguous, ftruncate 6 MiB, fsync -> zero-filled), named after IOPlatformUUID (pack deviceTree.platformUuid).
+import json as _json0
+_pk0 = _json0.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'translator-pack-iphone11.json')))
+if _pk0['deviceTree'].get('platformUuid'): v.zero_file(2, _pk0['deviceTree']['platformUuid'] + '.gl', 0x600000)
 v = Vol('Preboot', 0x10); vols.append(v)
 data = Vol('Data', 0x40, root_tmpl=sys_dir_tmpl(SYS_VAR)); vols.append(data)
 def clone_tree(sys_ino, vol_ino):
@@ -286,7 +327,7 @@ for idx, vol in enumerate(vols, start=len(nx_fsoids)):
     om = bytearray(BS); struct.pack_into('<QQII', om, 8, om_pa, XID, 0x4000000b, 0)
     struct.pack_into('<IIIIQ', om, 32, 0, 0, 0x40000002, 0x40000002, omt_root); d.write(om_pa, seal(om))
     for pa, st in ((ext_pa, 0x0f), (snap_pa, 0x10)):
-        r, n = build_tree([], fixed=False, subtype=st, physical=True, bt_flags=0x52, alloc_oid=lambda pa=pa: pa)
+        r, n = build_tree(sorted(vol.phys_ext) if st == 0x0f else [], fixed=False, subtype=st, physical=True, bt_flags=0x52, alloc_oid=lambda pa=pa: pa)
         d.write(pa, seal(n[0][1]))
     # volume superblock (virtual oid in the container omap)
     vs = bytearray(sysv)
@@ -294,11 +335,11 @@ for idx, vol in enumerate(vols, start=len(nx_fsoids)):
     struct.pack_into('<QQII', vs, 8, vsoid, XID, 0x0d, 0)
     struct.pack_into('<I', vs, 36, idx)
     struct.pack_into('<QQQ', vs, 40, 0x2, 0, 0x8)                  # features DEFRAG; incompat normalization-insensitive
-    struct.pack_into('<QQQQ', vs, 64, TS, 0, 0, len(nodes) + 4 + len(omt_nodes))
+    struct.pack_into('<QQQQ', vs, 64, TS, 0, 0, len(nodes) + 4 + len(omt_nodes) + vol.file_blocks)
     struct.pack_into('<III', vs, 116, 0x2, 0x40000002, 0x40000002)
     struct.pack_into('<QQQQQQ', vs, 128, om_pa, root_oid, ext_pa, snap_pa, 0, 0)
-    struct.pack_into('<QQQQQQ', vs, 176, vol.next_ino, 0, vol.ndirs, vol.nsym, 0, 0)
-    struct.pack_into('<QQ', vs, 224, len(nodes) + 4 + len(omt_nodes), 0)
+    struct.pack_into('<QQQQQQ', vs, 176, vol.next_ino, vol.nfiles, vol.ndirs, vol.nsym, 0, 0)
+    struct.pack_into('<QQ', vs, 224, len(nodes) + 4 + len(omt_nodes) + vol.file_blocks, 0)
     vs[240:256] = uuid.uuid5(uuid.NAMESPACE_OID, 'krnl11-' + vol.name).bytes
     struct.pack_into('<QQ', vs, 256, TS, 0x1)                      # last_mod_time; fs_flags UNENCRYPTED
     vs[272:320] = b'\0' * 48; fb = b'newfs_apfs (945.200.129.100.12)'; vs[272:272 + len(fb)] = fb

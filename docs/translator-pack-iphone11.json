@@ -810,7 +810,9 @@
     "rootName": "/",
     "rootSizeCells": 2,
     "bootManifestHashHex": "5022f49f5ccfe470e9cc581e0b5c31aece4a542572a39edc9b477f49774109ca9e139c513606f54fa605ce0cbe6e246c",
-    "amfiOnlyPlatformCode": 0
+    "amfiOnlyPlatformCode": 0,
+    "platformUuid": "4AFFF97C-6754-558B-BD88-FA70E68811BE",
+    "platformUuidNote": "r29: IOPlatformUUID the kernel derives (v5) from /chosen unique-chip-id + chip-id (printed by init_data_protection in r28). Restore-time authoring (tools/author_volumes.py) names the xART gigalocker after it; change it together with unique-chip-id."
   },
   "chosenEnv": [
     {
@@ -844,6 +846,11 @@
     {
       "name": "crypto-hash-method",
       "string": "sha2-384"
+    },
+    {
+      "name": "unique-chip-id",
+      "hex": "706f5e4d3c2b1a00",
+      "note": "r28: the ECID real iBoot writes to /chosen (u64 LE). Model-fixed value; IOPlatformExpert derives IOPlatformUUID from it + chip-id (gethostuuid waits forever without it)."
     }
   ],
   "machine": "iPhone12,1",

@@ -178,9 +178,9 @@ impl<'a> G<'a> {
         self.load_n(LP, bytes);
         if opc != 1 && bytes < 8 {
             self.e.b(match bytes { 1 => I64_EXT8_S, 2 => I64_EXT16_S, _ => I64_EXT32_S });
-            if opc == 2 { self.mask(sf); }
         }
-        if !(sf || opc == 3) { self.e.i64c(0xFFFF_FFFF); self.e.b(I64_AND); }
+        // opc 2: sign-extend to 64 (Xt); opc 3: to 32 (Wt); opc 1: zero-extended, 32-bit unless sf
+        if !(sf || opc == 2) { self.e.i64c(0xFFFF_FFFF); self.e.b(I64_AND); }
         self.e.set(LR); self.st_reg(rt_write, LR);
     }
 

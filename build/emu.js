@@ -2200,9 +2200,9 @@ function createMachine(onUart, onLog, opts = {}) {
         const raw = readMem(addr, bytes);
         let val;
         if (opc === 1) val = raw;
-        else if (opc === 2) val = sext(raw, bytes * 8) & (sf ? M64 : 0xFFFFFFFFn);
-        else val = sext(raw, bytes * 8);
-        setReg(rd, (sf || opc === 3) ? val : val & 0xFFFFFFFFn, false);
+        else if (opc === 2) val = sext(raw, bytes * 8);                         // LDRSB/LDRSH/LDRSW Xt: sign-extend to 64
+        else val = sext(raw, bytes * 8) & 0xFFFFFFFFn;                          // LDRSB/LDRSH Wt: sign-extend to 32
+        setReg(rd, (sf || opc === 2) ? val : val & 0xFFFFFFFFn, false);
       }
       if (writeback !== null) setReg(rn, writeback, true);
       pc = nextPc; return true;
