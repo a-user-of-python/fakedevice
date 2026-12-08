@@ -14,7 +14,7 @@ const M64 = (1n << 64n) - 1n;
 const STATUS = ["ready", "halted", "trap", "undefined", "wfi"];
 const u = v => BigInt.asUintN(64, v);
 const i64 = v => BigInt.asIntN(64, BigInt(v));
-const WASM = path.join(__dirname, "../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm");
+const WASM = process.env.KRNL_WASM || path.join(__dirname, "../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm");
 let module_ = null;
 
 function createMachine(onUart = () => {}, onLog = () => {}) {

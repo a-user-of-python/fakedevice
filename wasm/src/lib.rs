@@ -1129,4 +1129,6 @@ fn js_bigint_of_double(d: f64) -> u64 {
 pub mod wasm_api;
 mod simd;
 mod fast;
+#[cfg(feature = "prof")]
+pub mod prof;
 pub mod sys;

@@ -22,6 +22,10 @@ const B: u8 = 15; const BL: u8 = 16; const BCOND: u8 = 17; const CBZ: u8 = 18; c
 const TBZ: u8 = 20; const TBNZ: u8 = 21; const BR: u8 = 22; const BLR: u8 = 23;
 const LDST: u8 = 24; const LDP: u8 = 25; const STP: u8 = 26; const CSEL: u8 = 27; const MADD: u8 = 28;
 const NOP: u8 = 29; const ADR: u8 = 30; const ADRP: u8 = 31;
+// SAFE: no fast handler, runs through exec_r, but cannot touch the state blocks rely on
+// (DAIF, EL, MMU, timer, idle): every word outside the system groups (op0 0/10/11).
+const SAFE: u8 = 32;
+const RETPAC: u8 = 33; const BRPAC: u8 = 34; const BLRPAC: u8 = 35;
 
 #[inline(always)]
 fn slot(insn: u32) -> usize { ((insn ^ (insn >> 15)) as usize) & (DCACHE - 1) }
@@ -36,7 +40,12 @@ fn d(op: u8, insn: u32) -> D { D { op, a: (insn & 31) as u8, b: ((insn >> 5) & 3
 
 /// Decodes the forms the fast path handles; anything else is SLOW. Only words that neither
 /// sys_insn nor simd claim are given a fast op (bit 26 clear for loads/stores, no 0xD5xx).
-fn decode(insn: u32) -> D { slots(decode_raw(insn)) }
+fn decode(insn: u32) -> D {
+    let x = slots(decode_raw(insn));
+    let op0 = (insn >> 25) & 0xF;
+    if x.op == SLOW && !(op0 == 0 || op0 == 10 || op0 == 11) { return D { op: SAFE, ..x }; }
+    x
+}
 
 /// Turns raw register numbers into Machine::r slots, per op (mirrors get/set's is_sp flags).
 fn slots(mut x: D) -> D {
@@ -51,7 +60,7 @@ fn slots(mut x: D) -> D {
         ADDR | SUBR | ADDSR | SUBSR | LOGR | CSEL | MOVR => { x.a = wz(a); x.b = rz(b); x.c = rz(c); }
         MADD => { x.a = wz(a); x.b = rz(b); x.c = rz(c); x.e = rz(x.e); }
         CBZ | CBNZ | TBZ | TBNZ => { x.a = rz(a); }
-        BR | BLR => { x.b = rz(b); }
+        BR | BLR | BRPAC | BLRPAC => { x.b = rz(b); }
         LDST => { x.a = if x.e == 0 { rz(a) } else { wz(a) }; x.b = rsp(b); }
         LDP => { x.a = wz(a); x.c = wz(c); x.b = rsp(b); }
         STP => { x.a = rz(a); x.c = rz(c); x.b = rsp(b); }
@@ -124,6 +133,14 @@ fn decode_raw(insn: u32) -> D {
         }
         if insn & 0xFFFF_FC1F == 0xD61F_0000 || insn & 0xFFFF_FC1F == 0xD65F_0000 { return d(BR, insn); }
         if insn & 0xFFFF_FC1F == 0xD63F_0000 { return d(BLR, insn); }
+        if insn == 0xD65F_0BFF || insn == 0xD65F_0FFF { return d(RETPAC, insn); }      // RETAA / RETAB
+        let top = insn & 0xFFFF_0000;
+        if (top == 0xD71F_0000 || top == 0xD73F_0000) && (insn >> 11) & 1 == 1 {        // BRAA/BRAB/BLRAA/BLRAB
+            return d(if top == 0xD73F_0000 { BLRPAC } else { BRPAC }, insn);
+        }
+        // HINT space except WFI and XPACLRI-style x17 strips, and barriers: no-ops in sys_insn.
+        if insn & 0xFFFF_F000 == 0xD503_2000 && (insn >> 5) & 0x7F != 3 && insn != 0xD503_219F && insn != 0xD503_21DF { return d(NOP, insn); }
+        if insn & 0xFFF0_F000 == 0xD503_3000 { return d(NOP, insn); }
         return d(SLOW, insn);
     }
     if op0 & 5 == 4 {
@@ -204,7 +221,8 @@ impl Machine {
         let s = slot(insn);
         let mut x = self.dcache[s];
         if x.insn != insn { x = decode(insn); self.dcache[s] = x; }
-        if x.op == SLOW { return self.exec_r(h, insn); }
+        #[cfg(feature = "prof")] crate::prof::hit(if x.op == SLOW || x.op == SAFE { 2 } else { 1 }, insn);
+        if x.op == SLOW || x.op == SAFE { return self.exec_r(h, insn); }
         self.exec_op(h, &x)
     }
 
@@ -288,6 +306,9 @@ impl Machine {
             }
             BR => { self.pc = self.r[rn as usize]; return Ok(true); }
             BLR => { let t = self.r[rn as usize]; self.r[30] = next; self.pc = t; return Ok(true); }
+            RETPAC => { self.pc = self.pac_strip(self.r[30]); return Ok(true); }
+            BRPAC => { self.pc = self.pac_strip(self.r[rn as usize]); return Ok(true); }
+            BLRPAC => { let t = self.pac_strip(self.r[rn as usize]); self.r[30] = next; self.pc = t; return Ok(true); }
             LDST => {
                 let bytes = x.c as u32;
                 let opc = x.e;
@@ -364,7 +385,7 @@ impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep:
 #[inline(always)]
 fn bslot(pc: u64) -> usize { ((pc >> 2) ^ (pc >> 14)) as usize & (BLKN - 1) }
 #[inline(always)]
-fn is_branch(op: u8) -> bool { (B..=BLR).contains(&op) }
+fn is_branch(op: u8) -> bool { (B..=BLR).contains(&op) || (RETPAC..=BLRPAC).contains(&op) }
 
 impl Machine {
     /// The block at the current PC, building it if the fetch cache knows its page.
@@ -391,7 +412,7 @@ impl Machine {
             if b.len > 0 && (a & 0xFFF == 0 || Some(a) == self.idle_pc) { break; }
             let w = unsafe { crate::load_n(ptr.add((a & 0xFFF) as usize), 4) } as u32;
             let x = decode(w);
-            if x.op == SLOW { break; }
+            if x.op == SLOW { break; }    // SAFE words stay in the block
             b.ds[b.len as usize] = x;
             b.len += 1;
             if is_branch(x.op) { break; }
@@ -422,14 +443,27 @@ impl Machine {
                 let pc = self.pc;
                 let w = unsafe { crate::load_n(b.ptr.add((pc & 0xFFF) as usize), 4) } as u32;
                 if w != x.insn { break; }
-                let r = self.exec_op(h, x);
+                let r = if x.op == SAFE {
+                    #[cfg(feature = "prof")] crate::prof::hit(2, x.insn);
+                    self.exec_r(h, x.insn)
+                } else {
+                    #[cfg(feature = "prof")] crate::prof::hit(0, x.insn);
+                    self.exec_op(h, x)
+                };
                 n += 1;
                 done += 1;
-                if let Err(e) = r { self.in_step = false; return Some((n, self.finish_pub(Err(e), pc))); }
+                match r {
+                    Ok(true) => {}
+                    Ok(false) => { self.in_step = false; return Some((n, false)); }
+                    Err(e) => { self.in_step = false; return Some((n, self.finish_pub(Err(e), pc))); }
+                }
+                // A trap without an exception (no vector table) ends the run, as in the run loop;
+                // a SAFE word that did not fall through (exception entry) ends the block.
+                if self.status != crate::Status::Ready || (x.op == SAFE && self.pc != pc.wrapping_add(4)) { done = usize::MAX; break; }
             }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
-            if done < b.len as usize || checks || n >= budget || self.idle_pc == Some(self.pc) { break; }
+            if done != b.len as usize || checks || n >= budget || self.idle_pc == Some(self.pc) { break; }
             match self.block_at() { Some(nb) => b = unsafe { &*nb }, None => break }
         }
         self.in_step = false;

@@ -8,15 +8,17 @@ const M64 = (1n << 64n) - 1n;
 const u = v => BigInt.asUintN(64, v);
 
 export async function createWasmMachine(onUart = () => {}, host = {}) {
+  let e = null;
   const path = fileURLToPath(new URL('../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm', import.meta.url));
   const { instance } = await WebAssembly.instantiate(readFileSync(path), {
     env: {
       host_uart_tx: b => onUart(b),
       host_mmio_read: (a, s) => BigInt.asIntN(64, host.mmioRead ? host.mmioRead(u(a), s) : 0n),
       host_mmio_write: (a, v, s) => { if (host.mmioWrite) host.mmioWrite(u(a), u(v), s); },
+      host_irq_pin: () => (host.irqPin ? (host.irqPin() ? 1 : 0) : (e ? Number(e.krnl_get_state(6)) : 0)),
     },
   });
-  const e = instance.exports;
+  e = instance.exports;
   const i64 = v => BigInt.asIntN(64, BigInt(v));
   e.krnl_reset();
   return {
