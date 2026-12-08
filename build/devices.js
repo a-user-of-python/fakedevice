@@ -149,10 +149,15 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   const L = (...a) => { log.push(a); if (log.length > 4096) log.shift(); };
   const T = (type, rest = 0n) => (BigInt(type) << 52n) | rest;
   const push = (msg, ep) => { q.push([msg, BigInt(ep)]); L('i2a', msg.toString(16), ep); aic.raise(irq, 1); };
+  // In-flight replies: an IOP answers some time after the AP's send returns, never inside it (AppleSEPKeyStore arms
+  // its wait after sendMessage; a reply delivered within the send is a lost wakeup). pushLater holds a frame for
+  // `delay` instructions; attachDevices' run wrapper ticks the device while one is pending.
+  const later = [];
+  const pushLater = (msg, ep, delay = 2000) => later.push([msg, ep, Number(m.icount) + delay]);
   if (opts.helloAtReset !== false) push(T(1, (11n << 16n) | 11n), 0);       // pending HELLO (min 11, max 11)
   function ap2iop(msg, ep) {
     L('a2i', msg.toString(16), Number(ep));
-    if (opts.raw) { opts.onApp(msg, ep, push); return; }                      // SEP: not RTKit — the endpoint is byte 0 of the message itself
+    if (opts.raw) { opts.onApp(msg, ep, push, pushLater); return; }                      // SEP: not RTKit — the endpoint is byte 0 of the message itself
     if (ep !== 0n) { if (opts.onApp) opts.onApp(msg, ep, push); return; }   // app endpoints: the node's application model, if any
     const type = Number((msg >> 52n) & 0xFFn);
     if (type === 8) {                                                         // EPMAP reply (final): handshake complete
@@ -190,9 +195,11 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
       if (off === I2A_CTRL && (val & 1n) && !(was & 1n) && opts.onEnable) opts.onEnable(push);   // AP starts listening (sepOS)
       if (off === 0x8808) ap2iop(regs.get(0x8800) || 0n, val);
     },
+    pending() { return later.length > 0; },
+    tick(ic) { for (let i = 0; i < later.length;) { if (Number(ic) >= later[i][2]) { const [msg, ep] = later.splice(i, 1)[0]; push(msg, ep); } else i++; } },
     afterRestore() { aic.raise(irq, q.length ? 1 : 0); },
-    snapshot() { return { q: q.slice(), regs: [...regs], st: Object.assign({}, st) }; },
-    restore(s) { q.length = 0; q.push(...s.q); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
+    snapshot() { return { q: q.slice(), regs: [...regs], st: Object.assign({}, st), later: later.slice() }; },
+    restore(s) { q.length = 0; q.push(...s.q); later.length = 0; if (s.later) later.push(...s.later); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
   };
   return dev;
 }
@@ -284,12 +291,32 @@ function sepOS(cfg, lg, m, pack) {
     else L('ctl-op', op, param, data.toString(16));
     send(push, 0, op, 0, res, tag);
   }
-  const fn = (msg, ep, push) => {
+  // SEP DART (dart-sep, t8020 layout): register 0 holds the SID 0 page-table base ((PA >> 12) | valid bit 31);
+  // two levels, 16 KiB pages: L1 index = iova[35:25], L2 index = iova[24:14], entry PA = entry & ~0x3fff (bit 0 valid).
+  function dartPA(iova) {
+    const dart = m.dev && m.dev['dart-sep#0']; if (!dart) return null;
+    const ttbr = BigInt(dart.regs.get(0) || 0n); if (!(ttbr & 0x80000000n)) return null;
+    iova = BigInt(iova); const l1 = (ttbr & 0x7ffffffn) << 12n;
+    const e1 = m.readPhys(l1 + ((iova >> 25n) & 0x7ffn) * 8n, 8); if (!(e1 & 1n)) return null;
+    const e2 = m.readPhys((e1 & 0xFFFFFFC000n) + ((iova >> 14n) & 0x7ffn) * 8n, 8); if (!(e2 & 1n)) return null;
+    return (e2 & 0xFFFFFFC000n) | (iova & 0x3fffn);
+  }
+  const oolPA = (ep, which) => { const o = st.ool[ep] || {}; const pg = o[which]; return pg === undefined ? null : dartPA(BigInt(pg) << 12n); };
+  // sks (EP 8, AppleSEPKeyStore): the request record is in the endpoint's OOL in-buffer (AP -> SEP), the response goes
+  // to its OOL out-buffer. Exploratory model: log the request header, echo the frame.
+  function sks(op, param, data, tag, push) {
+    const pa = oolPA(8, 'inAddr'); const words = [];
+    if (pa) for (let i = 0n; i < 0x50n; i += 4n) words.push(m.readPhys(pa + i, 4).toString(16));
+    L('sks', op, param, data.toString(16), tag, pa ? pa.toString(16) : '-', words.join(' '));
+    send(push, 8, op, 0, 0, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
+  }
+  const fn = (msg, ep, push, pushLater) => {
     const e = Number(msg & 0xFFn), tag = Number((msg >> 8n) & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn);
     const data = Number(msg >> 32n);
     L('a2i', e, op, param, data.toString(16), 'tag', tag);
     if (e === 0xFF) rom(op, param, data, tag, push);
     else if (e === 0 && tag) control(op, param, data, tag, push);
+    else if (e === 8) sks(op, param, data, tag, pushLater ? ((msg, ep) => pushLater(msg, ep)) : push);
     else if (e === 0xFE && op === 16) {
       // EP_BOOTSTRAP op 16: the AP hands sepOS its shared buffer (data = page). Once sepOS has it, it reports
       // "OS active" on the control endpoint: EP 0, untagged, opcode 21 (AppleSEPControl rx -> notifyOSActive).
@@ -631,6 +658,22 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
       const key = n.name + '#' + i; if (claimed.has(key)) return;
       const d = makeLogged(key, a, s, resets[key]); out[key] = d; m.addDevice(d);
     });
+  }
+  // Devices with replies in flight: run in short slices and tick them (core-agnostic; no effect when none is pending).
+  const tickers = Object.values(out).filter(d => d && typeof d.tick === 'function');
+  if (tickers.length && !m.__ticked) {
+    const rawRun = m.run.bind(m); m.__ticked = true;
+    m.run = max => {
+      let left = Math.max(0, Math.floor(max)), st = m.status;
+      while (left > 0) {
+        const pend = tickers.some(d => d.pending());
+        const before = m.icount; st = rawRun(pend ? Math.min(left, 256) : left);
+        const ran = Number(m.icount - before); left -= ran;
+        if (pend) for (const d of tickers) d.tick(m.icount);
+        if (st !== 'ready' || ran <= 0) break;
+      }
+      return st;
+    };
   }
   return out;
 }
