@@ -84,7 +84,7 @@ fn wmask(bits: u32) -> u64 { if bits == 64 { u64::MAX } else { 0xFFFF_FFFF } }
 #[inline(always)]
 fn sign_bit(bits: u32) -> u64 { 1u64 << (bits - 1) }
 #[inline(always)]
-fn sext(val: u64, bits: u32) -> u64 {
+pub(crate) fn sext(val: u64, bits: u32) -> u64 {
     if bits >= 64 { return val; }
     let s = 64 - bits;
     (((val << s) as i64) >> s) as u64

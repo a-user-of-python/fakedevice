@@ -54,3 +54,6 @@ pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BU
 #[no_mangle] pub extern "C" fn krnl_read_phys(addr: u64, size: u32) -> u64 { m().read_phys(&mut JsHost, addr, size) }
 #[no_mangle] pub extern "C" fn krnl_write_phys(addr: u64, v: u64, size: u32) { m().write_phys(&mut JsHost, addr, v, size) }
 #[no_mangle] pub extern "C" fn krnl_uart_push(b: u32) { m().uart_rx.push_back(b as u8) }
+#[no_mangle] pub extern "C" fn krnl_get_v(i: u32, hi: u32) -> u64 { let v = m().vr[i as usize]; if hi != 0 { (v >> 64) as u64 } else { v as u64 } }
+#[no_mangle] pub extern "C" fn krnl_set_v(i: u32, lo: u64, hi: u64) { m().vr[i as usize] = (lo as u128) | ((hi as u128) << 64) }
+#[no_mangle] pub extern "C" fn krnl_clear_ram() { m().clear_ram() }

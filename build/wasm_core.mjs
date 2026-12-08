@@ -26,9 +26,12 @@ export async function createWasmMachine(onUart = () => {}, host = {}) {
       new Uint8Array(e.memory.buffer, p, bytes.length).set(bytes);
       e.krnl_load(i64(addr));
     },
+    clearRam() { e.krnl_clear_ram(); },
     get pc() { return u(e.krnl_get_pc()); }, set pc(v) { e.krnl_set_pc(i64(v)); },
     get sp() { return u(e.krnl_get_sp()); }, set sp(v) { e.krnl_set_sp(i64(v)); },
     getX(i) { return u(e.krnl_get_x(i)); }, setX(i, v) { e.krnl_set_x(i, i64(v)); },
+    getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },
+    setV(i, val) { e.krnl_set_v(i, i64(val & M64), i64(val >> 64n)); },
     get nzcv() { return e.krnl_get_nzcv(); }, set nzcv(f) { e.krnl_set_nzcv(f); },
     get status() { return STATUS[e.krnl_status()]; },
     setStatus(s) { e.krnl_set_status(STATUS.indexOf(s)); },
