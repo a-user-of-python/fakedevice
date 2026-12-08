@@ -143,6 +143,14 @@ if (kernelPath && existsSync(kernelPath)) {
   ok(el('dbgstor').innerHTML.includes('NVMe'), 'Storage panel populated (NVMe)');
   ok(el('dbgiop').innerHTML.includes('SEP'), 'IOP panel populated (SEP section)');
   ok(el('dbgram').innerHTML.includes('DRAM'), 'RAM panel populated (DRAM row)');
+  /* Core-support placeholders (HANDOFF-DEBUG-CORE.md): with today's cores these APIs are absent,
+   * so the panels must render their labelled blank placeholders. As each core API lands, flip the
+   * matching check to assert the populated panel instead. */
+  ok(el('dbgram').innerHTML.includes('WAITING ON CORE'), 'RAM tab shows the TLB/page-walk placeholder (no machine.mmuStats yet)');
+  ok(el('dbgcpu').innerHTML.includes('WAITING ON CORE'), 'CPU tab shows the JIT hot-blocks placeholder (no machine.jitHot yet)');
+  ok(el('dbgstor').innerHTML.includes('WAITING ON CORE'), 'Storage tab shows lifetime-totals / volume placeholders (no nvme.totals / dev.volumes yet)');
+  ok(el('dbgiop').innerHTML.includes('WAITING ON CORE'), 'IOP tab shows the sepOS-state placeholder (no dev.sep.state yet)');
+  ok(el('snapcore').innerHTML.includes('WAITING ON CORE'), 'Snapshot card shows the fast-engine snapshot placeholder (no snapshot on the fast engine)');
   el('bdin').value = 'regs'; el('bdrun').click();
   ok(el('bdout').textContent.includes('X0'), 'backdoor regs command works post-boot');
   evl('dbgTab = "status"; updateStatus();');
@@ -156,6 +164,8 @@ el('selftest').click();
 for (let i = 0; i < 100 && !(evl('machine.icount') > 100); i++) await sleep(100);
 evl('dbgTab = "trace"; updateStatus();');
 ok(el('tracetext').textContent.includes('0x'), 'trace panel shows executed PCs with words (JS engine)');
+ok(el('exectrace').innerHTML.includes('WAITING ON CORE'), 'execution-time trace placeholder shown (no machine.lastTrace yet)');
+ok(el('watchpts').innerHTML.includes('Watchpoint hits'), 'watchpoint hits section rendered in the trace tab');
 el('bpaddr').value = '0x800000000'; el('bpadd').click();
 ok(evl('machine.breakpoints.size') === 1, 'breakpoint set from the trace panel');
 el('memaddr').value = '0x800000000'; el('memdump').click();

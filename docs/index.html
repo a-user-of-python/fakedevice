@@ -69,6 +69,8 @@
   table.dbg td.k { color:var(--muted); white-space:nowrap; width:1%; }
   .bar { background:#07090d; border:1px solid var(--line); border-radius:6px; height:14px; overflow:hidden; margin:6px 0 2px; }
   .bar > div { background:var(--accent); height:100%; }
+  .awaiting { border:1.5px dashed #344055; border-radius:10px; padding:12px 14px; margin:10px 0; background:#0d1017; }
+  .awaiting-tag { font-size:11px; font-weight:700; letter-spacing:.8px; color:var(--warn); border:1px solid #5b4a2a; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .problems { border-color:#5b2a2a; border-left:3px solid var(--bad); }
   .problems h3 { color:var(--bad); }
   .problems ul { margin:6px 0 0; padding-left:18px; font-family:var(--mono); font-size:13px; }
@@ -224,6 +226,8 @@
       <span class="small">Breakpoints and the PC ring are JavaScript-engine features; on the fast engine only the current PC is shown.</span>
     </div>
     <pre id="tracetext" style="max-height:420px">—</pre>
+    <div id="exectrace"></div>
+    <div id="watchpts"></div>
   </div>
   <div class="panel" id="dbgmem" data-p="mem" hidden>
     <div class="row" style="margin-top:0">
@@ -263,6 +267,7 @@
     </div>
     <p class="small" id="snapinfo">No snapshot taken in this page yet. To load one: boot (or self-test) first so the
     devices exist, pause, then pick the file.</p>
+    <div id="snapcore"></div>
   </div>
   <div class="card">
     <h3>Display</h3>
@@ -5189,6 +5194,25 @@ if (typeof createMachine === "function" && !createMachine.excTrace) {
     logEvent("exc", kind + " at VA " + hex(rec.va || 0n) + ", ELR " + hex(rec.elr || 0n) + ", ESR " + hex(esr));
   };
 }
+// Core event / panic hooks (spec: HANDOFF-DEBUG-CORE.md in the repo root). Following the excTrace
+// pattern above, the page offers these callbacks on the machine factories; today's cores never call
+// them, so they are inert until a core wires its side. A core-reported panic lights the Problems
+// card through the same panicText path the UART watcher uses; core events join the stamped stream.
+function wireCoreHooks(factory, label) {
+  if (typeof factory !== "function") return;
+  if (!factory.onPanic) factory.onPanic = function (info) {
+    info = info || {};
+    var text = "panic(" + (info.text || "core-reported panic") + ")";
+    if (!panicText) panicText = text.slice(0, 160);
+    logEvent("panic", "Core-reported panic (" + label + "): " + text + (info.pc !== undefined && info.pc !== null ? " at PC " + hex(BigInt(info.pc)) : ""), true);
+    if (typeof updateStatus === "function") updateStatus();
+  };
+  if (!factory.onEvent) factory.onEvent = function (kind, text) {
+    logEvent(String(kind || "core"), String(text || ""), false);
+  };
+}
+wireCoreHooks(typeof createMachine !== "undefined" ? createMachine : null, "JavaScript engine");
+if (typeof WasmCore !== "undefined") wireCoreHooks(WasmCore.createMachine, "fast engine");
 var uartBytes = 0, panicText = "", runT0 = 0, runMs = 0, lastIc = 0, lastT = 0, ipsHist = [];
 
 // ---------------- debug event log + boot timeline ----------------
@@ -5317,6 +5341,7 @@ function updateStatus() {
   setTxt('s_eng', machine.engine || "—");
   renderTiles();
   renderProblems();
+  renderSnapCore();
   if (dbgTab === "regs") {
     var r = []; for (var i = 0; i < 31; i++) r.push(("x" + i + "   ").slice(0, 4) + " " + ("0000000000000000" + machine.regs[i].toString(16)).slice(-16) + (i % 3 === 2 ? "\n" : "   "));
     document.getElementById('regs').textContent = r.join("") + "\nsp   " + hex(machine.sp) + "   pc " + hex(machine.pc) + (machine.nzcv !== undefined ? "   nzcv " + hex(machine.nzcv) : "");
@@ -5625,6 +5650,137 @@ function barHtml(used, total) {
   var pct = total ? Math.min(100, 100 * used / total) : 0;
   return "<div class='bar'><div style='width:" + pct.toFixed(1) + "%'></div></div><div class='small'>" + fmtBytes(used) + " of " + fmtBytes(total) + " (" + pct.toFixed(1) + "%)</div>";
 }
+// ---------------- core-support panels (HANDOFF-DEBUG-CORE.md) ----------------
+// Several panels below need state the cores do not keep yet. Each reserves its place in the layout
+// as a blank, labelled placeholder and feature-detects the exact core API named in the handoff:
+// the moment a core provides it, the panel fills in live with no page change. No fake numbers —
+// a placeholder shows what it WILL show, what it is watching for, and nothing else.
+function awaitingHtml(will, api) {
+  return "<div class='awaiting'><span class='awaiting-tag'>WAITING ON CORE</span>" +
+    "<p class='small' style='margin:8px 0 4px'>" + esc(will) + "</p>" +
+    "<p class='small mono' style='margin:0'>Watching for: " + esc(api) + "<br>The moment the core provides it, this panel fills in by itself — no page update needed. Spec: HANDOFF-DEBUG-CORE.md (repo root).</p></div>";
+}
+function mmuStatsHtml() {
+  var ms = machine && machine.mmuStats;
+  if (!ms) return awaitingHtml(
+    "Will show translation lookaside buffer hits and misses, page-table walks, walk faults and TLB invalidations for the running core — the numbers that explain where emulation time goes on memory-heavy code.",
+    "machine.mmuStats = {tlbHits, tlbMisses, walks, walkFaults, invalidations}");
+  var rows = [["TLB hits", fmtN(ms.tlbHits || 0)], ["TLB misses", fmtN(ms.tlbMisses || 0)],
+    ["Page-table walks", fmtN(ms.walks || 0)], ["Walk faults", fmtN(ms.walkFaults || 0)],
+    ["TLB invalidations", fmtN(ms.invalidations || 0)]];
+  var tot = (ms.tlbHits || 0) + (ms.tlbMisses || 0);
+  if (tot > 0) rows.push(["TLB hit rate", (100 * (ms.tlbHits || 0) / tot).toFixed(1) + "%"]);
+  return kvTable(rows);
+}
+function jitHotHtml() {
+  if (machine && typeof machine.jitHot === "function") {
+    var hot = [];
+    try { hot = machine.jitHot(12) || []; } catch (e) { hot = []; }
+    if (!hot.length) return "<p class='small'>The core reports per-block execution counts, but no JIT blocks have executed yet.</p>";
+    return "<table class='dbg'><tr><th>Block PC</th><th>Executions</th><th>Instructions</th></tr>" + hot.map(function (b) {
+      return "<tr><td>" + hex(BigInt(b.pc)) + "</td><td>" + fmtN(b.execs || 0) + "</td><td>" + fmtN(b.insns || 0) + "</td></tr>";
+    }).join("") + "</table>";
+  }
+  return awaitingHtml(
+    "Will list the JIT-compiled blocks the guest executes most — block address, execution count, block size — so the hottest kernel loops are visible instead of guessed. Today's jitStats (above) are whole-engine totals only.",
+    "machine.jitHot(n) -> [{pc, execs, insns}]");
+}
+function nvmeTotalsHtml(nv) {
+  var t = nv && nv.totals;
+  if (!t) return awaitingHtml(
+    "Will show exact lifetime totals counted at command submission — commands by opcode, bytes read, bytes written — instead of the floor reconstructed from the controller's truncated retained log above.",
+    "machine.dev.nvme.totals = {total, admin, reads, writes, flushes, other, bytesRead, bytesWritten, byOpcode}");
+  var rows = [["Commands (lifetime)", fmtN(t.total || 0)], ["Admin", fmtN(t.admin || 0)],
+    ["IO reads", fmtN(t.reads || 0)], ["IO writes", fmtN(t.writes || 0)], ["Flushes", fmtN(t.flushes || 0)],
+    ["Other", fmtN(t.other || 0)], ["Bytes read", fmtBytes(t.bytesRead || 0)], ["Bytes written", fmtBytes(t.bytesWritten || 0)]];
+  if (t.byOpcode) {
+    var ops = Object.keys(t.byOpcode).sort();
+    if (ops.length) rows.push(["By opcode", ops.map(function (k) { return "0x" + k + " ×" + fmtN(t.byOpcode[k]); }).join(", ")]);
+  }
+  return kvTable(rows);
+}
+function devVolumesHtml() {
+  var vols = machine && machine.dev && machine.dev.volumes;
+  if (!vols) return awaitingHtml(
+    "Will show each GPT partition / authored volume as the storage device sees it: size, per-volume read and write counts, and the instruction count of its last access. This is the device's view — what the guest has mounted stays guest-side truth, announced on the UART.",
+    "machine.dev.volumes = [{name, role, sizeBytes, reads, writes, lastAccessIc}]");
+  if (!vols.length) return "<p class='small'>The storage layer reports no volumes yet.</p>";
+  return "<table class='dbg'><tr><th>Volume</th><th>Role</th><th>Size</th><th>Reads</th><th>Writes</th><th>Last access (ic)</th></tr>" + vols.map(function (v) {
+    return "<tr><td>" + esc(v.name || "?") + "</td><td>" + esc(v.role || "") + "</td><td>" + (v.sizeBytes ? fmtBytes(v.sizeBytes) : "—") + "</td><td>" + fmtN(v.reads || 0) + "</td><td>" + fmtN(v.writes || 0) + "</td><td>" + (v.lastAccessIc ? Number(v.lastAccessIc).toLocaleString("en-US") : "—") + "</td></tr>";
+  }).join("") + "</table><p class='small'>Device view: what the storage layer served, counted per volume. Guest mount state is announced on the UART.</p>";
+}
+function sepStateHtml(sep) {
+  var st = sep && sep.state;
+  if (!st) return awaitingHtml(
+    "Will show the Secure Enclave's own state as far as the core can know it: which sepOS endpoints are up and their session state, whether a keystore session is established, and the keybag status flags the SEP model itself tracks — instead of only the log tail above.",
+    "machine.dev.sep.state = {booted, endpoints: [{id, name, state}], session: {established, kind}, keybag: {status}}");
+  var rows = [["sepOS booted", st.booted ? "yes" : "no"]];
+  if (st.session) rows.push(["Keystore session", st.session.established ? "established (" + (st.session.kind || "sks") + ")" : "not established"]);
+  if (st.keybag) rows.push(["Keybag status (SEP model)", String(st.keybag.status || "unknown")]);
+  if (st.lastSks) rows.push(["Last keystore result", String(st.lastSks)]);
+  var h = kvTable(rows);
+  if (st.endpoints && st.endpoints.length)
+    h += "<table class='dbg'><tr><th>Endpoint</th><th>State</th></tr>" + st.endpoints.map(function (e) {
+      return "<tr><td>" + esc(e.name || ("ep " + e.id)) + "</td><td>" + esc(e.state || "?") + "</td></tr>";
+    }).join("") + "</table>";
+  return h;
+}
+function renderExecTrace() {
+  var el = document.getElementById('exectrace'); if (!el || !machine) return;
+  if (typeof machine.lastTrace !== "function") {
+    el.innerHTML = "<h4>Execution-time trace</h4>" + awaitingHtml(
+      "Will show the last executed instructions with each instruction word captured at the moment it ran — not read back from memory afterwards, the way the trace above has to work today (a self-modifying guest can make the read-back word a lie). On the fast (WebAssembly) engine this is also where its execution history will appear.",
+      "machine.lastTrace(n) -> [{pc, word, ic}]");
+    return;
+  }
+  var tr = [];
+  try { tr = machine.lastTrace(48) || []; } catch (e) { tr = []; }
+  var h = "<h4>Execution-time trace (captured in the step loop)</h4>";
+  if (!tr.length) h += "<p class='small'>The core provides an execution-time trace ring, but it is empty right now.</p>";
+  else h += "<table class='dbg'><tr><th>PC</th><th>Word</th><th>Decode</th><th>At instruction</th></tr>" + tr.map(function (e) {
+    var w = Number(e.word) >>> 0, pc = BigInt(e.pc);
+    return "<tr><td>" + hex(pc) + "</td><td>" + ("00000000" + w.toString(16)).slice(-8) + "</td><td>" + esc(disasm(w, pc)) + "</td><td>" + Number(e.ic).toLocaleString("en-US") + "</td></tr>";
+  }).join("") + "</table><p class='small'>Words were captured as the instructions executed. Mnemonics are the same partial page-side decode as above.</p>";
+  el.innerHTML = h;
+}
+function renderWatchpoints() {
+  var el = document.getElementById('watchpts'); if (!el || !machine) return;
+  var wl = [].concat(machine.watchLog || [], machine.watchPALog || []);
+  var h = "<h4>Watchpoint hits</h4>";
+  if (machine.engine === "WebAssembly" && !machine.watchLog) {
+    h += "<p class='small'>Watchpoints are a JavaScript-engine feature in the current core — untick \"Fast engine\" to use them.</p>";
+  } else if (wl.length) {
+    h += "<div class='evt'>" + wl.slice(-20).map(function (e) { return esc(Array.isArray(e) ? e.join(" ") : String(e)); }).join("<br>") + "</div>";
+  } else {
+    h += "<p class='small'>No watchpoint hits yet. Set one from the backdoor console below: <code>watch &lt;lo&gt; &lt;hi&gt;</code> (virtual) or <code>watchpa</code> (physical) — hits land here and in <code>watchlog</code>.</p>";
+  }
+  el.innerHTML = h;
+}
+var snapCoreKey = "";
+function renderSnapCore() {
+  var el = document.getElementById('snapcore'); if (!el) return;
+  var key = machine ? (typeof machine.snapshot === "function" ? "has" : "none") + "|" + (machine.engine || "") : "nomachine";
+  if (key === snapCoreKey) return;
+  snapCoreKey = key;
+  if (machine && typeof machine.snapshot === "function") { el.innerHTML = ""; return; }
+  el.innerHTML = awaitingHtml(
+    "Will let the Save / Load buttons above work on the fast (WebAssembly) engine too: the same snapshot shape the JavaScript engine produces — CPU state, RAM pages, device state — so a snapshot taken on one engine restores on the other.",
+    "machine.snapshot() / machine.restore(snap) on the fast engine, flagged by machine.caps.snapshot");
+}
+function coreApiReport() {
+  var m = machine;
+  function yn(b) { return b ? "present" : "absent (placeholder shown)"; }
+  return [
+    "machine.mmuStats: " + yn(!!(m && m.mmuStats)),
+    "machine.jitHot: " + yn(!!(m && typeof m.jitHot === "function")),
+    "machine.lastTrace: " + yn(!!(m && typeof m.lastTrace === "function")),
+    "machine.dev.nvme.totals: " + yn(!!(m && m.dev && m.dev.nvme && m.dev.nvme.totals)),
+    "machine.dev.sep.state: " + yn(!!(m && m.dev && m.dev.sep && m.dev.sep.state)),
+    "machine.dev.volumes: " + yn(!!(m && m.dev && m.dev.volumes)),
+    "machine.snapshot (this engine): " + yn(!!(m && typeof m.snapshot === "function")),
+    "machine.caps: " + (m && m.caps ? JSON.stringify(m.caps) : "absent")
+  ].join("\n");
+}
 function renderTiles() {
   if (machine.exports && machine.exports.memory) setTxt('s_ram', fmtBytes(machine.exports.memory.buffer.byteLength));
   else if (lastSnapMeasure) setTxt('s_ram', fmtBytes(lastSnapMeasure.bytes));
@@ -5699,6 +5855,7 @@ function renderCpu() {
     ["Idle time skipped", fmtN(Number(machine.idleSkip || 0)) + " instructions across " + fmtN(Number(machine.idleLoopSkips || 0)) + " idle skips"]
   ];
   h += "<h4>Timing</h4>" + kvTable(trows);
+  h += "<h4>JIT hot blocks</h4>" + jitHotHtml();
   el.innerHTML = h;
 }
 
@@ -5744,7 +5901,8 @@ function renderRam() {
   }
   if (machine && machine.snapshot) h += "<div class='row'><button id='measureram' class='secondary small'>Measure allocated pages (snapshot)</button></div>";
   h += "<h4>Memory map the machine presents</h4><table class='dbg'><tr><th>Region</th><th>Base</th><th>Size</th></tr>" + mapRows(pack) + "</table>";
-  h += "<p class='small'>Neither core keeps TLB or page-walk counters, so there are no walk statistics to show. The map above is the static truth from the pack; the backing figure is measured, not estimated.</p>";
+  h += "<h4>Address translation (TLB / page walks)</h4>" + mmuStatsHtml();
+  h += "<p class='small'>The map above is the static truth from the pack; the backing figure is measured, not estimated.</p>";
   el.innerHTML = h;
   var b = document.getElementById('measureram');
   if (b) b.addEventListener('click', measureRam);
@@ -5821,10 +5979,12 @@ function renderStorage() {
     ["Admin commands", fmtN(cc.admin)], ["Other IO commands", fmtN(cc.other)],
     ["Note", "the log keeps the last ~6,000 entries and merges consecutive repeats, so these are a floor, not lifetime totals — the disk counters above are exact"]
   ]);
+  h += "<h4>Lifetime command totals (controller)</h4>" + nvmeTotalsHtml(nv);
   h += "<h4>Volumes</h4>";
   if (volumesLine) h += "<p class='small'>" + esc(volumesLine) + " — authored by the page's overlay patch over the IPSW's System image.</p>";
   else h += "<p class='small'>No IPSW dropped yet, so no authored volumes. Drop the IPSW and the page authors Preboot, Data, xART, Hardware and the rest as an overlay over the System image.</p>";
   h += "<p class='small'>Mount state itself is guest-side: the kernel announces mounts on the serial line — watch the UART and the boot timeline. This page does not guess beyond that.</p>";
+  h += devVolumesHtml();
   el.innerHTML = h;
 }
 
@@ -5885,6 +6045,7 @@ function renderIop() {
       h += "<h4>sepOS log (latest)</h4><div class='evt'>" + fmtAppLog(sep.appLog, 14) + "</div>";
     }
   }
+  h += "<h4>sepOS state (core view)</h4>" + sepStateHtml(sep);
   var aes = dev.aes;
   if (aes && aes.st && aes.st.stats) h += "<h4>AES engine</h4>" + kvTable([["Commands parsed", fmtN(aes.st.stats.cmds)], ["DATA commands (counted, not yet executed — no DART DMA model)", fmtN(aes.st.stats.data)], ["FLAG commands", fmtN(aes.st.stats.flags)]]);
   var pm = dev.pmgr;
@@ -5954,7 +6115,9 @@ function renderTrace() {
   var bps = machine.breakpoints ? [...machine.breakpoints] : [];
   lines.push("breakpoints (" + bps.length + "): " + (bps.map(function (b) { var k = "0x" + b; return k + (bpHits[k] ? " (hit " + bpHits[k] + ")" : ""); }).join(", ") || "none"));
   lines.push("");
-  if (machine.engine === "WebAssembly") {
+  var wasmRing = machine.engine === "WebAssembly" && machine.caps && machine.caps.lastPcs &&
+    typeof machine.lastPcs === "function" && machine.lastPcs(1).length > 0;
+  if (machine.engine === "WebAssembly" && !wasmRing) {
     lines.push("The fast engine keeps no PC ring and cannot honour breakpoints.");
     lines.push("Current PC " + hex(machine.pc) + wordAt(machine.pc));
     lines.push("Untick \"Fast engine\" and boot again for the full trace and breakpoints.");
@@ -5967,6 +6130,8 @@ function renderTrace() {
     lines.push("Mnemonics are a partial page-side decode of the common patterns — the word is the ground truth.");
   }
   el.textContent = lines.join("\n");
+  renderExecTrace();
+  renderWatchpoints();
 }
 function renderMem() {
   if (!machine) return;
@@ -6069,6 +6234,7 @@ function buildDebugExport() {
     parts.push("\n===== REGISTERS =====\n" + r.join("\n"));
   }
   if (excLog.length) parts.push("\n===== EXCEPTIONS (traced) =====\n" + excLog.map(function (e) { return "[ic " + e.ic.toLocaleString("en-US") + "] " + e.kind + "  VA " + hex(e.va) + "  ELR " + hex(e.elr) + "  ESR " + hex(e.esr) + " (EC " + e.ec + ")  FAR " + hex(e.far); }).join("\n"));
+  parts.push("\n===== CORE DEBUG API (HANDOFF-DEBUG-CORE.md) =====\n" + coreApiReport());
   parts.push("\n===== MACHINE LOG =====\n" + logEl.textContent);
   parts.push("\n===== UART TRANSCRIPT =====\n" + uartText);
   return parts.join("\n");
@@ -6178,6 +6344,7 @@ document.getElementById('snapfile').addEventListener('change', function () {
 });
 
 // Kick off the auto download now that every handler exists.
+renderSnapCore();
 autoAcquire();
 
 </script>
