@@ -1,0 +1,923 @@
+//! krnl-core: the Krnl11* ARM64 interpreter, ported from build/emu.js to Rust/WASM.
+//!
+//! Milestone 1 scope: the integer ISA (data processing, branches, loads/stores,
+//! LSE atomics, exclusives/CAS, PAuth strip), sparse physical RAM, the t8030
+//! UART, MMU off. Everything else (AdvSIMD/FP, system registers, MMU, exceptions,
+//! GXF) reports `Status::Undefined` until it is ported. Semantics mirror emu.js
+//! line for line; build/wasm_diff.mjs checks them against it instruction by
+//! instruction.
+
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+
+pub const DRAM_BASE: u64 = 0x8_0000_0000;
+pub const DRAM_END: u64 = 0x10_0000_0000;
+pub const UART_BASE: u64 = 0x2_3520_0000;
+const UART_UTRSTAT: u64 = 0x10;
+const UART_UTXH: u64 = 0x20;
+const UART_URXH: u64 = 0x24;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum Status {
+    Ready = 0,
+    Halted = 1,
+    Trap = 2,
+    Undefined = 3,
+    Wfi = 4,
+}
+
+pub trait Host {
+    fn uart_tx(&mut self, _b: u8) {}
+    fn mmio_read(&mut self, _addr: u64, _size: u32) -> u64 { 0 }
+    fn mmio_write(&mut self, _addr: u64, _val: u64, _size: u32) {}
+}
+
+pub struct NullHost;
+impl Host for NullHost {}
+
+type Page = Box<[u8; 4096]>;
+
+pub struct Machine {
+    pub x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
+    pub n: u8,
+    pub z: u8,
+    pub c: u8,
+    pub v: u8,
+    pub icount: u64,
+    pub status: Status,
+    pub last_insn: u32,
+    pub sysregs: HashMap<u32, u64>,
+    pub uart_rx: std::collections::VecDeque<u8>,
+    pages: HashMap<u64, Page, BuildHasherDefault<PageHasher>>,
+    // Direct-mapped cache of page pointers (key = PA >> 12). Boxes never move and are
+    // only freed by clear_ram(), which also clears this cache.
+    pc_keys: [u64; PCACHE],
+    pc_ptrs: [*mut [u8; 4096]; PCACHE],
+}
+
+const PCACHE: usize = 256;
+
+/// Page numbers are already well distributed; a multiplicative hash beats SipHash here.
+#[derive(Default)]
+pub struct PageHasher(u64);
+impl std::hash::Hasher for PageHasher {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, bytes: &[u8]) { for &b in bytes { self.0 = (self.0 << 8 | b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15); } }
+    fn write_u64(&mut self, v: u64) { self.0 = v.wrapping_mul(0x9E37_79B9_7F4A_7C15); }
+}
+
+#[inline(always)]
+fn sysreg_key(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
+    (op0 << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
+}
+const TCR_EL1: u32 = (3 << 14) | (0 << 11) | (2 << 7) | (0 << 3) | 2;
+const APGAKEYLO: u32 = (3 << 14) | (0 << 11) | (2 << 7) | (3 << 3) | 0;
+const APGAKEYHI: u32 = (3 << 14) | (0 << 11) | (2 << 7) | (3 << 3) | 1;
+
+#[inline(always)]
+fn wmask(bits: u32) -> u64 { if bits == 64 { u64::MAX } else { 0xFFFF_FFFF } }
+#[inline(always)]
+fn sign_bit(bits: u32) -> u64 { 1u64 << (bits - 1) }
+#[inline(always)]
+fn sext(val: u64, bits: u32) -> u64 {
+    if bits >= 64 { return val; }
+    let s = 64 - bits;
+    (((val << s) as i64) >> s) as u64
+}
+#[inline(always)]
+fn sval(val: u64, bits: u32) -> i64 { if bits == 64 { val as i64 } else { (val as u32) as i32 as i64 } }
+#[inline(always)]
+fn sext_imm(v: u32, bits: u32) -> u64 { sext(v as u64, bits) }
+
+fn shift_reg(val: u64, ty: u32, amt: u32, bits: u32) -> u64 {
+    let mask = wmask(bits);
+    let val = val & mask;
+    let amt = amt & (bits - 1);
+    match ty {
+        0 => (val << amt) & mask,
+        1 => val >> amt,
+        2 => ((sval(val, bits) >> amt) as u64) & mask,
+        _ => if amt == 0 { val } else { ((val >> amt) | (val << (bits - amt))) & mask },
+    }
+}
+
+fn decode_bitmask(nbit: u32, immr: u32, imms: u32, bits: u32) -> Option<u64> {
+    let len = if nbit != 0 { 6 } else {
+        let mut l = 0;
+        for i in (1..=5).rev() { if (imms >> i) & 1 == 0 { l = i; break; } }
+        if l == 0 { return None; }
+        l
+    };
+    let esize = 1u32 << len;
+    if esize > bits { return None; }
+    let levels = esize - 1;
+    let s = imms & levels;
+    let r = immr & levels;
+    if s == levels { return None; }
+    let emask: u64 = if esize == 64 { u64::MAX } else { (1u64 << esize) - 1 };
+    let mut welem: u64 = if s + 1 == 64 { u64::MAX } else { (1u64 << (s + 1)) - 1 };
+    if r != 0 { welem = ((welem >> r) | (welem << (esize - r))) & emask; }
+    let mut out = 0u64;
+    let mut i = 0;
+    while i < bits { out |= welem << i; i += esize; }
+    Some(out & wmask(bits))
+}
+
+impl Default for Machine { fn default() -> Self { Self::new() } }
+
+impl Machine {
+    pub fn new() -> Self {
+        Machine {
+            x: [0; 31], sp: 0, pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
+            status: Status::Ready, last_insn: 0,
+            sysregs: HashMap::new(), uart_rx: Default::default(),
+            pages: HashMap::default(), pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
+        }
+    }
+
+    pub fn nzcv(&self) -> u32 { ((self.n as u32) << 3) | ((self.z as u32) << 2) | ((self.c as u32) << 1) | self.v as u32 }
+
+    // ---------------- memory ----------------
+    #[inline(always)]
+    fn is_ram(a: u64) -> bool { (DRAM_BASE..DRAM_END).contains(&a) }
+
+    #[inline(always)]
+    fn page(&mut self, addr: u64, create: bool) -> Option<&mut [u8; 4096]> {
+        let key = addr >> 12;
+        let slot = ((key ^ (key >> 8) ^ (key >> 16)) as usize) & (PCACHE - 1);
+        if self.pc_keys[slot] == key {
+            // SAFETY: see the field comment — the pointer targets a live, pinned Box.
+            return Some(unsafe { &mut *self.pc_ptrs[slot] });
+        }
+        self.page_slow(key, slot, create)
+    }
+    #[inline(never)]
+    fn page_slow(&mut self, key: u64, slot: usize, create: bool) -> Option<&mut [u8; 4096]> {
+        let p: *mut [u8; 4096] = match self.pages.get_mut(&key) {
+            Some(p) => &mut **p,
+            None if create => &mut **self.pages.entry(key).or_insert_with(|| Box::new([0u8; 4096])),
+            None => return None,     // absent pages are not cached: a later write creates them
+        };
+        self.pc_keys[slot] = key;
+        self.pc_ptrs[slot] = p;
+        Some(unsafe { &mut *p })
+    }
+
+    pub fn clear_ram(&mut self) { self.pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; }
+
+    fn mmio_read<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> u64 {
+        if (UART_BASE..UART_BASE + 0x1000).contains(&addr) {
+            let off = addr - UART_BASE;
+            if off == UART_UTRSTAT { return 0x6 | if self.uart_rx.is_empty() { 0 } else { 1 }; }
+            if off == UART_URXH { return self.uart_rx.pop_front().unwrap_or(0) as u64; }
+            return 0;
+        }
+        h.mmio_read(addr, size)
+    }
+    fn mmio_write<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) {
+        if (UART_BASE..UART_BASE + 0x1000).contains(&addr) {
+            if addr - UART_BASE == UART_UTXH { h.uart_tx(val as u8); }
+            return;
+        }
+        h.mmio_write(addr, val, size)
+    }
+
+    pub fn read_phys<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> u64 {
+        if !Self::is_ram(addr) { return self.mmio_read(h, addr, size); }
+        let off = (addr & 0xFFF) as usize;
+        let sz = size as usize;
+        if off + sz <= 4096 {
+            let Some(p) = self.page(addr, false) else { return 0 };
+            return match sz {
+                8 => u64::from_le_bytes(p[off..off + 8].try_into().unwrap()),
+                4 => u32::from_le_bytes(p[off..off + 4].try_into().unwrap()) as u64,
+                2 => u16::from_le_bytes(p[off..off + 2].try_into().unwrap()) as u64,
+                1 => p[off] as u64,
+                _ => { let mut b = [0u8; 8]; b[..sz].copy_from_slice(&p[off..off + sz]); u64::from_le_bytes(b) }
+            };
+        }
+        let mut v = 0u64;
+        for i in (0..size as u64).rev() {
+            let a = addr + i;
+            let byte = self.page(a, false).map(|p| p[(a & 0xFFF) as usize]).unwrap_or(0);
+            v = (v << 8) | byte as u64;
+        }
+        v
+    }
+
+    pub fn write_phys<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) {
+        if !Self::is_ram(addr) { self.mmio_write(h, addr, val, size); return; }
+        let off = (addr & 0xFFF) as usize;
+        let sz = size as usize;
+        if off + sz <= 4096 {
+            let p = self.page(addr, true).unwrap();
+            match sz {
+                8 => p[off..off + 8].copy_from_slice(&val.to_le_bytes()),
+                4 => p[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes()),
+                2 => p[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
+                1 => p[off] = val as u8,
+                _ => p[off..off + sz].copy_from_slice(&val.to_le_bytes()[..sz]),
+            }
+            return;
+        }
+        for i in 0..size as u64 {
+            let a = addr + i;
+            self.page(a, true).unwrap()[(a & 0xFFF) as usize] = (val >> (8 * i)) as u8;
+        }
+    }
+
+    // MMU-off for milestone 1: VA == PA.
+    #[inline(always)]
+    pub fn read_mem<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> u64 { self.read_phys(h, addr, size) }
+    #[inline(always)]
+    pub fn write_mem<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) { self.write_phys(h, addr, val, size) }
+
+    pub fn load_bytes(&mut self, addr: u64, bytes: &[u8]) {
+        let mut off = 0usize;
+        while off < bytes.len() {
+            let a = addr + off as u64;
+            let po = (a & 0xFFF) as usize;
+            let n = (4096 - po).min(bytes.len() - off);
+            if Self::is_ram(a) {
+                let p = self.page(a, true).unwrap();
+                p[po..po + n].copy_from_slice(&bytes[off..off + n]);
+            }
+            off += n;
+        }
+    }
+
+    // ---------------- registers & flags ----------------
+    #[inline(always)]
+    fn get(&self, i: u32, is_sp: bool) -> u64 { if i == 31 { if is_sp { self.sp } else { 0 } } else { self.x[i as usize] } }
+    #[inline(always)]
+    fn set(&mut self, i: u32, val: u64, is_sp: bool) {
+        if i == 31 { if is_sp { self.sp = val; } return; }
+        self.x[i as usize] = val;
+    }
+    #[inline(always)]
+    fn flags_add(&mut self, a: u64, b: u64, r: u64, bits: u32) {
+        let mask = wmask(bits);
+        self.n = ((r & sign_bit(bits)) != 0) as u8;
+        self.z = ((r & mask) == 0) as u8;
+        self.c = ((((a & mask) as u128 + (b & mask) as u128) >> bits) & 1) as u8;
+        self.v = (((!(a ^ b)) & (a ^ r) & sign_bit(bits)) != 0) as u8;
+    }
+    #[inline(always)]
+    fn flags_sub(&mut self, a: u64, b: u64, r: u64, bits: u32) {
+        let mask = wmask(bits);
+        self.n = ((r & sign_bit(bits)) != 0) as u8;
+        self.z = ((r & mask) == 0) as u8;
+        self.c = ((a & mask) >= (b & mask)) as u8;
+        self.v = (((a ^ b) & (a ^ r) & sign_bit(bits)) != 0) as u8;
+    }
+    #[inline(always)]
+    fn flags_logic(&mut self, r: u64, bits: u32) {
+        self.n = ((r & sign_bit(bits)) != 0) as u8;
+        self.z = (r == 0) as u8;
+        self.c = 0;
+        self.v = 0;
+    }
+    #[inline(always)]
+    fn cond_holds(&self, cond: u32) -> bool {
+        let r = match cond >> 1 {
+            0 => self.z == 1,
+            1 => self.c == 1,
+            2 => self.n == 1,
+            3 => self.v == 1,
+            4 => self.c == 1 && self.z == 0,
+            5 => self.n == self.v,
+            6 => self.n == self.v && self.z == 0,
+            _ => true,
+        };
+        if (cond & 1) != 0 && cond != 15 { !r } else { r }
+    }
+    fn pac_strip(&self, p: u64) -> u64 {
+        let tcr = self.sysregs.get(&TCR_EL1).copied().unwrap_or(0);
+        let upper = (p >> 55) & 1 == 1;
+        let mut tsz = if upper { (tcr >> 16) & 0x3F } else { tcr & 0x3F } as u32;
+        if tsz == 0 { tsz = 25; }
+        let mask = if tsz == 0 { u64::MAX } else { (1u64 << (64 - tsz)) - 1 };
+        if upper { p | !mask } else { p & mask }
+    }
+
+    fn undef(&mut self, insn: u32) -> bool {
+        self.status = Status::Undefined;
+        self.last_insn = insn;
+        false
+    }
+
+    fn fetch<H: Host>(&mut self, h: &mut H) -> u32 {
+        let pc = self.pc;
+        if Self::is_ram(pc) && (pc & 0xFFF) <= 4092 {
+            let o = (pc & 0xFFF) as usize;
+            return match self.page(pc, false) {
+                Some(p) => u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]),
+                None => 0,
+            };
+        }
+        self.read_mem(h, pc, 4) as u32
+    }
+
+    /// Runs up to `max` instructions; returns the status.
+    pub fn run<H: Host>(&mut self, h: &mut H, max: u64) -> Status {
+        let mut n = 0;
+        while n < max {
+            if self.status != Status::Ready { break; }
+            self.step(h);
+            n += 1;
+        }
+        self.status
+    }
+
+    pub fn step<H: Host>(&mut self, h: &mut H) -> bool {
+        let insn = self.fetch(h);
+        self.exec(h, insn)
+    }
+
+    /// Executes one instruction word at the current PC (mirrors emu.js stepBody).
+    pub fn exec<H: Host>(&mut self, h: &mut H, insn: u32) -> bool {
+        self.icount += 1;
+        let pc = self.pc;
+        let next = pc.wrapping_add(4);
+        let rd = insn & 31;
+        let rn = (insn >> 5) & 31;
+        let rm = (insn >> 16) & 31;
+        let sf = (insn >> 31) & 1;
+        let bits = if sf != 0 { 64 } else { 32 };
+        let wm = wmask(bits);
+        let op0 = (insn >> 25) & 0xF;   // A64 top-level encoding group
+
+        if op0 == 0 || op0 == 10 {
+        // --- exceptions / hints / barriers (integer-visible subset) ---
+        if insn & 0xFFFE_0000 == 0x0020_0000 && insn != 0x0020_1420 && insn != 0x0020_1400 { self.pc = next; return true; } // AMX no-op
+        if insn & 0xFFE0_001F == 0xD440_0000 { self.status = Status::Halted; self.last_insn = insn; return false; } // HLT
+        if insn & 0xFFE0_001F == 0xD420_0000 { self.status = Status::Halted; self.last_insn = insn; return false; } // BRK
+        if matches!(insn, 0xD503_23BF | 0xD503_23FF | 0xD503_239F | 0xD503_23DF | 0xD503_20FF) {
+            self.x[30] = self.pac_strip(self.x[30]); self.pc = next; return true;
+        }
+        if insn == 0xD503_219F || insn == 0xD503_21DF { self.x[17] = self.pac_strip(self.x[17]); self.pc = next; return true; }
+        if insn & 0xFFFF_F000 == 0xD503_2000 {
+            if (insn >> 5) & 0x7F == 3 { self.status = Status::Wfi; return false; } // WFI (timers not ported yet)
+            self.pc = next; return true;
+        }
+        if insn & 0xFFF0_F000 == 0xD503_3000 { self.pc = next; return true; } // barriers
+
+        }
+
+        // AdvSIMD/FP space, incl. SIMD&FP loads/stores (V bit 26): not ported yet.
+        if (insn >> 25) & 7 == 7 || (insn & 0x0A00_0000 == 0x0800_0000 && (insn >> 26) & 1 == 1) {
+            return self.undef(insn);
+        }
+
+        if op0 == 8 || op0 == 9 {
+        // --- ADR / ADRP ---
+        if insn & 0x1F00_0000 == 0x1000_0000 {
+            let imm = sext_imm(((insn >> 3) & 0x1F_FFFC) | ((insn >> 29) & 3), 21);
+            let r = if sf != 0 { (pc & !0xFFF).wrapping_add(imm << 12) } else { pc.wrapping_add(imm) };
+            self.set(rd, r, false);
+            self.pc = next; return true;
+        }
+
+        // --- data-processing immediate ---
+        let dpi = (insn >> 25) & 0xF;
+        if dpi == 8 || dpi == 9 {
+            let op6 = (insn >> 23) & 0x3F;
+            match op6 {
+                0x22 | 0x23 => {
+                    let is_sub = (insn >> 30) & 1 != 0;
+                    let set_f = (insn >> 29) & 1 != 0;
+                    let mut imm = ((insn >> 10) & 0xFFF) as u64;
+                    if (insn >> 22) & 1 != 0 { imm <<= 12; }
+                    let a = self.get(rn, true) & wm;
+                    let r = if is_sub { a.wrapping_sub(imm) } else { a.wrapping_add(imm) };
+                    if set_f { if is_sub { self.flags_sub(a, imm, r, bits) } else { self.flags_add(a, imm, r, bits) } }
+                    if !(set_f && rd == 31) { self.set(rd, r & wm, !set_f); }
+                    self.pc = next; return true;
+                }
+                0x24 => {
+                    let opc = (insn >> 29) & 3;
+                    let Some(imm) = decode_bitmask((insn >> 22) & 1, (insn >> 16) & 0x3F, (insn >> 10) & 0x3F, bits) else { return self.undef(insn) };
+                    let a = self.get(rn, false) & wm;
+                    let r = (match opc { 1 => a | imm, 2 => a ^ imm, _ => a & imm }) & wm;
+                    if opc == 3 { self.flags_logic(r, bits); if rd != 31 { self.set(rd, r, false); } } else { self.set(rd, r, true); }
+                    self.pc = next; return true;
+                }
+                0x25 => {
+                    let opc = (insn >> 29) & 3;
+                    let hw = ((insn >> 21) & 3) * 16;
+                    let imm16 = ((insn >> 5) & 0xFFFF) as u64;
+                    let r = match opc {
+                        2 => imm16 << hw,
+                        0 => !(imm16 << hw),
+                        3 => (self.get(rd, false) & !(0xFFFFu64 << hw)) | (imm16 << hw),
+                        _ => return self.undef(insn),
+                    };
+                    self.set(rd, r & wm, false);
+                    self.pc = next; return true;
+                }
+                0x26 => {
+                    let opc = (insn >> 29) & 3;
+                    if (insn >> 22) & 1 != sf { return self.undef(insn); }
+                    let immr = (insn >> 16) & 0x3F;
+                    let imms = (insn >> 10) & 0x3F;
+                    let src = self.get(rn, false) & wm;
+                    let lowmask = |w: u32| if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+                    let r = if imms >= immr {
+                        let width = imms - immr + 1;
+                        let m = lowmask(width);
+                        let field = (src >> immr) & m;
+                        match opc { 1 => ((self.get(rd, false) & wm) & !m) | field, 0 => sext(field, width) & wm, _ => field }
+                    } else {
+                        // emu.js shifts by (bits - immr) as a BigInt; for the reserved 32-bit
+                        // encodings with immr >= 32 that amount is negative (= right shift).
+                        let sh = bits as i32 - immr as i32;
+                        let shl = |v: u64| if sh >= 64 { 0 } else if sh >= 0 { v << sh } else { v >> (-sh) };
+                        let m = shl(lowmask(imms + 1));
+                        let field = shl(src) & m;
+                        match opc {
+                            1 => ((self.get(rd, false) & wm) & !m) | field,
+                            0 => { let fv = src & lowmask(imms + 1); shl(sext(fv, imms + 1)) & wm }
+                            _ => field,
+                        }
+                    };
+                    self.set(rd, r & wm, false);
+                    self.pc = next; return true;
+                }
+                0x27 => {
+                    let lsb = (insn >> 10) & 0x3F;
+                    let hi = (self.get(rn, false) & wm) as u128;
+                    let lo = (self.get(rm, false) & wm) as u128;
+                    let concat = (hi << bits) | lo;
+                    self.set(rd, ((concat >> lsb) as u64) & wm, false);
+                    self.pc = next; return true;
+                }
+                _ => {}
+            }
+        }
+
+        }
+
+        if op0 == 10 || op0 == 11 {
+        // --- branches ---
+        if insn & 0x7C00_0000 == 0x1400_0000 {
+            let imm = sext_imm(insn & 0x3FF_FFFF, 26);
+            if insn >> 31 != 0 { self.set(30, next, false); }
+            self.pc = pc.wrapping_add(imm << 2); return true;
+        }
+        if insn & 0xFF00_0010 == 0x5400_0000 {
+            let imm = sext_imm((insn >> 5) & 0x7FFFF, 19);
+            self.pc = if self.cond_holds(insn & 0xF) { pc.wrapping_add(imm << 2) } else { next }; return true;
+        }
+        if insn & 0x7E00_0000 == 0x3400_0000 {
+            let imm = sext_imm((insn >> 5) & 0x7FFFF, 19);
+            let isz = self.get(rd, false) & wm == 0;
+            let take = if (insn >> 24) & 1 != 0 { !isz } else { isz };
+            self.pc = if take { pc.wrapping_add(imm << 2) } else { next }; return true;
+        }
+        if insn & 0x7E00_0000 == 0x3600_0000 {
+            let bpos = ((insn >> 31) << 5) | ((insn >> 19) & 0x1F);
+            let imm = sext_imm((insn >> 5) & 0x3FFF, 14);
+            let bit = (self.get(rd, false) >> bpos) & 1;
+            let take = if (insn >> 24) & 1 != 0 { bit == 1 } else { bit == 0 };
+            self.pc = if take { pc.wrapping_add(imm << 2) } else { next }; return true;
+        }
+        if insn & 0xFFFF_FC1F == 0xD61F_0000 { self.pc = self.get(rn, false); return true; }
+        if insn & 0xFFFF_FC1F == 0xD63F_0000 { let t = self.get(rn, false); self.set(30, next, false); self.pc = t; return true; }
+        if insn == 0xD65F_0BFF || insn == 0xD65F_0FFF { self.pc = self.pac_strip(self.get(30, false)); return true; }
+        {
+            let top = insn & 0xFFFF_0000;
+            if (top == 0xD71F_0000 || top == 0xD73F_0000) && (insn >> 11) & 1 == 1 {
+                let t = self.pac_strip(self.get(rn, false));
+                if top == 0xD73F_0000 { self.set(30, next, false); }
+                self.pc = t; return true;
+            }
+            if (top == 0xD61F_0000 || top == 0xD63F_0000) && (insn >> 10) & 3 == 2 && insn & 31 == 31 {
+                let t = self.pac_strip(self.get(rn, false));
+                if top == 0xD63F_0000 { self.set(30, next, false); }
+                self.pc = t; return true;
+            }
+        }
+        if insn & 0xFFFF_FC1F == 0xD65F_0000 { self.pc = self.get(rn, false); return true; }
+
+        }
+
+        if op0 & 5 == 4 {
+        // --- LDPSW ---
+        {
+            let top = insn >> 22;
+            if top == 0x1A3 || top == 0x1A5 || top == 0x1A7 {
+                let rt2 = (insn >> 10) & 31;
+                let imm = sext_imm((insn >> 15) & 0x7F, 7).wrapping_mul(4);
+                let base = self.get(rn, true);
+                let addr = base.wrapping_add(imm);
+                let a0 = if top == 0x1A3 { base } else { addr };
+                let w1 = sext(self.read_mem(h, a0, 4), 32);
+                let w2 = sext(self.read_mem(h, a0.wrapping_add(4), 4), 32);
+                self.set(rd, w1, false); self.set(rt2, w2, false);
+                if top != 0x1A5 { self.set(rn, addr, true); }
+                self.pc = next; return true;
+            }
+        }
+        // --- load/store pair ---
+        if insn & 0x7A00_0000 == 0x2800_0000 {
+            let opc = (insn >> 30) & 3;
+            if opc == 1 || opc == 3 { return self.undef(insn); }
+            let size: u32 = if opc == 2 { 8 } else { 4 };
+            let l = (insn >> 22) & 1;
+            let mode = (insn >> 23) & 7;
+            let rt2 = (insn >> 10) & 31;
+            let imm = sext_imm((insn >> 15) & 0x7F, 7).wrapping_mul(size as u64);
+            let base = self.get(rn, true);
+            if !matches!(mode, 0 | 1 | 2 | 3 | 6 | 7) { return self.undef(insn); }
+            let addr = base.wrapping_add(imm);
+            let is_pre = mode == 3 || mode == 7;
+            let is_post = mode == 1 || mode == 5;
+            let a0 = if is_post { base } else { addr };
+            if l != 0 {
+                let v1 = self.read_mem(h, a0, size);
+                self.set(rd, v1, false);
+                let v2 = self.read_mem(h, a0.wrapping_add(size as u64), size);
+                self.set(rt2, v2, false);
+            } else {
+                let v1 = self.get(rd, false);
+                let v2 = self.get(rt2, false);
+                self.write_mem(h, a0, v1, size);
+                self.write_mem(h, a0.wrapping_add(size as u64), v2, size);
+            }
+            if is_pre || is_post { self.set(rn, addr, true); }
+            self.pc = next; return true;
+        }
+
+        // --- STLUR / LDAPUR ---
+        if insn & 0x3F00_0000 == 0x1900_0000 && (insn >> 21) & 1 == 0 {
+            let size = (insn >> 30) & 3;
+            let bytes = 1u32 << size;
+            let imm = sext_imm((insn >> 12) & 0x1FF, 9);
+            let addr = self.get(rn, true).wrapping_add(imm);
+            let b23 = (insn >> 23) & 1;
+            let b22 = (insn >> 22) & 1;
+            if b23 == 0 && b22 == 0 { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes); }
+            else if b23 == 0 { let v = self.read_mem(h, addr, bytes); self.set(rd, v, false); }
+            else {
+                if size == 3 { return self.undef(insn); }
+                let mut v = sext(self.read_mem(h, addr, bytes), bytes * 8);
+                if b22 != 0 { v &= 0xFFFF_FFFF; }
+                self.set(rd, v, false);
+            }
+            self.pc = next; return true;
+        }
+        // --- LDR literal ---
+        if insn & 0x3F00_0000 == 0x1800_0000 {
+            let opc = (insn >> 30) & 3;
+            if opc == 3 { self.pc = next; return true; }
+            let imm = sext_imm((insn >> 5) & 0x7FFFF, 19);
+            let addr = pc.wrapping_add(imm << 2);
+            let v = match opc { 0 => self.read_mem(h, addr, 4), 1 => self.read_mem(h, addr, 8), _ => sext(self.read_mem(h, addr, 4), 32) };
+            self.set(rd, v, false);
+            self.pc = next; return true;
+        }
+        // --- LSE atomics ---
+        if insn & 0x3F20_0C00 == 0x3820_0000 {
+            let size = (insn >> 30) & 3;
+            let bytes = 1u32 << size;
+            let addr = self.get(rn, true);
+            let rs = (insn >> 16) & 31;
+            let o3 = (insn >> 15) & 1;
+            let opc = (insn >> 12) & 7;
+            let m = wmask_bytes(bytes);
+            let nb = bytes * 8;
+            let old = self.read_mem(h, addr, bytes) & m;
+            let opnd = self.get(rs, false) & m;
+            if o3 == 1 && opc == 4 && rs == 31 { self.set(rd, old, false); self.pc = next; return true; } // LDAPR
+            let sg = |x: u64| sval_n(x, nb);
+            let nv = if o3 != 0 {
+                if opc != 0 { return self.undef(insn); }
+                opnd
+            } else {
+                match opc {
+                    0 => old.wrapping_add(opnd) & m,
+                    1 => old & !opnd & m,
+                    2 => old ^ opnd,
+                    3 => old | opnd,
+                    4 => if sg(old) >= sg(opnd) { old } else { opnd },
+                    5 => if sg(old) <= sg(opnd) { old } else { opnd },
+                    6 => if old >= opnd { old } else { opnd },
+                    _ => if old <= opnd { old } else { opnd },
+                }
+            };
+            self.write_mem(h, addr, nv, bytes);
+            self.set(rd, old, false);
+            self.pc = next; return true;
+        }
+        // --- LDRAA / LDRAB ---
+        if insn & 0xFFA0_0400 == 0xF820_0400 {
+            let imm = sext_imm((insn >> 12) & 0x1FF, 9);
+            let addr = self.get(rn, true).wrapping_add(imm << 3);
+            let v = self.read_mem(h, addr, 8);
+            let v = self.pac_strip(v);
+            self.set(rd, v, false);
+            if (insn >> 11) & 1 != 0 { self.set(rn, addr, true); }
+            self.pc = next; return true;
+        }
+        // --- load/store single ---
+        if insn & 0x3B00_0000 == 0x3900_0000 || insn & 0x3B00_0000 == 0x3800_0000 {
+            let size = (insn >> 30) & 3;
+            let opc = (insn >> 22) & 3;
+            let bytes = 1u32 << size;
+            let unsigned_off = insn & 0x3B00_0000 == 0x3900_0000;
+            if size == 3 && opc == 3 && unsigned_off { self.pc = next; return true; } // PRFM
+            let base = self.get(rn, true);
+            let mut wb: Option<u64> = None;
+            let addr;
+            if unsigned_off {
+                addr = base.wrapping_add((((insn >> 10) & 0xFFF) * bytes) as u64);
+            } else if (insn >> 21) & 1 != 0 && (insn >> 10) & 3 == 2 {
+                let opt = (insn >> 13) & 7;
+                let sh = if (insn >> 12) & 1 != 0 { size } else { 0 };
+                let mut ext = self.get(rm, false);
+                match opt {
+                    2 => ext &= 0xFFFF_FFFF,
+                    6 => ext = sext(ext & 0xFFFF_FFFF, 32),
+                    3 | 7 => {}
+                    _ => return self.undef(insn),
+                }
+                addr = base.wrapping_add(ext << sh);
+            } else {
+                let imm = sext_imm((insn >> 12) & 0x1FF, 9);
+                match (insn >> 10) & 3 {
+                    0 => addr = base.wrapping_add(imm),
+                    3 => { addr = base.wrapping_add(imm); wb = Some(addr); }
+                    1 => { addr = base; wb = Some(base.wrapping_add(imm)); }
+                    _ => return self.undef(insn),
+                }
+            }
+            if opc == 0 {
+                let v = self.get(rd, false);
+                self.write_mem(h, addr, v, bytes);
+            } else {
+                let raw = self.read_mem(h, addr, bytes);
+                let val = match opc { 1 => raw, 2 => sext(raw, bytes * 8) & wm, _ => sext(raw, bytes * 8) };
+                self.set(rd, if sf != 0 || opc == 3 { val } else { val & 0xFFFF_FFFF }, false);
+            }
+            if let Some(w) = wb { self.set(rn, w, true); }
+            self.pc = next; return true;
+        }
+        // --- exclusives / CAS / LDAR / STLR ---
+        if insn & 0x3F00_0000 == 0x0800_0000 {
+            let size = (insn >> 30) & 3;
+            let bytes = 1u32 << size;
+            let addr = self.get(rn, true);
+            let rs = (insn >> 16) & 31;
+            let rt2 = (insn >> 10) & 31;
+            let m = wmask_bytes(bytes);
+            let kind = (insn >> 21) & 3;
+            let bit23 = (insn >> 23) & 1;
+            let o3 = (insn >> 15) & 1;
+            if bit23 == 1 && (kind == 1 || kind == 3) {
+                if rt2 != 31 { return self.undef(insn); }
+                let expected = self.get(rs, false) & m;
+                let old = self.read_mem(h, addr, bytes) & m;
+                if old == expected { let v = self.get(rd, false) & m; self.write_mem(h, addr, v, bytes); }
+                self.set(rs, old, false);
+                self.pc = next; return true;
+            }
+            if bit23 == 1 && rs == 31 && rt2 == 31 && (kind == 0 || kind == 2) {
+                let _ = o3;
+                if kind == 0 { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes); }
+                else { let v = self.read_mem(h, addr, bytes); self.set(rd, v, false); }
+                self.pc = next; return true;
+            }
+            if bit23 == 1 { return self.undef(insn); }
+            match kind {
+                0 => { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes); if rs != 31 { self.set(rs, 0, false); } }
+                1 => {
+                    let v1 = self.get(rd, false); let v2 = self.get(rt2, false);
+                    self.write_mem(h, addr, v1, bytes);
+                    self.write_mem(h, addr.wrapping_add(bytes as u64), v2, bytes);
+                    if rs != 31 { self.set(rs, 0, false); }
+                }
+                2 => { let v = self.read_mem(h, addr, bytes); self.set(rd, v, false); }
+                _ => {
+                    let v1 = self.read_mem(h, addr, bytes); self.set(rd, v1, false);
+                    let v2 = self.read_mem(h, addr.wrapping_add(bytes as u64), bytes); self.set(rt2, v2, false);
+                }
+            }
+            self.pc = next; return true;
+        }
+
+        }
+
+        if op0 & 7 == 5 {
+        // --- data-processing register ---
+        // --- PACGA ---
+        if insn & 0xFFE0_FC00 == 0x9AC0_3000 {
+            let klo = self.sysregs.get(&APGAKEYLO).copied().unwrap_or(0);
+            let khi = self.sysregs.get(&APGAKEYHI).copied().unwrap_or(0);
+            let mut x = self.get(rn, false) ^ klo;
+            let m = self.get(rm, false);
+            for i in 0..6u64 {
+                // JS: BigInt(i * 0x9E3779B97F4A7C15) — a double product, rounded; reproduce exactly.
+                let k = js_bigint_of_double((i as f64) * (0x9E37_79B9_7F4A_7C15u64 as f64));
+                x = x.wrapping_add(m ^ khi ^ k);
+                x = x.rotate_left(23);
+                x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                x ^= x >> 29;
+                x = x.rotate_left(41);
+                x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+                x ^= x >> 32;
+            }
+            self.set(rd, x, false);
+            self.pc = next; return true;
+        }
+        if insn & 0x1FE0_0000 == 0x0B20_0000 {
+            let is_sub = (insn >> 30) & 1 != 0;
+            let set_f = (insn >> 29) & 1 != 0;
+            let opt = (insn >> 13) & 7;
+            let sh = (insn >> 10) & 7;
+            let from = [8u32, 16, 32, 64][(opt & 3) as usize];
+            let mut ext = self.get(rm, false) & wmask_bits(from);
+            if opt >= 4 { ext = sext(ext, from); }
+            let ext = ext.wrapping_shl(sh);
+            let a = self.get(rn, true) & wm;
+            let r = if is_sub { a.wrapping_sub(ext) } else { a.wrapping_add(ext) };
+            if set_f { if is_sub { self.flags_sub(a, ext, r, bits) } else { self.flags_add(a, ext, r, bits) } }
+            if !(set_f && rd == 31) { self.set(rd, r & wm, !set_f); }
+            self.pc = next; return true;
+        }
+        if insn & 0x1F20_0000 == 0x0B00_0000 {
+            let is_sub = (insn >> 30) & 1 != 0;
+            let set_f = (insn >> 29) & 1 != 0;
+            let sht = (insn >> 22) & 3;
+            let amt = (insn >> 10) & 0x3F;
+            if sht == 3 { return self.undef(insn); }
+            let b = shift_reg(self.get(rm, false), sht, amt, bits);
+            let a = self.get(rn, false) & wm;
+            let r = if is_sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
+            if set_f { if is_sub { self.flags_sub(a, b, r, bits) } else { self.flags_add(a, b, r, bits) } }
+            if !(set_f && rd == 31) { self.set(rd, r & wm, false); }
+            self.pc = next; return true;
+        }
+        if insn & 0x1F00_0000 == 0x0A00_0000 {
+            let opc = (insn >> 29) & 3;
+            let sht = (insn >> 22) & 3;
+            let mut b = shift_reg(self.get(rm, false), sht, (insn >> 10) & 0x3F, bits);
+            if (insn >> 21) & 1 != 0 { b = !b & wm; }
+            let a = self.get(rn, false) & wm;
+            let r = (match opc { 1 => a | b, 2 => a ^ b, _ => a & b }) & wm;
+            if opc == 3 { self.flags_logic(r, bits); }
+            if !(opc == 3 && rd == 31) { self.set(rd, r, false); }
+            self.pc = next; return true;
+        }
+        if insn & 0x1FE0_0000 == 0x1A00_0000 {
+            let is_sub = (insn >> 30) & 1 != 0;
+            let set_f = (insn >> 29) & 1 != 0;
+            let a = self.get(rn, false) & wm;
+            let mut b = self.get(rm, false) & wm;
+            if is_sub { b = !b & wm; }
+            let cin = self.c as u64;
+            let r = a.wrapping_add(b).wrapping_add(cin);
+            if set_f {
+                let full = a as u128 + b as u128 + cin as u128;
+                self.n = ((r & sign_bit(bits)) != 0) as u8;
+                self.z = ((r & wm) == 0) as u8;
+                self.c = ((full >> bits) & 1) as u8;
+                self.v = (((!(a ^ b)) & (a ^ r) & sign_bit(bits)) != 0) as u8;
+            }
+            self.set(rd, r & wm, false);
+            self.pc = next; return true;
+        }
+        if insn & 0x3FE0_0000 == 0x3A40_0000 {
+            let is_sub = (insn >> 30) & 1 != 0;
+            let cond = (insn >> 12) & 0xF;
+            let nzcv = insn & 0xF;
+            let a = self.get(rn, false) & wm;
+            let b = if (insn >> 11) & 1 == 1 { ((insn >> 16) & 0x1F) as u64 } else { self.get(rm, false) & wm };
+            if self.cond_holds(cond) {
+                if is_sub { self.flags_sub(a, b, a.wrapping_sub(b), bits) } else { self.flags_add(a, b, a.wrapping_add(b), bits) }
+            } else {
+                self.n = ((nzcv >> 3) & 1) as u8; self.z = ((nzcv >> 2) & 1) as u8;
+                self.c = ((nzcv >> 1) & 1) as u8; self.v = (nzcv & 1) as u8;
+            }
+            self.pc = next; return true;
+        }
+        if insn & 0x1FE0_0000 == 0x1A80_0000 {
+            let op = (insn >> 30) & 1;
+            let op2 = (insn >> 10) & 3;
+            let cond = (insn >> 12) & 0xF;
+            let a = self.get(rn, false) & wm;
+            let b = self.get(rm, false) & wm;
+            let alt = match (op, op2) {
+                (0, 0) => b,
+                (0, 1) => b.wrapping_add(1),
+                (1, 0) => !b,
+                (1, 1) => b.wrapping_neg(),
+                _ => return self.undef(insn),
+            };
+            let r = if self.cond_holds(cond) { a } else { alt };
+            self.set(rd, r & wm, false);
+            self.pc = next; return true;
+        }
+        if insn & 0xFFFF_0000 == 0xDAC1_0000 {
+            let pop = (insn >> 10) & 0x3F;
+            if (4..=7).contains(&pop) || (12..=15).contains(&pop) || pop == 16 || pop == 17 {
+                let v = self.pac_strip(self.get(rd, false));
+                self.set(rd, v, false);
+            }
+            self.pc = next; return true;
+        }
+        if insn & 0x5FE0_0000 == 0x5AC0_0000 {
+            let opc = (insn >> 10) & 0x3F;
+            let a = self.get(rn, false) & wm;
+            let r = match opc {
+                0 => if bits == 64 { a.reverse_bits() } else { (a as u32).reverse_bits() as u64 },
+                1 => {
+                    let mut r = 0u64;
+                    let mut i = 0;
+                    while i < bits { r |= ((a >> i) & 0xFF) << (i + 8) | ((a >> (i + 8)) & 0xFF) << i; i += 16; }
+                    r
+                }
+                2 | 3 => if bits == 64 { a.swap_bytes() } else { (a as u32).swap_bytes() as u64 },
+                4 => if bits == 64 { a.leading_zeros() as u64 } else { (a as u32).leading_zeros() as u64 },
+                5 => {
+                    let sign = (a >> (bits - 1)) & 1;
+                    let mut r = (bits - 1) as u64;
+                    let mut i = bits as i32 - 2;
+                    while i >= 0 {
+                        if (a >> i) & 1 != sign { r = (bits as i32 - 2 - i) as u64; break; }
+                        i -= 1;
+                    }
+                    r
+                }
+                _ => return self.undef(insn),
+            };
+            self.set(rd, r & wm, false);
+            self.pc = next; return true;
+        }
+        if insn & 0x1FE0_0000 == 0x1AC0_0000 {
+            let opc = (insn >> 10) & 0x3F;
+            let a = self.get(rn, false) & wm;
+            let b = self.get(rm, false) & wm;
+            let r = match opc {
+                2 => if b == 0 { 0 } else { a / b },
+                3 => if b == 0 { 0 } else { (sval(a, bits).wrapping_div(sval(b, bits))) as u64 & wm },
+                8..=11 => shift_reg(a, opc - 8, (b & (bits as u64 - 1)) as u32, bits),
+                _ => return self.undef(insn),
+            };
+            self.set(rd, r & wm, false);
+            self.pc = next; return true;
+        }
+        if insn & 0x1FE0_0000 == 0x1B00_0000 {
+            let ra = (insn >> 10) & 31;
+            let o0 = (insn >> 15) & 1;
+            let prod = (self.get(rn, false) & wm).wrapping_mul(self.get(rm, false) & wm);
+            let acc = self.get(ra, false) & wm;
+            self.set(rd, (if o0 != 0 { acc.wrapping_sub(prod) } else { acc.wrapping_add(prod) }) & wm, false);
+            self.pc = next; return true;
+        }
+        if insn >> 31 == 1 && matches!(insn & 0x1FE0_0000, 0x1B20_0000 | 0x1B40_0000 | 0x1BA0_0000 | 0x1BC0_0000) {
+            let op31 = (insn >> 21) & 7;
+            let o0 = (insn >> 15) & 1;
+            let ra = (insn >> 10) & 31;
+            let r = if op31 == 2 || op31 == 6 {
+                if ra != 31 { return self.undef(insn); }
+                let a = self.get(rn, false);
+                let b = self.get(rm, false);
+                if op31 == 2 { (((a as i64 as i128) * (b as i64 as i128)) >> 64) as u64 }
+                else { (((a as u128) * (b as u128)) >> 64) as u64 }
+            } else {
+                let a32 = self.get(rn, false) & 0xFFFF_FFFF;
+                let b32 = self.get(rm, false) & 0xFFFF_FFFF;
+                let prod = if op31 == 1 { ((a32 as u32 as i32 as i64) * (b32 as u32 as i32 as i64)) as u64 } else { a32.wrapping_mul(b32) };
+                let acc = self.get(ra, false);
+                if o0 != 0 { acc.wrapping_sub(prod) } else { acc.wrapping_add(prod) }
+            };
+            self.set(rd, r, false);
+            self.pc = next; return true;
+        }
+
+        }
+
+        self.undef(insn)
+    }
+}
+
+#[inline(always)]
+fn wmask_bytes(bytes: u32) -> u64 { wmask_bits(bytes * 8) }
+#[inline(always)]
+fn wmask_bits(b: u32) -> u64 { if b >= 64 { u64::MAX } else { (1u64 << b) - 1 } }
+#[inline(always)]
+fn sval_n(x: u64, nb: u32) -> i64 { sext(x, nb) as i64 }
+
+/// Reproduces JS `BigInt(d) & (2^64-1)` for a finite, integral, non-negative double.
+fn js_bigint_of_double(d: f64) -> u64 {
+    if d == 0.0 { return 0; }
+    let b = d.to_bits();
+    let exp = ((b >> 52) & 0x7FF) as i32 - 1075;
+    let mant = (b & ((1u64 << 52) - 1)) | (1u64 << 52);
+    if exp >= 64 { 0 } else if exp >= 0 { mant.wrapping_shl(exp as u32) } else { mant >> (-exp) }
+}
+
+pub mod wasm_api;

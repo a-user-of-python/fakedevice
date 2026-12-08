@@ -1,0 +1,41 @@
+// Loader for the Rust/WASM core (wasm/ -> krnl_core.wasm). Exposes a small
+// machine object whose shape follows emu.js's createMachine where it overlaps.
+import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
+
+const STATUS = ['ready', 'halted', 'trap', 'undefined', 'wfi'];
+const M64 = (1n << 64n) - 1n;
+const u = v => BigInt.asUintN(64, v);
+
+export async function createWasmMachine(onUart = () => {}, host = {}) {
+  const path = fileURLToPath(new URL('../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm', import.meta.url));
+  const { instance } = await WebAssembly.instantiate(readFileSync(path), {
+    env: {
+      host_uart_tx: b => onUart(b),
+      host_mmio_read: (a, s) => BigInt.asIntN(64, host.mmioRead ? host.mmioRead(u(a), s) : 0n),
+      host_mmio_write: (a, v, s) => { if (host.mmioWrite) host.mmioWrite(u(a), u(v), s); },
+    },
+  });
+  const e = instance.exports;
+  const i64 = v => BigInt.asIntN(64, BigInt(v));
+  e.krnl_reset();
+  return {
+    exports: e,
+    loadBytes(addr, bytes) {
+      const p = e.krnl_buf(bytes.length);
+      new Uint8Array(e.memory.buffer, p, bytes.length).set(bytes);
+      e.krnl_load(i64(addr));
+    },
+    get pc() { return u(e.krnl_get_pc()); }, set pc(v) { e.krnl_set_pc(i64(v)); },
+    get sp() { return u(e.krnl_get_sp()); }, set sp(v) { e.krnl_set_sp(i64(v)); },
+    getX(i) { return u(e.krnl_get_x(i)); }, setX(i, v) { e.krnl_set_x(i, i64(v)); },
+    get nzcv() { return e.krnl_get_nzcv(); }, set nzcv(f) { e.krnl_set_nzcv(f); },
+    get status() { return STATUS[e.krnl_status()]; },
+    setStatus(s) { e.krnl_set_status(STATUS.indexOf(s)); },
+    get icount() { return Number(e.krnl_icount()); },
+    get lastInsn() { return e.krnl_last_insn() >>> 0; },
+    readPhys(a, s) { return u(e.krnl_read_phys(i64(a), s)) & (s === 8 ? M64 : (1n << BigInt(8 * s)) - 1n); },
+    writePhys(a, v, s) { e.krnl_write_phys(i64(a), i64(v), s); },
+    run(max) { return STATUS[e.krnl_run(BigInt(max))]; },
+  };
+}
