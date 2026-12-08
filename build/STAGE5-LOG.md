@@ -786,3 +786,44 @@ jumped to the NVMe command deadline -> "Fatal error occurred" panic. Fix: NVMe c
 path (core status -> wfi at once, both cores), the run wrapper resumes when the read lands.
 Verdict (Node, rootfs-18H17.img wrapped to defer every first read): 492 deferred reads, root mounts, boot reaches the
 same mount-phase-1 exit(66) as the synchronous path (no Data volume on a System-only disk). Confirmed.
+
+## r41 — merged-session restart (2026-12-08, cloud): assets re-derived, frontier reproduced, sks codec decoded
+Context: HANDOFF-V5. This container holds the repo line only; the canonical local tree (~/workspace/xnu-browser, the
+f-series, krnl11-sh, procursus, f-seeds) is NOT reachable from here, so Phase 0 R1/R2/R3/R7 (inventory, canonical
+rootfs, discrepancy, shell staging transfer) cannot run in this session. Done here: R6(ii) on the repo lineage.
+Assets re-derived from Apple's 18H17 IPSW (5,964,207,650 B, downloaded to the gitignored runs/): kernelcache.raw
+46,748,272 B sha256 2bf684f4…e4f246 (= §3); rootfs-18H17.img 8,483,758,080 B sha256 3daf5221…4206cec0 (= r1);
+SEP IM4P; sep-firmware.img4 + volumes.overlay regenerated (3,575 overlay blocks).
+R6(ii) verdict — REPRODUCED: CORE=wasm boot reaches "IN MKB_INIT" → "failed to negotiate, defaulting to v1" →
+"failed to create refkey -536870212" → "Can't load the keybag. tears in rain" at ~1.85G (tools/sks_capture.cjs).
+Gates on this tree (with the debug-core APIs, commit 0279ceb): unit suites PASS; test_jit 55,715 / 0; lockstep 100M OK.
+sks requests captured verbatim (runs/sks1.txt): op1 0x64, op2 0x470, op3 0x8c, op4 0x6c.
+Decoded (kernel disassembly):
+- Negotiate (0x…905edcc): AKS call op 1, in = u64 1, out = u64 at x29-56; on status 0 the version = min(out, 2),
+  else "failed to negotiate, defaulting to v1".
+- Codec (0x…907b548), client side (x1 = 0): request = [u32 0x50][80-byte header][u32 status][u64 ctx+88][u32 len +
+  data, 4-aligned]; reply decode = [u32 hlen][header, min(hlen,80) copied over the call header][u32 status -> ctx+80,
+  nonzero ends the stream][u64 -> ctx+112][u32 len + data -> ctx+120/128].
+- Header transform (0x…907c8a0) runs only when header byte 28 bit 0 is set (0 in every request seen: plaintext).
+- Header checksum (0x…907ca34): header[0:16] = SHA-256( hdr[16:20] u32 version | hdr[20:28] u64 | hdr[28:32] u32 |
+  hdr[32:40] u64 | hdr[40:72] (32 B for version 1; 40 B for version 2) | the item stream after the header )[0:16].
+  Mode 1 writes it, mode 0 compares (16 bytes). Verified against op1/op3/op4 captures: SHA-256 matches exactly.
+  Unkeyed: an integrity checksum, so the SEP model can produce correct replies without any Apple secret.
+## r41a hypothesis
+The sepOS model answers sks op 1 (negotiate) in the codec: header = the request's header (same ids/nonce), status 0,
+u64 = 1 (the model's keystore protocol version — the model speaks v1, the lowest version the kernel accepts), empty
+buffer, checksum recomputed; reply written to EP 8's OOL out-buffer, frame byte 3 = 0, bytes 6–7 = reply length.
+Every other op keeps the r38 framing-only reply (one change at a time).
+Predicted signature: "failed to negotiate, defaulting to v1" no longer printed; "failed to create refkey" still
+printed (op 2 unchanged); the MKB stop otherwise unchanged.
+## r41a verdict — MET
+Console: "AppleSEPKeyStore:6041:17: negotiated to ipc header theirs:v1, ours:v2 -> negotiated:v1" (was "failed to
+negotiate, defaulting to v1"). The kernel decoded the model's reply and accepted its checksum. "failed to create
+refkey -536870212" unchanged (op 2 still framing-only), MKB stop unchanged — as predicted. runs/sks2.txt.
+## r41 next (A12, refkey) — notes for the next session
+Refkey create = 0x…9060bcc -> 0x…9052914(handle -1, cb 13, kt 4, 0, 0, &out): builds a DER dict {cb, kt, oo} and
+sends it (0x…9052bac); on success the reply blob becomes the refkey object (ptr/len at obj+0/+8, handle at +40) and is
+DER-parsed (0x…9052a68, 0x…9052a84). Requests op3 (0x8c) and op4 (0x6c) carry that dict:
+31 1b 30 07 0c 02 "cb" 02 01 0d 30 07 0c 02 "kt" 02 01 04 30 07 0c 02 "oo" … after [u32 0xffffffff][u32 3][u32 0x1d].
+The item layout after the u64 differs per op (op1: empty buffer; op2: len 0x40c; op3: ffffffff, 3, 0x1d + DER) —
+decode the buffer item writer (codec +1512 = 0x…907bc50) before modelling the op-3 reply. Op 2 (0x470) is not refkey.

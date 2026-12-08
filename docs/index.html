@@ -4097,6 +4097,26 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
 // (param = endpoint id, data = name, first character in the most significant byte; the kernel
 // exposes nub "sep-endpoint,<name>"), opcode 1 advertise_ep_ools (param = id, data bytes =
 // ool in min/max, out min/max pages). cfg.endpoints (pack data) lists what sepOS advertises.
+// SHA-256 (FIPS 180-4), synchronous, for the SEP model's keystore codec checksum (Node and the page alike).
+function sha256(msg) {
+  const K = new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+  const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  const n = msg.length, tot = ((n + 9 + 63) >> 6) << 6, b = new Uint8Array(tot); b.set(msg); b[n] = 0x80;
+  const dv = new DataView(b.buffer); dv.setUint32(tot - 4, (n * 8) >>> 0); dv.setUint32(tot - 8, Math.floor(n / 0x20000000));
+  const w = new Uint32Array(64), r = (x, k) => (x >>> k) | (x << (32 - k));
+  for (let o = 0; o < tot; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+    for (let i = 16; i < 64; i++) { const a = w[i - 15], c = w[i - 2]; w[i] = (w[i - 16] + (r(a, 7) ^ r(a, 18) ^ (a >>> 3)) + w[i - 7] + (r(c, 17) ^ r(c, 19) ^ (c >>> 10))) >>> 0; }
+    let [a, bb, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0, t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = bb; bb = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] += a; H[1] += bb; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+  }
+  const out = new Uint8Array(32), od = new DataView(out.buffer); for (let i = 0; i < 8; i++) od.setUint32(i * 4, H[i]); return out;
+}
+
 function sepOS(cfg, lg, m, pack) {
   const st = { advertised: false, rom: { status: 1, img4: null } };
   // The model's own state, for the page (HANDOFF-DEBUG-CORE §5). Only what this model actually knows: it has no keybag
@@ -4195,13 +4215,43 @@ function sepOS(cfg, lg, m, pack) {
   }
   const oolPA = (ep, which) => { const o = st.ool[ep] || {}; const pg = o[which]; return pg === undefined ? null : dartPA(BigInt(pg) << 12n); };
   // sks (EP 8, AppleSEPKeyStore): the request record is in the endpoint's OOL in-buffer (AP -> SEP), the response goes
-  // to its OOL out-buffer. Exploratory model: log the request header, echo the frame.
+  // to its OOL out-buffer. Wire codec (r41, kernel 0x…907b548): [u32 0x50][80-byte header][u32 status][u64][u32 len +
+  // data, 4-aligned]. Header[0:16] = SHA-256(hdr[16:40] fields | hdr[40:72] (v1) | item stream)[0:16] (0x…907ca34).
+  const rdBytes = (pa, n) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = Number(m.readPhys(pa + BigInt(i), 1)); return b; };
+  const wrBytes = (pa, b) => { for (let i = 0; i < b.length; i++) m.writePhys(pa + BigInt(i), BigInt(b[i]), 1); };
+  const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+  function sksDecode(b) {      // request stream -> { hdr, status, u64, buf } (null if malformed)
+    if (b.length < 88 || u32(b, 0) !== 0x50) return null;
+    const hdr = b.slice(4, 84), status = u32(b, 84); if (status) return { hdr, status };
+    if (b.length < 100) return null;
+    const lo = BigInt(u32(b, 88)), hi = BigInt(u32(b, 92)), len = u32(b, 96);
+    return { hdr, status, u64: lo | (hi << 32n), buf: b.slice(100, 100 + len) };
+  }
+  function sksEncode(hdrIn, status, u64, buf) {   // reply stream, checksum recomputed over the reply's own items
+    buf = buf || new Uint8Array(0); const pad = (buf.length + 3) & ~3;
+    const out = new Uint8Array(4 + 80 + 4 + (status ? 0 : 8 + 4 + pad)), dv = new DataView(out.buffer);
+    dv.setUint32(0, 0x50, true); out.set(hdrIn.subarray(0, 80), 4); dv.setUint32(84, status >>> 0, true);
+    if (!status) { dv.setBigUint64(88, BigInt.asUintN(64, BigInt(u64)), true); dv.setUint32(96, buf.length, true); out.set(buf, 100); }
+    const h = out.subarray(4, 84), ver = u32(h, 16);
+    const msg = new Uint8Array(24 + (ver === 2 ? 40 : 32) + (out.length - 84));
+    msg.set(h.subarray(16, 40), 0); msg.set(h.subarray(40, 40 + (ver === 2 ? 40 : 32)), 24); msg.set(out.subarray(84), 24 + (ver === 2 ? 40 : 32));
+    h.set(sha256(msg).subarray(0, 16), 0);
+    return out;
+  }
   function sks(op, param, data, tag, push) {
     const pa = oolPA(8, 'inAddr'); const words = [];
     if (pa) for (let i = 0n; i < 0x180n; i += 4n) words.push(m.readPhys(pa + i, 4).toString(16));
     L('sks', op, param, data.toString(16), tag, pa ? pa.toString(16) : '-', words.join(' '));
     const ep = state.endpoints.find(x => x.id === 8); if (ep) { ep.requests++; if (ep.state !== 'active') { ep.state = 'active'; coreEvent('sep', 'first keystore (sks) request'); } }
-    state.session.kind = 'sks (framing-only echo replies)'; state.lastSks = 'op ' + op + ' tag ' + tag + ' echoed, no payload';
+    const reqLen = (data >>> 16) & 0xFFFF, req = pa && reqLen ? sksDecode(rdBytes(pa, reqLen)) : null, outPa = oolPA(8, 'outAddr');
+    // op 1 (negotiate, 0x…905edcc): the model's keystore protocol version is 1. Other ops: framing-only reply (r38).
+    if (op === 1 && req && outPa) {
+      const rep = sksEncode(req.hdr, 0, 1n, null); wrBytes(outPa, rep);
+      L('sks-reply', op, 'status 0', 'version 1', rep.length);
+      state.lastSks = 'op 1 negotiate -> version 1'; state.session.kind = 'sks v1';
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
+    state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
     const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }
   const fn = (msg, ep, push, pushLater) => {
