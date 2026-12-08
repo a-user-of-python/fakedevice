@@ -31,6 +31,9 @@ pub trait Host {
     fn mmio_write(&mut self, _addr: u64, _val: u64, _size: u32) {}
     /// The interrupt line after a device callback (devices may raise or drop it there).
     fn irq_pin(&mut self) -> Option<bool> { None }
+    /// Compiles a JIT module (jit.rs) into the core's function table; returns its index (0 = no JIT).
+    /// `reuse` is a freed index the host may overwrite instead of growing the table.
+    fn jit(&mut self, _wasm: &[u8], _reuse: u32) -> u32 { 0 }
 }
 
 pub struct NullHost;
@@ -38,9 +41,12 @@ impl Host for NullHost {}
 
 type Page = Box<[u8; 4096]>;
 
-const VC: usize = 256;
+pub(crate) const VC: usize = 256;
 #[derive(Clone, Copy)]
 struct VEnt { tag: u64, ep: u32, ptr: *mut u8 }
+pub(crate) const VENT_TAG: u32 = std::mem::offset_of!(VEnt, tag) as u32;
+pub(crate) const VENT_EP: u32 = std::mem::offset_of!(VEnt, ep) as u32;
+pub(crate) const VENT_PTR: u32 = std::mem::offset_of!(VEnt, ptr) as u32;
 impl VEnt { const EMPTY: VEnt = VEnt { tag: u64::MAX, ep: 0, ptr: std::ptr::null_mut() }; }
 #[inline(always)]
 fn vslot(va: u64) -> usize { ((va >> 12) ^ (va >> 20)) as usize & (VC - 1) }
@@ -78,7 +84,7 @@ pub struct Machine {
     pub icount: u64,
     pub status: Status,
     pub last_insn: u32,
-    pub sysregs: HashMap<u32, u64>,
+    pub sysregs: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
     pub uart_rx: std::collections::VecDeque<u8>,
     pages: HashMap<u64, Page, BuildHasherDefault<PageHasher>>,
     // Direct-mapped cache of page pointers (key = PA >> 12). Boxes never move and are
@@ -100,7 +106,7 @@ pub struct Machine {
     pub tpi: u64,
     pub mmu_on: bool,
     pub in_gl: bool,
-    pub gxf_bank: HashMap<u32, u64>,
+    pub gxf_bank: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
     pub gxf_enters: u64,
     pub exc_count: u64,
     pub async_count: u64,
@@ -129,6 +135,10 @@ pub struct Machine {
     /// so every such write passes note_write(), which bumps `code_epoch` (all blocks stale).
     pub(crate) code_pages: std::collections::HashSet<usize, BuildHasherDefault<PageHasher>>,
     pub(crate) code_epoch: u32,
+    /// Block JIT (wasm only; set through state 15). Freed function-table slots are reused.
+    pub jit_on: bool,
+    pub(crate) jit_free: Vec<u32>,
+    pub(crate) regions: Box<[fast::Region]>,
     pub(crate) blocks: Box<[fast::Blk]>,
     pub(crate) tlb_live: bool,
 }
@@ -206,18 +216,18 @@ impl Machine {
         Machine {
             r: [0; 34], vr: [0; 32], pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
             status: Status::Ready, last_insn: 0,
-            sysregs: HashMap::new(), uart_rx: Default::default(),
+            sysregs: HashMap::default(), uart_rx: Default::default(),
             pages: HashMap::default(), pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
             sp_alt: 0, spsel: 1, cur_el: 1, daif: 0x3C0, irq_pin: false, idle_skip: 0,
             fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, mmu_on: false, in_gl: false,
-            gxf_bank: HashMap::new(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
+            gxf_bank: HashMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
             idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
             tlb_live: false,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1,
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
@@ -265,6 +275,8 @@ impl Machine {
             for e in self.vwc.iter_mut() { if e.ptr == p { *e = VEnt::EMPTY; } }
         }
     }
+    pub(crate) fn vrc_ptr(&self) -> *const u8 { self.vrc.as_ptr() as *const u8 }
+    pub(crate) fn vwc_ptr(&self) -> *const u8 { self.vwc.as_ptr() as *const u8 }
     pub(crate) fn bump_mem_epoch(&mut self) {
         self.mem_epoch = self.mem_epoch.wrapping_add(1);
         if self.mem_epoch == 0 { self.vrc.fill(VEnt::EMPTY); self.vwc.fill(VEnt::EMPTY); self.vfc.fill(VEnt::EMPTY); self.mem_epoch = 1; }
@@ -1253,6 +1265,7 @@ fn js_bigint_of_double(d: f64) -> u64 {
 pub mod wasm_api;
 mod simd;
 mod fast;
+mod jit;
 #[cfg(feature = "prof")]
 pub mod prof;
 pub mod sys;

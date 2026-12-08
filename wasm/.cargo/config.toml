@@ -1,0 +1,3 @@
+[target.wasm32-unknown-unknown]
+# The block JIT installs compiled functions in the core's own function table (jit.rs).
+rustflags = ["-C", "link-arg=--export-table", "-C", "link-arg=--growable-table"]

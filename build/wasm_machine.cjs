@@ -49,10 +49,23 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     host_mmio_read: (a, s) => i64(mmioRead(u(a), s)),
     host_mmio_write: (a, v, s) => mmioWrite(u(a), u(v), s),
     host_irq_pin: () => (irqPin ? 1 : 0),
+    host_jit: (ptr, len, reuse) => jitInstall(ptr, len, reuse),
   } });
   const e = instance.exports;
+  // Block JIT (wasm/src/jit.rs): each compiled block is a tiny module over the core's memory,
+  // installed in the core's function table; the core calls it by index. Off unless KJIT=1.
+  const table = e.__indirect_function_table;
+  let jitCompiled = 0;
+  function jitInstall(ptr, len, reuse) {
+    const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr, len).slice());
+    const f = new WebAssembly.Instance(mod, { env: { mem: e.memory } }).exports.f;
+    const idx = reuse || table.grow(1);
+    table.set(idx, f); jitCompiled++;
+    return idx;
+  }
   e.krnl_reset();
   e.krnl_set_state(13, 1n);
+  if (process.env.KJIT === '1') e.krnl_set_state(15, 1n);   // page JIT is opt-in (KJIT=1): slower than the interpreter so far
   const isRam = a => a >= DRAM_BASE && a < DRAM_END;
   const sizeMask = s => (s >= 8 ? M64 : (1n << BigInt(8 * s)) - 1n);
   const sysKey = str => { const [a, b, c, d, f] = String(str).split(",").map(Number); return (a << 14) | (b << 11) | (c << 7) | (d << 3) | f; };
@@ -116,7 +129,8 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     setIrqPin(b) { irqPin = !!b; e.krnl_set_state(6, irqPin ? 1n : 0n); },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },
-    setJit() {},
+    setJit() {},                                  // emu.js's own JIT switch; ours is KJIT
+    get jitCompiled() { return jitCompiled; },
     run(max) {
       const s = this.status;
       if (s !== "ready") return s;
