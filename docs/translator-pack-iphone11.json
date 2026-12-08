@@ -854,7 +854,7 @@
     "kernelVirtBase": "0xFFFFFFF007004000",
     "memSize": "0x100000000",
     "pageSize": "0x4000",
-    "anchorGap": "0x1000000"
+    "anchorGap": "0x804000"
   },
   "packVersion": 1,
   "soc": "t8030",
@@ -3712,10 +3712,14 @@
       61,
       62,
       63
-    ]
+    ],
+    "rom": {
+      "note": "r23: SEPROM behavioural model. The SEP is not RTKit: no HELLO; every AP message goes to the ROM model (devices.js sepRom). replies: AP bootstrap opcode -> SEP->AP messages, decoded from AppleSEPBooter::_bootAction; empty until the AP's command stream is observed.",
+      "replies": {}
+    }
   },
   "sepFirmware": {
-    "note": "r19: real iBoot preloads the SEP firmware (sep-firmware.n104.RELEASE.im4p) and publishes /chosen/memory-map/SEPFW + /chosen/sepfw-load-at-boot=1; the kernel's AppleSEPFirmware::fromPreload maps it to the SEP and AppleSEPBooter boots it through the SEPROM. The bytes are Apple's and are supplied at boot by the host (never in the pack); they sit in the EXTRADATA anchor gap gapOffset bytes above the trust cache. anchorGap widened 0x200000 -> 0x1000000 to hold them.",
-    "gapOffset": "0x100000"
+    "note": "r19: real iBoot preloads the SEP firmware (sep-firmware.n104.RELEASE.im4p) and publishes /chosen/memory-map/SEPFW + /chosen/sepfw-load-at-boot=1; the kernel's AppleSEPFirmware::fromPreload maps it to the SEP and AppleSEPBooter boots it through the SEPROM. The bytes are Apple's and are supplied at boot by the host (never in the pack); they sit in the EXTRADATA anchor gap gapOffset bytes above the trust cache. anchorGap widened 0x200000 -> 0x804000 (r22): the kernel hands DRAM 0x800000000-0x800800000 to IOP buffers (RTBuddy visible memory), so TC+SEPFW must start at 0x800800000; SEPFW follows the TC at gapOffset and ends below kernelPhysBase to hold them.",
+    "gapOffset": "0x10000"
   }
 }

@@ -666,3 +666,28 @@ Fast iteration: snap-b12-*.gz (fresh boot with ISAR0, current overlay) every 500
 Finding: AppleSEPManager boots the SEP itself. AppleSEPBooter::bootSEP drives a SEPROM bootstrap protocol on EP_BOOTSTRAP (status check 1 → BootTz0 → status check 2 → LoadSEPART from xART → IMG4 → "SEP booting"). The firmware comes from AppleSEPFirmware::fromPreload, i.e. /chosen/memory-map "SEPFW", gated by chosen/sepfw-load-at-boot (=1 in the real N104AP ADT). Our fake iBoot published neither, so the manager registered with no SEP ever booted, and the boot idles (state at end of 2026-12-08 session). The kernel does not parse the image; it maps it to the SEP.
 Change (environment only): the fake iBoot preloads the real sep-firmware.n104.RELEASE.im4p (from Apple's IPSW; local only under rootfs/sep/, never committed) into the anchor gap at TC + 0x100000 (anchorGap widened 0x200000 → 0x1000000; pack.sepFirmware), and publishes SEPFW + sepfw-load-at-boot=1.
 Predicted: the AP now sends EP_BOOTSTRAP messages to the SEP mailbox (SEND 0x8800 writes in the census). The model doesn't answer them yet, so expect a "SEP ROM timeout" / "status check 1 failed" style stop. That message gives the first opcode to model.
+
+## r19 verdict — NOT MET (new panic)
+b13: with anchorGap 0x1000000 the trust cache lands at PA 0x800004000; kernel panics "pmap_enter_options_internal: page locked down ... pa=0x800004000". AP never sent EP 0xFF traffic.
+
+## r20 hypothesis
+anchorGap 0xC00000 (TC at 0x800404000, SEPFW at 0x800504000, ends below kernel 0x801004000) removes the lockdown panic; AppleSEPBooter then sends EP_BOOTSTRAP (0xFF) commands to the SEP mailbox.
+
+## r20 verdict — NOT MET; root cause found
+b14 panics the same way at pa=0x800404000: RTBuddy maps the ANS firmware carveout (iopRegions iop-ans-nub, 0x800000000+0x800000 — traced via RTBuddyFirmwareBundle map, bundles 0x800000000/0x800400000 size 0x400000) and the widened gap put the PPL-locked trust cache inside it.
+
+## r21 hypothesis
+Move the ANS carveout to 0x818000000 (between SIO 0x810000000 and SEP 0x820000000); TC/SEPFW then sit in free DRAM below the kernel. No lockdown panic; AppleSEPBooter sends EP 0xFF bootstrap traffic.
+
+## r21 verdict — NOT MET; hypothesis wrong
+b15 panics identically. Bundle trace: the 0x800000000/0x800400000 (and 0x810000000/0x810400000) 4 MiB maps are NOT ADT region-base fills (built ADT has ANS 0x818000000) — the kernel itself hands DRAM 0x800000000-0x800800000 to IOP buffers. ANS move reverted.
+
+## r22 hypothesis
+anchorGap 0x804000 (TC at 0x800800000, above the IOP-buffer range, as the pre-r19 TC at 0x800E04000 was), SEPFW at TC+0x10000 ending 0x800FD8000 < kernel. Lockdown panic gone; AppleSEPBooter sends EP 0xFF traffic.
+
+## r22 verdict — MET (panic) / SEP still silent
+b16: no lockdown panic; boot reaches user space past 1G (root disk0s1s1, AppleSEPManager "registered", power state 0 -> 2). AP pops the RTKit HELLO from the SEP mailbox, enables the I2A irq (0x810c=0x20001) and waits.
+
+## r23 finding — cold boot never calls bootSEP
+bootSEP (0x...8c0edb4) has two callers: 0x...8c18680 (inside the IOHibernateState==2 wake routine 0x...8c18368, called from _setPowerState 0x...8c1ad04) and 0x...8c1afd4 (_setPowerState, only when +200 == 1; +200 is set from IOPMSystemSleepType in a virtual at 0x...8c1b7a0). Cold boot: +204 = 0 -> _setPowerState marks SEP on (state 2) and waits. So on cold boot this kernel expects iBoot to have booted sepOS already; the emulator must play a *running* sepOS on the mailbox (HANDOFF-V3 Part A), not the SEPROM. ROM-mode census (no HELLO, from 500M to 1.1G): AP sends nothing — it waits for sepOS to speak first.
+Tools: tools/bp_bt.cjs, fnstr.py, blxref.py, fn_trace.cjs, sep_rom_census.cjs.

@@ -152,6 +152,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   if (opts.helloAtReset !== false) push(T(1, (11n << 16n) | 11n), 0);       // pending HELLO (min 11, max 11)
   function ap2iop(msg, ep) {
     L('a2i', msg.toString(16), Number(ep));
+    if (opts.raw) { opts.onApp(msg, ep, push); return; }                      // SEP: not RTKit — the endpoint is byte 0 of the message itself
     if (ep !== 0n) { if (opts.onApp) opts.onApp(msg, ep, push); return; }   // app endpoints: the node's application model, if any
     const type = Number((msg >> 52n) & 0xFFn);
     if (type === 8) {                                                         // EPMAP reply (final): handshake complete
@@ -193,6 +194,24 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
     restore(s) { q.length = 0; q.push(...s.q); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
   };
   return dev;
+}
+
+// ---------------- SEP boot ROM (behavioural) ----------------
+// AppleSEPBooter talks to the SEPROM over the A7IOP mailbox with raw u64 messages:
+// byte0 = endpoint (0xFF = bootstrap), byte2 = opcode, byte3 = param, bits 63:32 = data.
+// rom.replies maps an AP opcode to the SEP->AP opcode(s) the ROM answers with (pack data,
+// decoded from AppleSEPBooter::_bootAction); unknown opcodes are logged and left unanswered.
+function sepRom(rom, lg) {
+  const st = { phase: 'rom' };
+  const mk = (ep, op, param, data) => (BigInt(data) << 32n) | (BigInt(param & 0xFF) << 24n) | (BigInt(op & 0xFF) << 16n) | BigInt(ep & 0xFF);
+  const fn = (msg, ep, push) => {
+    const e = Number(msg & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn), data = msg >> 32n;
+    lg.push(['a2i', e, op, param, data.toString(16)]); if (lg.length > 4096) lg.shift();
+    const r = e === 0xFF && rom.replies ? rom.replies[op] : null;
+    if (!r) return;
+    for (const x of r) { const out = mk(0xFF, x.op, x.param || 0, x.data ?? 0); lg.push(['i2a', 0xFF, x.op, x.param || 0, (x.data ?? 0).toString(16)]); push(out, 0); if (x.phase) st.phase = x.phase; }
+  };
+  fn.st = st; return fn;
 }
 
 // ---------------- NVMe controller (ANS2 NVMe block, ans reg window 3) ----------------
@@ -497,6 +516,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const r = nodeRegs(pack, cfg.node, armIoBase); if (!r) continue;
     const o = Object.assign({}, cfg);
     if (key === 'sio' && cfg.asio) o.onApp = sioApp();
+    if (key === 'sep' && cfg.rom) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepRom(cfg.rom, lg); o.appLog = lg; }
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
     out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;
