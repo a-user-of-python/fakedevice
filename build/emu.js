@@ -53,6 +53,7 @@ function createMachine(onUart, onLog, opts = {}) {
   // in only ~35M instructions, too little for BSD to publish IOBSD; a lower ratio gives the
   // kernel more instructions per unit of kernel time (WFI idle-skip still jumps sleeping waits).
   let tpi = BigInt(opts.ticksPerInsn || 41);
+  let idlePc = null, idleLoopSkips = 0;
   let daif = 0x3C0, irqPin = false, idleSkip = 0, fireAtVt = Infinity, asyncCount = 0;
   let cntvDeadline = null;                 // frontier 20: CNTV compare value (ticks) once TVAL/CVAL is written
   let pcRingIdx = 0;
@@ -2489,6 +2490,8 @@ function createMachine(onUart, onLog, opts = {}) {
     get lastException() { return lastExc; },
     get undefLog() { return undefLog; },
     get curEl() { return curEl; },
+    get idleLoopSkips() { return idleLoopSkips; },
+    setIdlePc(v) { idlePc = v === null || v === undefined ? null : BigInt(v); },
     regs: x,
     sysregs, readPhys, writePhys,
     step,
@@ -2506,6 +2509,10 @@ function createMachine(onUart, onLog, opts = {}) {
           if (!(daif & 0x40) && (icount + idleSkip) >= fireAtVt && deliverAsync("fiq")) { /* FIQ taken */ }
           else if (!(daif & 0x80) && irqPin) deliverAsync("irq");
         }
+        // Idle-loop head (pack.idleLoop): the kernel's idle thread polls its run queue instead of executing WFI
+        // (no platform idle handler); arriving here with a timer armed and nothing pending is treated exactly
+        // like WFI — emulated time advances to the timer deadline (idleSkip), no guest state is touched.
+        if (idlePc !== null && pc === idlePc && !irqPin && fireAtVt !== Infinity && (icount + idleSkip) < fireAtVt) { idleSkip = fireAtVt - icount; idleLoopSkips++; }
         if (jitOn) { const k = jitRun(); if (k > 0) { n += k; continue; } }
         if (!step()) break;
         n++;

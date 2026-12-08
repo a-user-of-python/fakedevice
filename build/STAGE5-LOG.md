@@ -695,3 +695,13 @@ Tools: tools/bp_bt.cjs, fnstr.py, blxref.py, fn_trace.cjs, sep_rom_census.cjs.
 ## r24 hypothesis — sepOS discovery
 Decoded AppleSEPDiscovery::_msgReceived: EP_DISCOVERY = 0xFD; byte2 opcode 0 = advertise_ep (byte3 id, bits 63:32 name, first char in MSB; nub "sep-endpoint,<name>" via template "sep-endpoint,xxxx", trailing spaces trimmed), opcode 1 = advertise_ep_ools. AppleSEPKeyStore matches "sep-endpoint,sks". Boot stalls after xART/Preboot mount (data volume needs the keybag) with zero AP->SEP sends.
 Prediction: sepOS model advertising sks (id 8) when the AP enables the mailbox -> the kernel exposes the sks nub, AppleSEPKeyStore attaches, sets OOL buffers and sends its first sks request(s) to EP 8 (logged). Resume from snap-b16-500m.
+
+## r24 verdict — PARTIAL
+sks advertised (2 discovery msgs consumed by the AP); AppleSEPDiscovery builds nub "sep-endpoint,sks" (name builder hit, x2=0x736b7320). Through 2.8G no AP->SEP send; the keystore's lazy endpoint lookup (0x...905e6d4: waitForMatchingService("sep-endpoint,sks")) never runs — nobody has asked the keystore anything yet.
+At 2.5G every thread is blocked: kernel samples are all the idle thread (0x...7acc6f8 loop, no WFI); user side is one launchd libdispatch worker polling gettimeofday (shared-cache slide 0x13d30000, tools/dsc_addr.py). Timer IRQ every ~1800 insns: emulated time only advances per instruction, so timed waits crawl.
+
+## r25 hypothesis — idle-loop time skip
+Treat the idle loop head (pack.idleLoop.pc) like WFI: skip emulated time to the timer deadline. Prediction from snap-r24-2500m: idleLoopSkips climbs, emulated time advances orders faster, launchd's timed wait expires and the boot moves past the Preboot mount (new console output and/or first keystore request).
+
+## r25 verdict — MET (time) / stall is not a timeout
+snap-r24-2500m -> 2.9G: 53,409 idle-loop skips; emulated time advanced 5.45e9 vtime (~909 s at 4 ticks/insn, 24 MHz) in 400M instructions (~13x). No new console output, no SEP traffic: launchd is blocked indefinitely, not on a timer. Idle skip kept (general speed-up).

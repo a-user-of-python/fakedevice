@@ -3732,5 +3732,9 @@
   "sepFirmware": {
     "note": "r19: real iBoot preloads the SEP firmware (sep-firmware.n104.RELEASE.im4p) and publishes /chosen/memory-map/SEPFW + /chosen/sepfw-load-at-boot=1; the kernel's AppleSEPFirmware::fromPreload maps it to the SEP and AppleSEPBooter boots it through the SEPROM. The bytes are Apple's and are supplied at boot by the host (never in the pack); they sit in the EXTRADATA anchor gap gapOffset bytes above the trust cache. anchorGap widened 0x200000 -> 0x804000 (r22): the kernel hands DRAM 0x800000000-0x800800000 to IOP buffers (RTBuddy visible memory), so TC+SEPFW must start at 0x800800000; SEPFW follows the TC at gapOffset and ends below kernelPhysBase to hold them.",
     "gapOffset": "0x10000"
+  },
+  "idleLoop": {
+    "note": "r25: the 18H17 kernel's idle thread polls its run queue in a loop (head 0x...7acc6f8, idle-thread stack only) instead of executing WFI, because no platform CPU-idle handler is present. The emulator treats arrival at this PC with a timer armed and no interrupt pending as WFI: emulated time advances to the timer deadline (idleSkip). Guest state untouched; kernel-build specific.",
+    "pc": "0xfffffff007acc6f8"
   }
 }
