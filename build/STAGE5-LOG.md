@@ -765,3 +765,7 @@ Full gate suite on this tree: test_emu, simd, simdx, mul, keytest, adtcheck, pac
 Author Hardware:/FactoryData/System/Library/Caches/com.apple.factorydata (restore-time). Prediction: mount-phase-2 completes; next boot task runs (keybag / keybagd --init).
 ## r36 verdict
 Confirmed: mount-phase-2, MSUEarlyBootTask, FIPS POST all pass. New stop: panic "SEP/OS failed to boot at stage 1 / Firmware type: SEPI / SEP state: 5" (caller 0xfffffff008c29d7c) after ROM 106 and AP EP 0xFE op 16 (shmbuf 0x7d8). Next: model booted-sepOS replies on EP 0xFE.
+## r37 hypothesis
+Control EP 0 rx (0x…8c0cd04): untagged op 21 = OS Active -> AppleSEPManager::notifyOSActive (state 5 -> 7, "SEP/OS is alive"). Model sends it after EP 0xFE op 16 (shmbuf). Prediction: no stage-1 panic; next stop is endpoint traffic (sks/keybag).
+## r37 verdict
+Confirmed: op 21 on EP 0 -> notifyOSActive; no stage-1 panic. Control EP 0 tagged requests (ops 2-5 OOL addr/size per endpoint, 20 security mode) now answered (reply copied over request; byte3 = status). FIPS POST completes, MKB_INIT, SEP EP 8 (sks) enabled. New stop: "sks timeout strike 0..19" — AppleSEPKeyStore's first command (EP 8 op 1, data 0x640000) gets no reply. Next: sks command model (OOL buffers via SEP DART).

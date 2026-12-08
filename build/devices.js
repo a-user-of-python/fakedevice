@@ -272,11 +272,29 @@ function sepOS(cfg, lg, m, pack) {
     if (op >= 3 && op <= 8) return reply(op + 100);
     L('rom-unknown-op', op);
   }
+  // Control endpoint (EP 0, AppleSEPControl): a tagged request is answered by one frame with the same tag; the
+  // kernel copies the reply over its request (0x…8c0d01c) and reads byte 3 as the status (0 = success) and the
+  // data word as the result. Ops 2/3 = OOL in/out address, 4/5 = OOL in/out size (param = endpoint, data =
+  // address page / bytes), 20 = get security mode. The per-endpoint buffers are kept as sepOS state.
+  st.ool = {};
+  function control(op, param, data, tag, push) {
+    let res = 0;
+    if (op >= 2 && op <= 5) { const o = st.ool[param] || (st.ool[param] = {}); o[['inAddr', 'outAddr', 'inSize', 'outSize'][op - 2]] = data; }
+    else if (op === 20) res = (cfg.securityMode ?? 1) & 0xFF;
+    else L('ctl-op', op, param, data.toString(16));
+    send(push, 0, op, 0, res, tag);
+  }
   const fn = (msg, ep, push) => {
     const e = Number(msg & 0xFFn), tag = Number((msg >> 8n) & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn);
     const data = Number(msg >> 32n);
     L('a2i', e, op, param, data.toString(16), 'tag', tag);
     if (e === 0xFF) rom(op, param, data, tag, push);
+    else if (e === 0 && tag) control(op, param, data, tag, push);
+    else if (e === 0xFE && op === 16) {
+      // EP_BOOTSTRAP op 16: the AP hands sepOS its shared buffer (data = page). Once sepOS has it, it reports
+      // "OS active" on the control endpoint: EP 0, untagged, opcode 21 (AppleSEPControl rx -> notifyOSActive).
+      st.shmbuf = data; if (st.rom.status === 3) { st.os = 'active'; send(push, 0, 21, 0, 0, 0); }
+    }
   };
   fn.onEnable = advertise; fn.st = st;
   return fn;
