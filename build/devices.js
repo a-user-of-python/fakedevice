@@ -306,7 +306,7 @@ function sepOS(cfg, lg, m, pack) {
   // to its OOL out-buffer. Exploratory model: log the request header, echo the frame.
   function sks(op, param, data, tag, push) {
     const pa = oolPA(8, 'inAddr'); const words = [];
-    if (pa) for (let i = 0n; i < 0x50n; i += 4n) words.push(m.readPhys(pa + i, 4).toString(16));
+    if (pa) for (let i = 0n; i < 0x180n; i += 4n) words.push(m.readPhys(pa + i, 4).toString(16));
     L('sks', op, param, data.toString(16), tag, pa ? pa.toString(16) : '-', words.join(' '));
     send(push, 8, op, 0, 0, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }
