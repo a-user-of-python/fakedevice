@@ -909,3 +909,14 @@ key in the bag plist — a property of an existing bag, not a way around the wip
 Remaining to build the keybag, in order: geometry values + checksum function (dynamic: one wasm breakpoint run) ->
 author a formatted area with a wipe locker -> MKB payload crypto (AES with the locker's key/IV) -> the AKS load-bag
 sks op and the bag the SEP model owns -> /private/var/keybags/systembag.kb.
+## r47 — authored effaceable area (hypothesis)
+Locker area decoded (parse 0x…904ed54, serialize 0x…904f20c): records `u16 0x4c6b, u16 len, u32 type_id, data`,
+list ends at type 'DONE' (0x444F4E45) or a bad magic; total must fit copySize-64 = 960. Bit 31 of type_id = protected.
+Geometry measured (eff_vals.cjs): unitSize 4096, copySize 1024 -> 4 copies. ops72+64 = standard CRC-32 (seed 0).
+tools/author_effaceable.py writes ns6 lba0: 4 whitened copies, minor 1, generation 1, lockers BAG1 + DONE.
+Prediction: the "unable to find content" line is replaced by a found-generation line and INIT started; MKB still
+stops at "tears in rain" (no systembag.kb yet). Falsified if the ERR line remains (crc/whitening wrong).
+Verdict r47: confirmed. Console: "[effaceable:INIT] found current generation, 1, in group 0" then "started" (ERR line
+gone). MKB_INIT unchanged: systembag.kb missing -> "tears in rain". The BAG1 key/IV are kept in runs/bag1.key
+(git-ignored) for authoring the keybag. Next: MKB payload AES (KBLoadLoadKeyBagFile 0x1953d5180 / loadWipeIDInfo),
+the AKS load-bag sks op, then systembag.kb.
