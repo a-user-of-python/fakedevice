@@ -5,182 +5,230 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Krnl11* — the real iOS kernel on a fake iPhone 11</title>
 <style>
-  :root { --bg:#0b0d12; --panel:#12151c; --panel2:#171b24; --line:#252b37; --text:#e6e9f0; --muted:#8d97aa;
-          --accent:#4c8dff; --ok:#3ecf8e; --warn:#f5b942; --bad:#ff6b6b; --mono:ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  :root { --bg:#0d1017; --panel:#141924; --panel2:#1a2030; --line:#262e3f; --text:#e4e8f1; --mute:#8b95a8; --dim:#5d6678;
+          --accent:#5b9dff; --ok:#3ecf8e; --warn:#f5b942; --bad:#ff6b6b; --cyan:#56d4f5; --mag:#c792ea;
+          --mono:ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
   * { box-sizing:border-box; }
-  body { background:var(--bg); color:var(--text); font-family:-apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; margin:0; line-height:1.5; font-size:15px; }
+  body { background:var(--bg); color:var(--text); font-family:-apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; margin:0; line-height:1.5; font-size:14px; }
   a { color:#7fb0ff; }
-  header.top { position:sticky; top:0; z-index:10; background:rgba(11,13,18,.92); backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
-  .top .in { max-width:1180px; margin:0 auto; padding:10px 20px; display:flex; align-items:center; gap:18px; }
-  .brand { font-weight:700; font-size:18px; letter-spacing:.2px; }
+  header.top { position:sticky; top:0; z-index:20; background:rgba(13,16,23,.94); backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  .top .in { display:flex; align-items:center; gap:4px; padding:6px 14px; white-space:nowrap; overflow-x:auto; }
+  .seg { padding:3px 10px; color:var(--mute); font-size:12px; }
+  .seg b { color:var(--text); font-family:var(--mono); font-weight:500; }
+  .brand { font-weight:700; font-size:16px; color:var(--text); margin-right:8px; }
   .brand span { color:var(--accent); }
-  nav a { color:var(--muted); text-decoration:none; font-size:14px; margin-right:14px; }
-  nav a:hover { color:var(--text); }
-  .pill { font-size:12px; padding:3px 9px; border-radius:999px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
-  .pill.live { color:var(--ok); border-color:#1f5b43; }
-  main { max-width:1180px; margin:0 auto; padding:24px 20px 60px; }
-  .hero h1 { font-size:30px; margin:6px 0 6px; letter-spacing:-.3px; }
-  .hero p { color:#c3c9d6; max-width:78ch; margin:0 0 6px; }
-  h2 { font-size:13px; text-transform:uppercase; letter-spacing:1.2px; color:var(--muted); margin:34px 0 12px; font-weight:600; }
-  .grid { display:grid; gap:12px; }
-  .g5 { grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); }
-  .g4 { grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); }
-  .g2 { grid-template-columns:repeat(auto-fit, minmax(380px, 1fr)); }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
-  .card h3 { margin:0 0 4px; font-size:14px; }
-  .card p { margin:0; color:var(--muted); font-size:13px; }
-  .stage .st { font-size:12px; font-weight:600; letter-spacing:.4px; }
-  .st.done { color:var(--ok); } .st.now { color:var(--warn); } .st.todo { color:var(--muted); }
-  .stat .k { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.8px; }
-  .stat .v { font-family:var(--mono); font-size:18px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:10px 0; }
-  button, a.btn { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 15px; font-size:14px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
-  button.secondary { background:#2a3140; }
-  button:hover, a.btn:hover { filter:brightness(1.1); }
-  button:disabled { opacity:.45; cursor:default; }
-  input[type=file] { font-size:13px; color:var(--muted); }
-  pre { background:#07090d; border:1px solid var(--line); border-radius:10px; padding:12px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-family:var(--mono); font-size:12.5px; margin:0; }
-  #uart { min-height:220px; max-height:420px; color:#9fe8a9; }
+  nav a { color:var(--mute); text-decoration:none; margin-right:12px; font-size:13px; } nav a:hover { color:var(--text); }
+  .pill { font-size:11px; padding:3px 10px; border-radius:999px; border:1px solid var(--line); color:var(--mute); font-weight:600; text-transform:uppercase; letter-spacing:.5px; }
+  .pill.live { color:var(--ok); border-color:#1f5b43; background:#0f2a1f; }
+  .pill.stop { color:var(--bad); border-color:#6b2a2a; background:#2a1212; }
+  main { padding:16px 18px 50px; max-width:1760px; margin:0 auto; }
+  .win { background:var(--panel); border:1px solid var(--line); border-radius:10px; margin:0 0 12px; display:flex; flex-direction:column; min-width:0; overflow:hidden; }
+  .win > .tt { display:flex; align-items:center; gap:10px; background:var(--panel2); border-bottom:1px solid var(--line); padding:6px 12px; color:var(--mute); font-size:12px; flex-wrap:wrap; }
+  .win > .tt .t { color:var(--text); font-weight:600; font-size:13px; }
+  .win > .tt .sp { flex:1; }
+  .win > .bd { padding:10px 14px; min-width:0; }
+  .cols { display:grid; gap:12px; grid-template-columns:minmax(0, 1.55fr) minmax(0, 1fr); }
+  .cols3 { display:grid; gap:12px; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); }
+  @media (max-width:1000px) { .cols { grid-template-columns:1fr; } }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:1.2px; color:var(--mute); margin:22px 0 8px; font-weight:600; }
+  p { margin:0 0 6px; }
+  .hero h1 { font-size:24px; margin:2px 0 4px; letter-spacing:-.3px; }
+  .hero .sub { color:var(--mute); font-size:13px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:6px 0; }
+  button, a.btn { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:7px 13px; font:inherit; font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
+  button:hover, a.btn:hover { filter:brightness(1.12); }
+  button.secondary { background:#2a3243; color:var(--text); }
+  button.mini { padding:2px 8px; font-size:11.5px; font-weight:500; background:#2a3243; color:var(--text); border-radius:5px; }
+  button:disabled { opacity:.4; cursor:default; }
+  input[type=file] { font-size:12px; color:var(--mute); }
+  input[type=text], input[type=search] { background:#0a0d13; color:var(--text); border:1px solid var(--line); border-radius:6px; font:inherit; font-size:12px; padding:3px 8px; }
+  label { color:var(--mute); cursor:pointer; font-size:12px; } input[type=checkbox] { accent-color:var(--accent); }
+  pre { background:#090c12; color:var(--text); padding:10px 12px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-family:var(--mono); font-size:12px; margin:0; border:0; }
+  #uart { height:520px; color:#b9f0c8; }
+  #uart .p { color:var(--bad); font-weight:700; } #uart .w { color:var(--warn); } #uart .k { color:var(--cyan); } #uart .h { background:#4a3c00; color:#fff; }
   #status { color:var(--warn); }
-  #log { max-height:260px; color:#b8c2d6; }
-  #bdout { min-height:140px; max-height:320px; color:#c9d6ff; }
-  #regs { max-height:420px; color:#c9d6ff; }
-  #dbgdev, #dbgexc { max-height:260px; color:#b8c2d6; }
-  #bdin { flex:1; min-width:220px; background:#07090d; color:#fff; border:1px solid var(--line); border-radius:8px; padding:9px; font-family:var(--mono); font-size:14px; }
-  code { background:#1b2029; padding:1px 5px; border-radius:4px; font-family:var(--mono); font-size:.92em; }
-  .small { color:var(--muted); font-size:13px; }
-  .ok { color:var(--ok); } .warn { color:var(--warn); }
-  #dropzone { border:1.5px dashed #344055; border-radius:12px; padding:14px; margin:10px 0; background:var(--panel); }
+  #log { max-height:380px; color:#b8c2d6; }
+  #bdout { height:320px; color:#c9d6ff; }
+  #bdout .in { color:var(--ok); } #bdout .er { color:var(--bad); }
+  #cpu { color:#c9d6ff; }
+  #cpu .ch { color:var(--warn); font-weight:600; } #cpu .l { color:var(--dim); } #cpu .v0 { color:#3c4456; }
+  #stack, #code { color:#c9d6ff; height:190px; }
+  #code .pc { background:#1b2b4a; color:#fff; }
+  #dbgdev, #dbgexc, #dbgsys, #dbgperf, #dbgev, #dbgmmio, #regs { max-height:420px; }
+  .dim { color:var(--dim); } .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .cy { color:var(--cyan); } .mg { color:var(--mag); }
+  .cmdline { display:flex; align-items:center; gap:8px; background:#090c12; border-top:1px solid var(--line); padding:6px 12px; }
+  .cmdline .ps { color:var(--ok); font-family:var(--mono); font-size:12px; }
+  #bdin { flex:1; min-width:120px; background:transparent; color:#fff; border:0; outline:0; font-family:var(--mono); font-size:13px; padding:3px 0; }
+  code { background:#1b2029; padding:1px 5px; border-radius:4px; font-family:var(--mono); font-size:.9em; }
+  .small { color:var(--mute); font-size:12px; }
+  #dropzone { border:1.5px dashed #344055; border-radius:10px; padding:10px 14px; margin:0 0 12px; background:var(--panel); }
   #dropzone.drag { border-color:var(--accent); background:#121a2a; }
-  .tabs { display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
-  .tabs button { background:#1b2029; color:var(--muted); font-weight:500; padding:6px 12px; }
+  .tabs { display:flex; gap:2px; flex-wrap:wrap; padding:4px; }
+  .tabs button { background:transparent; color:var(--mute); font-weight:500; padding:4px 11px; font-size:12px; }
   .tabs button.on { background:#25324a; color:var(--text); }
-  canvas#spark { width:100%; height:64px; display:block; }
-  ul.tl { list-style:none; padding:0; margin:0; border-left:2px solid var(--line); }
-  ul.tl li { position:relative; padding:0 0 12px 16px; color:#c3c9d6; font-size:14px; }
-  ul.tl li::before { content:""; position:absolute; left:-6px; top:7px; width:10px; height:10px; border-radius:50%; background:var(--accent); }
-  ul.tl li b.d { color:var(--text); display:inline-block; min-width:58px; }
-  footer { color:var(--muted); font-size:12.5px; border-top:1px solid var(--line); margin-top:40px; padding-top:16px; }
+  .tabs button:hover:not(.on) { background:#1d2534; }
+  canvas#spark { width:100%; height:70px; display:block; background:#090c12; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:1px; background:var(--line); border-bottom:1px solid var(--line); }
+  .stats::after { content:""; flex:1; background:var(--panel); grid-column:auto / -1; }
+  .stat { background:var(--panel); padding:7px 12px; }
+  .stat .k { display:block; color:var(--mute); font-size:10.5px; text-transform:uppercase; letter-spacing:.7px; }
+  .stat .v { display:block; font-family:var(--mono); font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  ul.boot { list-style:none; margin:0; padding:0; font-size:13px; }
+  ul.boot li { padding:3px 0; }
+  ul.boot .tag { display:inline-block; width:92px; font-size:11px; font-weight:700; letter-spacing:.4px; }
+  ul.tl { list-style:none; margin:0; padding:0; color:#c3c9d6; font-size:13px; }
+  ul.tl li { padding:2px 0 2px 60px; text-indent:-60px; }
+  ul.tl b.d { color:var(--accent); display:inline-block; width:60px; text-indent:0; }
+  details > summary { cursor:pointer; color:var(--mute); font-size:13px; }
+  footer { color:var(--mute); font-size:12px; border-top:1px solid var(--line); margin-top:30px; padding-top:14px; }
 </style>
+
 </head>
 <body>
 <header class="top"><div class="in">
   <div class="brand">Krnl11<span>*</span></div>
-  <nav><a href="#state">Boot state</a><a href="#setup">Setup</a><a href="#run">Run</a><a href="#debug">Debug</a><a href="#console">Backdoor</a><a href="https://github.com/a-user-of-python/fakedevice">Source</a></nav>
-  <div style="flex:1"></div>
   <span class="pill" id="runpill">idle</span>
+  <div class="seg">eng <b id="t_eng">—</b></div>
+  <div class="seg">ic <b id="t_ic">0</b></div>
+  <div class="seg">ips <b id="t_ips">—</b></div>
+  <div class="seg">pc <b id="t_pc">—</b></div>
+  <div class="seg">el <b id="t_el">—</b></div>
+  <div class="seg">disk <b id="t_disk">—</b></div>
+  <div class="seg"><nav><a href="#state">state</a><a href="#setup">setup</a><a href="#run">run</a><a href="#debug">debug</a><a href="#console">backdoor</a><a href="https://github.com/a-user-of-python/fakedevice">src</a></nav></div>
+  <div style="flex:1"></div>
+  <div class="seg" id="t_clock">--:--:--</div>
 </div></header>
 <main>
 <section class="hero">
-  <div class="small">iOS 14.8 (18H17) · iPhone 11 (t8030 / A13) · ARM64 interpreter + JIT in your browser</div>
+  <div class="sub">Darwin iPhone 20.6.0 xnu-7195.140.42~10/RELEASE_ARM64_T8030 · iOS 14.8 (18H17) · iPhone 11 (t8030 / A13) · ARM64 interpreter + JIT + WASM core, in your browser</div>
   <h1>The real iOS kernel, booting on a fake iPhone 11.</h1>
+  <details><summary>about</summary>
   <p>Apple's genuine <code>kernelcache</code> — not converted, not recompiled, not patched — executed
   instruction by instruction in this tab. A fake BootROM → LLB → iBoot chain hands it a device tree and
   emulated hardware (interrupt controller, power manager, storage processor, NVMe, AES, SMC, SEP mailbox),
-  the same handoffs a real iPhone makes.</p>
+  the same handoffs a real iPhone makes. Every panel below is live: registers, stack, code at PC, device
+  counters, disk reads, exceptions and the SEP/SMC firmware logs refresh while the machine runs.</p></details>
 </section>
 
-<h2 id="state">Where the boot stands</h2>
-<div class="grid g5">
-  <div class="card stage"><div class="st done">DONE</div><h3>Kernel boot</h3><p>XNU initializes fully and starts pid 1.</p></div>
-  <div class="card stage"><div class="st done">DONE</div><h3>Storage</h3><p>The emulator is the ANS2 storage processor; real NVMe queues serve the 14.8 root image.</p></div>
-  <div class="card stage"><div class="st done">DONE</div><h3>Root filesystem</h3><p>APFS mounts the System volume (disk0s1s1); copy-on-write overlay keeps the image pristine.</p></div>
-  <div class="card stage"><div class="st done">DONE</div><h3>Secure Enclave boot</h3><p>The SEP boot ROM model verifies a personalized firmware image, sepOS reports "alive", and the control, IOMMU and keystore channels work.</p></div>
-  <div class="card stage"><div class="st now">IN PROGRESS</div><h3>Keystore → keybag</h3><p>All volumes mount and the FIPS self-test passes; the keystore talks to the SEP model. Next wall: the system keybag (MKB_INIT).</p></div>
-  <div class="card stage"><div class="st todo">NEXT</div><h3>SpringBoard</h3><p>Daemons, then display, GPU and touch models, then the home screen.</p></div>
+<div class="cols3" style="margin-top:10px">
+<div class="win" id="state"><div class="tt"><span class="t">boot stages</span><span class="sp"></span><span></span></div><div class="bd">
+<ul class="boot">
+  <li><span class="tag ok">DONE</span> Kernel boot — XNU initializes fully and starts pid 1.</li>
+  <li><span class="tag ok">DONE</span> Storage — ANS2 storage processor; real NVMe queues serve the 14.8 root image.</li>
+  <li><span class="tag ok">DONE</span> Root filesystem — APFS mounts disk0s1s1; copy-on-write overlay keeps the image pristine.</li>
+  <li><span class="tag ok">DONE</span> Secure Enclave boot — SEP ROM model verifies firmware, sepOS alive, control/IOMMU/keystore channels.</li>
+  <li><span class="tag warn">IN PROGRESS</span> Keystore → keybag — volumes mount, FIPS passes; next wall: system keybag (MKB_INIT).</li>
+  <li><span class="tag dim">NEXT</span> SpringBoard — daemons, display, GPU, touch, home screen.</li>
+</ul></div></div>
+<div class="win"><div class="tt"><span class="t">changelog</span><span class="sp"></span><span></span></div><div class="bd" style="max-height:170px;overflow:auto">
+<ul class="tl">
+<li><b class="d">Dec 01</b> Full kernel boot: the kernel finishes starting and hands over to launchd.</li>
+<li><b class="d">Dec 04</b> Copy-on-write disk overlay — writes land in the overlay, the genuine image stays untouched.</li>
+<li><b class="d">Dec 06</b> A second boot adopts the first boot's writes; image byte-identical afterwards.</li>
+<li><b class="d">Dec 07</b> SEP manager registers. AES engine, GPT on the NVMe namespace, MDTS fix — mounts the System volume, execs launchd.</li>
+<li><b class="d">Dec 07</b> JIT cache-coherency bug behind launchd's SIGILL fixed.</li>
+<li><b class="d">Dec 08</b> Rust/WebAssembly CPU core: ~88 M insn/s, lockstep-checked against the JS core.</li>
+<li><b class="d">Dec 08</b> Userspace bring-up: gethostuuid, LDRSB/LDRSH sign-extension fix, Data/Baseband/Update/Hardware volumes mount.</li>
+<li><b class="d">Dec 08</b> SEP boots, keystore gets replies, FIPS self-test passes. Root disk read on demand from the dropped IPSW.</li>
+</ul></div></div>
 </div>
 
-<h2>Milestones</h2>
-<div class="card"><ul class="tl">
-<li><b class="d">Dec 1</b> Full kernel boot: the kernel finishes starting and hands over to launchd.</li>
-<li><b class="d">Dec 4</b> Copy-on-write disk overlay passes host tests — writes land in the overlay, the genuine image stays untouched.</li>
-<li><b class="d">Dec 6</b> Write mission closed: a second boot adopts the first boot's writes; image byte-identical afterwards.</li>
-<li><b class="d">Dec 7</b> SEP manager starts and registers. Headless Node harness rebuilt: AES engine model (self-test + FIFO), GUID partition table on the NVMe namespace, MDTS fix — the kernel finds <code>disk0s1s1</code>, mounts the System volume and execs launchd, which loads the dyld shared cache.</li>
-<li><b class="d">Dec 7</b> Found a JIT cache-coherency bug behind launchd's SIGILL: a refilled code page kept running a stale compiled block. Fixed.</li>
-<li><b class="d">Dec 8</b> Rust/WebAssembly CPU core: about 88 million instructions a second on the kernel, checked in lockstep against the JavaScript core.</li>
-<li><b class="d">Dec 8</b> Userspace bring-up: gethostuuid answered from the chip ID, a sign-extension bug in LDRSB/LDRSH fixed in both cores, and the Data, Baseband, Update and Hardware volumes mount.</li>
-<li><b class="d">Dec 8</b> The Secure Enclave boots: firmware verified by the boot ROM model, sepOS reports alive, the control channel and the SEP's IOMMU are modelled, and the keystore gets its replies. The FIPS self-test passes. Next: the system keybag.</li>
-</ul></div>
-
-<h2 id="setup">Setup — translator pack &amp; kernel</h2>
-<div class="grid g2">
-  <div class="card">
-    <h3>1 · Translator pack</h3>
-    <p>The whole fake machine as data (memory map, UART, CPUs, device tree, device models). Loaded automatically from this site.</p>
-    <p class="small" style="margin-top:8px">Pack: <span id="packstatus">loading…</span></p>
-    <p class="small">Import a different pack: <input type="file" id="packfile"></p>
-  </div>
-  <div class="card">
-    <h3>2 · Kernel (from Apple's IPSW)</h3>
-    <p>Apple's servers don't let pages reach inside the IPSW, so download it once and drop it below. The page unzips it, unwraps the IM4P,
-    LZFSE-decodes (Apple's decoder, WebAssembly) and checks the SHA-256 before booting. Nothing leaves your device.</p>
+<h2 id="setup">setup — translator pack &amp; kernel</h2>
+<div class="cols3">
+  <div class="win"><div class="tt"><span class="t">1 · translator pack</span></div><div class="bd">
+    <p class="dim">The whole fake machine as data (memory map, UART, CPUs, device tree, device models). Loaded automatically.</p>
+    <p>pack: <span id="packstatus">loading…</span></p>
+    <p class="small">import a different pack: <input type="file" id="packfile"></p>
+  </div></div>
+  <div class="win"><div class="tt"><span class="t">2 · kernel (from Apple's IPSW)</span></div><div class="bd">
+    <p class="dim">Download the IPSW once and drop it below. The page unzips it, unwraps the IM4P, LZFSE-decodes and checks the SHA-256. Nothing leaves your device.</p>
     <div class="row"><a class="btn" id="ipswlink" href="https://updates.cdn-apple.com/2021FallFCS/fullrestores/071-97929/2567B0BA-F9C0-4181-9D2B-E4535D65518B/iPhone11,8,iPhone12,1_14.8_18H17_Restore.ipsw">Download iOS 14.8 IPSW (≈6 GB)</a></div>
-    <p class="small">Kernel: <span id="kstatus">not loaded yet</span></p>
-  </div>
+    <p>kernel: <span id="kstatus">not loaded yet</span></p>
+  </div></div>
 </div>
 <div id="dropzone">
-  <div class="row"><input type="file" id="kfile"><span class="small">Drop the IPSW, a <code>kernelcache.release</code> (IM4P) or an extracted <code>kernelcache.raw</code> here.</span></div>
+  <div class="row" style="margin:0"><input type="file" id="kfile"><span class="small">drop the IPSW, a <code>kernelcache.release</code> (IM4P) or an extracted <code>kernelcache.raw</code> here</span></div>
 </div>
 
-<h2 id="run">Run</h2>
-<div class="card">
-  <div class="row" style="margin-top:0">
-    <button id="boot">Boot the kernel</button>
-    <button id="pause" class="secondary">Pause</button>
-    <button id="selftest" class="secondary">CPU self-test</button>
-    <label class="small"><input type="checkbox" id="fastbox" checked> Fast engine (WebAssembly)</label>
-    <label class="small"><input type="checkbox" id="jitbox" checked> JIT (JavaScript engine only)</label>
-    <span class="small">Self-test runs a tiny built-in ARM64 program — no files needed.</span>
+<h2 id="run">run</h2>
+<div class="win"><div class="tt"><span class="t">control</span><span class="sp"></span>
+    <label><input type="checkbox" id="fastbox" checked> fast engine (wasm)</label>
+    <label><input type="checkbox" id="jitbox" checked> jit (js engine)</label></div>
+  <div class="bd" style="padding:6px 10px">
+  <div class="row" style="margin:0">
+    <button id="boot">▶ boot kernel</button>
+    <button id="pause" class="secondary">❚❚ pause</button>
+    <button id="resumebtn" class="secondary">↻ resume</button>
+    <button id="step1" class="secondary">step 1</button>
+    <button id="step1k" class="secondary">step 1k</button>
+    <button id="selftest" class="secondary">cpu self-test</button>
+    <span class="small">self-test runs a tiny built-in ARM64 program — no files needed.</span>
+  </div></div>
+  <div class="stats">
+    <div class="stat"><span class="k">state</span><span class="v" id="s_state">—</span></div>
+    <div class="stat"><span class="k">instructions</span><span class="v" id="s_ic">0</span></div>
+    <div class="stat"><span class="k">speed</span><span class="v" id="s_ips">—</span></div>
+    <div class="stat"><span class="k">avg speed</span><span class="v" id="s_avg">—</span></div>
+    <div class="stat"><span class="k">wall time</span><span class="v" id="s_time">0 s</span></div>
+    <div class="stat"><span class="k">pc</span><span class="v" id="s_pc">—</span></div>
+    <div class="stat"><span class="k">sp</span><span class="v" id="s_sp">—</span></div>
+    <div class="stat"><span class="k">el·mmu·daif</span><span class="v" id="s_el">—</span></div>
+    <div class="stat"><span class="k">nzcv</span><span class="v" id="s_nzcv">—</span></div>
+    <div class="stat"><span class="k">exc·irq</span><span class="v" id="s_exc">—</span></div>
+    <div class="stat"><span class="k">jit blk·hit</span><span class="v" id="s_jit">—</span></div>
+    <div class="stat"><span class="k">idle skips</span><span class="v" id="s_idle">—</span></div>
+    <div class="stat"><span class="k">vtime</span><span class="v" id="s_vt">—</span></div>
+    <div class="stat"><span class="k">uart bytes</span><span class="v" id="s_uart">0</span></div>
+    <div class="stat"><span class="k">uart lines</span><span class="v" id="s_lines">0</span></div>
+    <div class="stat"><span class="k">undef insns</span><span class="v" id="s_undef">0</span></div>
+    <div class="stat"><span class="k">devices</span><span class="v" id="s_dev">—</span></div>
+    <div class="stat"><span class="k">disk r·w</span><span class="v" id="s_disk">—</span></div>
+    <div class="stat"><span class="k">host mem</span><span class="v" id="s_mem">—</span></div>
+    <div class="stat"><span class="k">panic</span><span class="v" id="s_panic">none</span></div>
   </div>
-  <div class="grid g4" style="margin-top:6px">
-    <div class="stat"><div class="k">State</div><div class="v" id="s_state">—</div></div>
-    <div class="stat"><div class="k">Instructions</div><div class="v" id="s_ic">0</div></div>
-    <div class="stat"><div class="k">Speed</div><div class="v" id="s_ips">—</div></div>
-    <div class="stat"><div class="k">Wall time</div><div class="v" id="s_time">0 s</div></div>
-    <div class="stat"><div class="k">PC</div><div class="v" id="s_pc">—</div></div>
-    <div class="stat"><div class="k">EL · MMU · DAIF</div><div class="v" id="s_el">—</div></div>
-    <div class="stat"><div class="k">Exceptions · IRQs</div><div class="v" id="s_exc">—</div></div>
-    <div class="stat"><div class="k">JIT blocks · hit</div><div class="v" id="s_jit">—</div></div>
-    <div class="stat"><div class="k">UART bytes</div><div class="v" id="s_uart">0</div></div>
-    <div class="stat"><div class="k">Undefined insns</div><div class="v" id="s_undef">0</div></div>
-    <div class="stat"><div class="k">Devices</div><div class="v" id="s_dev">—</div></div>
-    <div class="stat"><div class="k">Panic</div><div class="v" id="s_panic">none</div></div>
-  </div>
-  <canvas id="spark" width="1100" height="64" style="margin-top:10px"></canvas>
-  <div class="small">Throughput (million instructions / s), last 120 samples.</div>
+  <canvas id="spark" width="1600" height="70"></canvas>
 </div>
 
-<h2>Serial output — the fake phone's UART</h2>
-<pre id="uart"></pre>
+<div class="cols">
+  <div class="win"><div class="tt"><span class="t">Serial console (UART0)</span><span class="sp"></span>
+      <input type="search" id="ufilter" placeholder="grep…" size="14">
+      <label><input type="checkbox" id="ufollow" checked> follow</label>
+      <label><input type="checkbox" id="ucolor" checked> color</label>
+      <button class="mini" id="ucopy">copy</button><button class="mini" id="usave">save</button><button class="mini" id="uclear">clear</button></div>
+    <pre id="uart"></pre></div>
+  <div>
+    <div class="win"><div class="tt"><span class="t">cpu0</span><span class="sp"></span><span class="small">changed since last refresh in <span class="warn">amber</span></span></div>
+      <pre id="cpu">—</pre></div>
+    <div class="win"><div class="tt"><span class="t">code @ pc</span><span class="sp"></span><span class="small">insn words, ▶ = pc</span></div>
+      <pre id="code">—</pre></div>
+    <div class="win"><div class="tt"><span class="t">stack @ sp</span><span class="sp"></span><span class="small">qwords</span></div>
+      <pre id="stack">—</pre></div>
+  </div>
+</div>
 
-<h2 id="debug">Debug</h2>
-<div class="card">
+<h2 id="debug">debug</h2>
+<div class="win"><div class="tt" style="padding:0">
   <div class="tabs" id="dbgtabs">
-    <button data-t="status" class="on">Status</button><button data-t="regs">Registers</button><button data-t="exc">Exceptions</button><button data-t="dev">MMIO / devices</button><button data-t="log">Machine log</button>
-  </div>
+    <button data-t="status" class="on">status</button><button data-t="regs">registers</button><button data-t="sys">sysregs</button><button data-t="exc">exceptions</button><button data-t="dev">devices</button><button data-t="mmio">mmio heat</button><button data-t="perf">perf</button><button data-t="ev">events</button><button data-t="log">machine log</button>
+  </div><span class="sp" style="flex:1"></span><button class="mini" id="dbgsnap" style="margin-right:6px">snapshot → clipboard</button></div>
   <pre id="status" data-p="status">No machine yet. Run the self-test or boot the kernel.</pre>
   <pre id="regs" data-p="regs" hidden>—</pre>
+  <pre id="dbgsys" data-p="sys" hidden>—</pre>
   <pre id="dbgexc" data-p="exc" hidden>—</pre>
   <pre id="dbgdev" data-p="dev" hidden>—</pre>
+  <pre id="dbgmmio" data-p="mmio" hidden>—</pre>
+  <pre id="dbgperf" data-p="perf" hidden>—</pre>
+  <pre id="dbgev" data-p="ev" hidden>—</pre>
   <pre id="log" data-p="log" hidden></pre>
 </div>
 
-<h2 id="console">Backdoor console</h2>
-<div class="card">
+<h2 id="console">backdoor console</h2>
+<div class="win"><div class="tt"><span class="t">Backdoor</span><span class="sp"></span><span class="small">↑/↓ history · tab completes · <code>window.fakedevice</code> in devtools</span></div>
 <pre id="bdout">Backdoor ready. Type "help" and press Enter.
 All numbers are hex. peek/poke go through the kernel's page tables (what the
-kernel sees); peekp/pokep touch raw physical memory.</pre>
-<div class="row">
-  <input id="bdin" type="text" placeholder="help" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <button id="bdrun">Run command</button>
-</div>
-<p class="small">Commands: <code>help</code> · <code>status</code> · <code>regs</code> ·
-<code>sysregs</code> · <code>peek &lt;addr&gt; [len]</code> · <code>peekp &lt;addr&gt; [len]</code> ·
-<code>poke &lt;addr&gt; &lt;hexbytes&gt;</code> · <code>pokep &lt;addr&gt; &lt;hexbytes&gt;</code> ·
-<code>setreg &lt;x0..x30|sp|pc&gt; &lt;value&gt;</code> · <code>bp &lt;addr&gt;</code> ·
-<code>bplist</code> · <code>bpclear</code> · <code>step [n]</code> · <code>run [n]</code> ·
-<code>patch &lt;addr&gt; &lt;instruction-word&gt;</code> · <code>mmio</code> ·
-<code>uartin &lt;text&gt;</code> · <code>lastpc</code>. The machine is also <code>window.fakedevice</code> in the JS console.</p>
+kernel sees); peekp/pokep touch raw physical memory.
+</pre>
+<div class="cmdline"><span class="ps">(fdbg)</span><input id="bdin" type="text" placeholder="help" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="bdrun" class="mini">⏎</button></div>
 </div>
 
 <footer>
@@ -4971,7 +5019,7 @@ var IPSW_URL = "https://updates.cdn-apple.com/2021FallFCS/fullrestores/071-97929
 var EXPECTED_KERNEL_SHA256 = "2bf684f41f79bd309e70398b6116eb2054e217892daa52e919bdfd7634e4f246";
 var loadedPack = null;
 var currentKernel = null;
-function setupLog(s) { logEl.textContent += "[setup] " + s + "\n"; }
+function setupLog(s) { logEl.textContent += "[setup] " + s + "\n"; if (typeof ev === "function") ev("setup: " + s, "cy"); }
 function sha256Hex(bytes) {
   return crypto.subtle.digest("SHA-256", bytes).then(function (h) {
     return Array.from(new Uint8Array(h)).map(function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
@@ -5055,35 +5103,71 @@ async function autoAcquire() {
   }
 }
 
-// ---------------- machine UI (from the stage pages) ----------------
+// ---------------- machine UI ----------------
 var TEST_B64 = "AKSm0kAAwPKhAgAQIhRAOGIAADQCIAC5/f//FwMAgNIkAIDSYwAEi4QEAJGfLADxq///VEUBgNJmCMWax4wFm8bAABEGIAC558AAEQcgALlCAYBSAiAAuQAAQNR0ZXN0CgA=";
 var machine = null;
 var running = false;
 var uartEl = document.getElementById('uart');
 var logEl = document.getElementById('log');
 var bdEl = document.getElementById('bdout');
-
-function bd(s) { bdEl.textContent += s + "\n"; bdEl.scrollTop = bdEl.scrollHeight; }
+var events = [], evT0 = performance.now();
+function ev(s, cls) {
+  var t = ((performance.now() - evT0) / 1000).toFixed(3);
+  events.push([t, s, cls || ""]); if (events.length > 2000) events.shift();
+  if (dbgTab === "ev") renderEvents();
+}
+function bd(s) { bdEl.textContent += s + "\n"; if (bdEl.textContent.length > 300000) bdEl.textContent = bdEl.textContent.slice(-200000); bdEl.scrollTop = bdEl.scrollHeight; }
 function hex(v) { return "0x" + v.toString(16); }
-var uartBytes = 0, panicText = "", runT0 = 0, runMs = 0, lastIc = 0, lastT = 0, ipsHist = [];
-var uartPending = "", uartText = "", lastStatusT = 0;
-// UART output is buffered and written to the page once per run slice; the page keeps the last 200 KB.
+function hx16(v) { return ("0000000000000000" + BigInt.asUintN(64, BigInt(v)).toString(16)).slice(-16); }
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+var uartBytes = 0, panicText = "", runT0 = 0, runMs = 0, lastIc = 0, lastT = 0, ipsHist = [], peakIps = 0;
+var uartPending = "", uartText = "", lastStatusT = 0, uartDirty = false, lastStatus = "", prevRegs = null;
+var uartMarks = [];   // [time, uart line number, text] for notable lines
 function flushUart() {
   if (!uartPending) return;
-  uartText = (uartText + uartPending).slice(-200000); uartPending = "";
+  var chunk = uartPending; uartPending = "";
+  uartText = (uartText + chunk).slice(-400000);
+  chunk.split("\n").forEach(function (ln) {
+    if (/panic\(|Kernel panic/.test(ln)) ev("UART panic: " + ln.slice(0, 200), "bad");
+    else if (/tears in rain|MKB_INIT|failed|error/i.test(ln)) ev("UART: " + ln.slice(0, 200), "warn");
+    else if (/launchd|mounted|BSD root|AppleSEP|Darwin Kernel/.test(ln)) ev("UART: " + ln.slice(0, 200), "cy");
+  });
   if (!panicText) { var k = uartText.lastIndexOf("panic("); if (k >= 0 && uartText.indexOf("\n", k) > 0) panicText = uartText.slice(k, uartText.indexOf("\n", k)).slice(0, 160); }
-  uartEl.textContent = uartText; uartEl.scrollTop = uartEl.scrollHeight;
+  uartDirty = true; renderUart();
 }
+var uartRenderT = 0;
+function renderUart(force) {
+  var now = performance.now(); if (!force && (!uartDirty || now - uartRenderT < 150)) return;
+  uartRenderT = now; uartDirty = false;
+  var f = document.getElementById('ufilter').value, color = document.getElementById('ucolor').checked;
+  var lines = uartText.split("\n");
+  if (f) { var re; try { re = new RegExp(f, "i"); } catch (e) { re = null; } lines = lines.filter(function (l) { return re ? re.test(l) : l.indexOf(f) >= 0; }); }
+  if (!color && !f) uartEl.textContent = uartText;
+  else {
+    lines = lines.slice(-4000);
+    uartEl.innerHTML = lines.map(function (l) {
+      var e = esc(l), c = "";
+      if (color) { if (/panic|tears in rain|fatal/i.test(l)) c = "p"; else if (/fail|error|cannot|can't|unable|timeout|timed out/i.test(l)) c = "w"; else if (/^\[?\s*\d+\.\d+\]?|AppleSEP|IOKit|apfs|launchd/i.test(l)) c = "k"; }
+      return c ? "<span class='" + c + "'>" + e + "</span>" : e;
+    }).join("\n");
+  }
+  if (document.getElementById('ufollow').checked) uartEl.scrollTop = uartEl.scrollHeight;
+}
+['ufilter', 'ucolor'].forEach(function (id) { document.getElementById(id).addEventListener('input', function () { renderUart(true); }); });
+document.getElementById('uclear').addEventListener('click', function () { uartText = ""; renderUart(true); });
+document.getElementById('ucopy').addEventListener('click', function () { navigator.clipboard && navigator.clipboard.writeText(uartText); ev("UART copied to clipboard"); });
+document.getElementById('usave').addEventListener('click', function () { saveText("krnl11-uart.txt", uartText); });
+function saveText(name, s) { var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([s], { type: "text/plain" })); a.download = name; a.click(); }
 function newMachine() {
-  uartBytes = 0; panicText = ""; runMs = 0; ipsHist = []; lastIc = 0; lastT = 0;
+  uartBytes = 0; panicText = ""; runMs = 0; ipsHist = []; lastIc = 0; lastT = 0; peakIps = 0; prevRegs = null; lastStatus = "";
   var fast = typeof WasmCore !== "undefined" && document.getElementById('fastbox').checked;
   uartPending = "";
   machine = (fast ? WasmCore.createMachine : createMachine)(function (b) {
-      uartPending += String.fromCharCode(b); uartBytes++;   // flushed to the page once per run slice (flushUart)
+      uartPending += String.fromCharCode(b); uartBytes++;
     },
-    function (s) { logEl.textContent += "[emu] " + s + "\n"; });
+    function (s) { logEl.textContent += "[emu] " + s + "\n"; ev("emu: " + s, "dim"); });
   if (machine.setJit) machine.setJit(document.getElementById('jitbox').checked);
-  if (fast) {   // debugger extras only the JavaScript engine has
+  if (fast) {
     var none = function () { bd("not available on the fast engine — untick \"Fast engine\" and boot again to use it"); };
     machine.engine = "WebAssembly";
     if (!machine.step) machine.step = function () { machine.run(1); return machine.status === "ready"; };
@@ -5095,89 +5179,238 @@ function newMachine() {
     if (!machine.lastPcs) machine.lastPcs = function () { return []; };
     if (!machine.undefLog) machine.undefLog = [];
   } else machine.engine = "JavaScript";
+  ev("new machine — engine " + machine.engine, "ok");
   window.fakedevice = machine;
   return machine;
 }
-function fmtN(n) { return n >= 1e9 ? (n / 1e9).toFixed(2) + " G" : n >= 1e6 ? (n / 1e6).toFixed(1) + " M" : n.toLocaleString("en-US"); }
+function fmtN(n) { n = Number(n); return n >= 1e9 ? (n / 1e9).toFixed(2) + " G" : n >= 1e6 ? (n / 1e6).toFixed(1) + " M" : n >= 1e4 ? (n / 1e3).toFixed(1) + " k" : n.toLocaleString("en-US"); }
+function fmtB(n) { return n >= 1 << 30 ? (n / (1 << 30)).toFixed(2) + " GiB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MiB" : n >= 1024 ? (n / 1024).toFixed(1) + " KiB" : n + " B"; }
 function setTxt(id, v) { var e = document.getElementById(id); if (e && e.textContent !== v) e.textContent = v; }
+function safe(f, d) { try { var v = f(); return v === undefined ? d : v; } catch (e) { return d; } }
 function drawSpark() {
   var c = document.getElementById('spark'); if (!c) return; var g = c.getContext('2d'), w = c.width, h = c.height;
   g.clearRect(0, 0, w, h); if (ipsHist.length < 2) return;
   var mx = Math.max.apply(null, ipsHist) || 1;
-  g.strokeStyle = "#4c8dff"; g.lineWidth = 2; g.beginPath();
-  ipsHist.forEach(function (v, i) { var x = i * (w - 4) / 119 + 2, y = h - 4 - (v / mx) * (h - 10); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
-  g.stroke(); g.fillStyle = "#8d97aa"; g.font = "11px ui-monospace, monospace"; g.fillText("peak " + (mx / 1e6).toFixed(2) + " M/s", 6, 12);
+  g.strokeStyle = "#1d2534"; g.lineWidth = 1; for (var q = 1; q < 4; q++) { g.beginPath(); g.moveTo(0, q * h / 4); g.lineTo(w, q * h / 4); g.stroke(); }
+  g.beginPath(); ipsHist.forEach(function (v, i) { var x = i * (w - 4) / 239 + 2, y = h - 4 - (v / mx) * (h - 14); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+  g.strokeStyle = "#5b9dff"; g.lineWidth = 2; g.stroke();
+  g.fillStyle = "#8b95a8"; g.font = "11px ui-monospace, monospace";
+  g.fillText("throughput · now " + (ipsHist[ipsHist.length - 1] / 1e6).toFixed(1) + " M/s · peak " + (mx / 1e6).toFixed(1) + " M/s · last " + ipsHist.length + " samples", 8, 13);
+}
+function devStats() {   // disk / nvme stats from the attached device models
+  var d = machine && machine.dev; if (!d) return null;
+  var ds = d.disk && d.disk.stats;
+  return { reads: ds ? ds.reads : 0, writes: ds ? ds.writes : 0, wblocks: ds ? ds.writeBlocks : 0 };
 }
 var dbgTab = "status";
+function cpuView() {
+  var regs = [], ch = [];
+  for (var i = 0; i < 31; i++) regs.push(BigInt.asUintN(64, BigInt(machine.regs[i])));
+  var out = [];
+  for (var r = 0; r < 31; r++) {
+    var v = regs[r], changed = prevRegs && prevRegs[r] !== v;
+    var name = ("x" + r + "  ").slice(0, 3), val = hx16(v);
+    out.push("<span class='l'>" + name + "</span> <span class='" + (changed ? "ch" : v === 0n ? "v0" : "") + "'>" + val + "</span>" + (r % 2 === 1 ? "\n" : "   "));
+  }
+  prevRegs = regs;
+  var nz = machine.nzcv !== undefined ? Number(machine.nzcv) : null, fl = nz === null ? "?" :
+    ((nz >> 31) & 1 ? "N" : "n") + ((nz >> 30) & 1 ? "Z" : "z") + ((nz >> 29) & 1 ? "C" : "c") + ((nz >> 28) & 1 ? "V" : "v");
+  var daif = machine.daif !== undefined ? Number(machine.daif) : null, df = daif === null ? "?" :
+    ((daif >> 9) & 1 ? "D" : "d") + ((daif >> 8) & 1 ? "A" : "a") + ((daif >> 7) & 1 ? "I" : "i") + ((daif >> 6) & 1 ? "F" : "f");
+  out.push("\n<span class='l'>sp </span> " + hx16(machine.sp) + "   <span class='l'>pc </span> " + hx16(machine.pc));
+  out.push("\n<span class='l'>flags</span> " + fl + "   <span class='l'>daif</span> " + df + "   <span class='l'>EL</span>" + (machine.curEl !== undefined ? machine.curEl : "?") +
+    "   <span class='l'>mmu</span> " + (machine.mmuOn ? "on" : "off") + (machine.inGL !== undefined ? "   <span class='l'>gxf</span> " + (machine.inGL ? "GL" : "-") : ""));
+  document.getElementById('cpu').innerHTML = out.join("");
+  // code around pc (4-byte words; kernel view)
+  var pc = BigInt(machine.pc), start = pc - 32n, cb = safe(function () { return machine.peekQuiet(start, 96); }, null), lines = [];
+  if (cb) for (var o = 0; o < 96; o += 4) {
+    var w = (cb[o] | (cb[o + 1] << 8) | (cb[o + 2] << 16) | (cb[o + 3] << 24)) >>> 0, a = start + BigInt(o);
+    var ln = (a === pc ? "▶ " : "  ") + hx16(a) + "  " + ("0000000" + w.toString(16)).slice(-8) + "  " + insnHint(w);
+    lines.push(a === pc ? "<span class='pc'>" + esc(ln) + "</span>" : esc(ln));
+  }
+  document.getElementById('code').innerHTML = lines.join("\n") || "(unreadable)";
+  var sp = BigInt(machine.sp), sb = safe(function () { return machine.peekQuiet(sp, 128); }, null), sl = [];
+  if (sb) for (var s = 0; s < 128; s += 8) {
+    var q = 0n; for (var k = 7; k >= 0; k--) q = (q << 8n) | BigInt(sb[s + k]);
+    sl.push("sp+" + ("0" + s.toString(16)).slice(-2) + "  " + hx16(sp + BigInt(s)) + "  " + hx16(q));
+  }
+  document.getElementById('stack').textContent = sl.join("\n") || "(unreadable)";
+}
+function insnHint(w) {   // a tiny classifier, not a disassembler
+  if (w === 0xd503201f) return "nop";
+  if (w === 0xd65f03c0) return "ret";
+  if (w === 0xd503207f) return "wfi";
+  if (w === 0xd503205f) return "wfe";
+  if ((w & 0xfc000000) === 0x94000000) return "bl";
+  if ((w & 0xfc000000) === 0x14000000) return "b";
+  if ((w & 0xff000010) === 0x54000000) return "b.cond";
+  if ((w & 0x7e000000) === 0x34000000) return "cbz/cbnz";
+  if ((w & 0x7e000000) === 0x36000000) return "tbz/tbnz";
+  if ((w & 0xfffffc1f) === 0xd63f0000) return "blr x" + ((w >> 5) & 31);
+  if ((w & 0xfffffc1f) === 0xd61f0000) return "br x" + ((w >> 5) & 31);
+  if ((w & 0xffe0001f) === 0xd4000001) return "svc";
+  if ((w & 0xffe0001f) === 0xd4000002) return "hvc";
+  if ((w & 0xffe0001f) === 0xd4000003) return "smc";
+  if ((w & 0xffe0001f) === 0xd4200000) return "brk";
+  if ((w & 0xfff00000) === 0xd5300000) return "mrs";
+  if ((w & 0xfff00000) === 0xd5100000) return "msr";
+  if ((w & 0xfffff0ff) === 0xd503309f) return "dsb/dmb/isb";
+  if ((w & 0x9f000000) === 0x90000000) return "adrp";
+  if ((w & 0x9f000000) === 0x10000000) return "adr";
+  if ((w & 0x0a000000) === 0x08000000) return (w & 0x00400000) ? "ldr*" : "str*";
+  if ((w & 0x1f000000) === 0x11000000) return (w & 0x40000000) ? "sub imm" : "add imm";
+  if ((w & 0x1f800000) === 0x12800000) return "mov wide";
+  return "";
+}
 function updateStatus() {
   if (!machine) return;
-  var now = performance.now();
-  if (lastT && now > lastT && machine.icount >= lastIc) { var ips = (machine.icount - lastIc) * 1000 / (now - lastT); if (running) { ipsHist.push(ips); if (ipsHist.length > 120) ipsHist.shift(); } setTxt('s_ips', (ips / 1e6).toFixed(2) + " M/s"); }
-  lastIc = machine.icount; lastT = now;
-  var s = "status: " + machine.status + " | instructions: " + machine.icount.toLocaleString("en-US") +
-          " | MMU: " + (machine.mmuOn ? "ON" : "off") + " | PC: " + hex(machine.pc) + " | SP: " + hex(machine.sp) +
-          " | exceptions delivered: " + machine.exceptions;
-  if (machine.lastException) s += "\nlast exception: " + machine.lastException;
-  if (machine.trapInfo) s += "\nstop reason: " + machine.trapInfo;
-  if (panicText) s += "\nkernel panic: " + panicText;
+  var now = performance.now(), ic = Number(machine.icount);
+  if (lastT && now > lastT && ic >= lastIc) { var ips = (ic - lastIc) * 1000 / (now - lastT); if (running) { ipsHist.push(ips); if (ipsHist.length > 240) ipsHist.shift(); peakIps = Math.max(peakIps, ips); } setTxt('s_ips', (ips / 1e6).toFixed(2) + " M/s"); setTxt('t_ips', (ips / 1e6).toFixed(1) + "M/s"); }
+  lastIc = ic; lastT = now;
+  if (machine.status !== lastStatus) { ev("status " + (lastStatus || "—") + " → " + machine.status + (machine.trapInfo ? " (" + machine.trapInfo + ")" : ""), machine.status === "ready" ? "ok" : "warn"); lastStatus = machine.status; }
+  var ds = devStats();
+  var s = "status       " + machine.status + "\nengine       " + machine.engine + (machine.setJit ? " (jit " + (document.getElementById('jitbox').checked ? "on" : "off") + ")" : "") +
+          "\ninstructions " + ic.toLocaleString("en-US") + "\nwall time    " + (runMs / 1000).toFixed(2) + " s  (avg " + (runMs ? (ic / runMs / 1000).toFixed(2) : "0") + " M/s, peak " + (peakIps / 1e6).toFixed(2) + " M/s)" +
+          "\npc           " + hex(machine.pc) + "\nsp           " + hex(machine.sp) + "\nEL           " + (machine.curEl !== undefined ? machine.curEl : "?") + "   MMU " + (machine.mmuOn ? "ON" : "off") + "   DAIF " + (machine.daif !== undefined ? hex(machine.daif) : "?") +
+          "\nexceptions   " + (machine.exceptions || 0) + " sync/delivered, " + (machine.asyncExceptions || 0) + " async (IRQ/FIQ)" +
+          (machine.gxfEnters !== undefined ? "\nGXF enters   " + machine.gxfEnters : "") +
+          (machine.idleLoopSkips !== undefined ? "\nidle skips   " + machine.idleLoopSkips + (machine.vtime !== undefined ? "   vtime " + machine.vtime : "") : "") +
+          (ds ? "\ndisk         " + ds.reads + " reads, " + ds.writes + " writes (" + ds.wblocks + " blocks to overlay)" : "") +
+          "\nhost blocked " + (machine.__hostStopped ? "yes (waiting on IPSW read)" : "no") +
+          "\nuart         " + uartBytes + " bytes, " + (uartText.split("\n").length - 1) + " lines";
+  if (machine.lastException) s += "\nlast exc     " + machine.lastException;
+  if (machine.trapInfo) s += "\nstop reason  " + machine.trapInfo;
+  if (panicText) s += "\nkernel panic " + panicText;
+  var lp = safe(function () { return machine.lastPcs(16); }, []);
+  if (lp && lp.length) s += "\n\nlast PCs:\n" + lp.map(hex).join("  ");
   document.getElementById('status').textContent = s;
-  setTxt('s_state', machine.status); setTxt('s_ic', fmtN(machine.icount)); setTxt('s_pc', hex(machine.pc));
-  setTxt('s_time', (runMs / 1000).toFixed(1) + " s");
+  setTxt('s_state', machine.status); setTxt('s_ic', fmtN(ic)); setTxt('s_pc', hex(machine.pc)); setTxt('s_sp', hex(machine.sp));
+  setTxt('s_time', (runMs / 1000).toFixed(1) + " s"); setTxt('s_avg', runMs ? (ic / runMs / 1000).toFixed(2) + " M/s" : "—");
   setTxt('s_el', "EL" + (machine.curEl !== undefined ? machine.curEl : "?") + " · " + (machine.mmuOn ? "on" : "off") + " · " + (machine.daif !== undefined ? hex(machine.daif) : "?"));
+  setTxt('s_nzcv', machine.nzcv !== undefined ? hex(machine.nzcv) : "—");
   setTxt('s_exc', fmtN(machine.exceptions || 0) + " · " + fmtN(machine.asyncExceptions || 0));
-  var js = machine.jitStats; if (js) setTxt('s_jit', fmtN(js.compiled) + " · " + (js.insns && machine.icount ? Math.round(100 * js.insns / machine.icount) + "%" : "0%"));
-  setTxt('s_uart', fmtN(uartBytes)); setTxt('s_undef', String((machine.undefLog || []).length));
-  setTxt('s_dev', String((machine.devices || []).length));
+  var js = machine.jitStats; if (js) setTxt('s_jit', fmtN(js.compiled) + " · " + (js.insns && ic ? Math.round(100 * js.insns / ic) + "%" : "0%")); else if (machine.jitCompiled !== undefined) setTxt('s_jit', fmtN(machine.jitCompiled));
+  setTxt('s_idle', machine.idleLoopSkips !== undefined ? fmtN(machine.idleLoopSkips) : "—"); setTxt('s_vt', machine.vtime !== undefined ? fmtN(machine.vtime) : "—");
+  setTxt('s_uart', fmtN(uartBytes)); setTxt('s_lines', fmtN(uartText.split("\n").length - 1)); setTxt('s_undef', String((machine.undefLog || []).length));
+  setTxt('s_dev', String((machine.devices || []).length)); setTxt('s_disk', ds ? fmtN(ds.reads) + " · " + fmtN(ds.writes) : "—");
+  var pm = performance.memory; setTxt('s_mem', pm ? fmtB(pm.usedJSHeapSize) : "n/a");
   setTxt('s_panic', panicText ? "PANIC" : "none"); document.getElementById('s_panic').style.color = panicText ? "#ff6b6b" : "";
-  var pill = document.getElementById('runpill'); pill.textContent = running ? "running" : machine.status; pill.className = "pill" + (running ? " live" : "");
-  drawSpark();
+  var pill = document.getElementById('runpill'); pill.textContent = running ? "running" : machine.status; pill.className = "pill" + (running ? " live" : (panicText || (machine.status !== "ready" && machine.status !== "wfi") ? " stop" : ""));
+  setTxt('t_eng', machine.engine); setTxt('t_ic', fmtN(ic)); setTxt('t_pc', hex(machine.pc)); setTxt('t_el', "EL" + (machine.curEl !== undefined ? machine.curEl : "?")); setTxt('t_disk', ds ? fmtN(ds.reads) + "r" : "—");
+  drawSpark(); cpuView();
+  renderTab();
+}
+function renderTab() {
+  if (!machine) return;
   if (dbgTab === "regs") {
-    var r = []; for (var i = 0; i < 31; i++) r.push(("x" + i + "   ").slice(0, 4) + " " + ("0000000000000000" + machine.regs[i].toString(16)).slice(-16) + (i % 3 === 2 ? "\n" : "   "));
-    document.getElementById('regs').textContent = r.join("") + "\nsp   " + hex(machine.sp) + "   pc " + hex(machine.pc) + (machine.nzcv !== undefined ? "   nzcv " + hex(machine.nzcv) : "");
+    var r = []; for (var i = 0; i < 31; i++) { var v = BigInt.asUintN(64, BigInt(machine.regs[i])); r.push(("x" + i + "   ").slice(0, 4) + " " + hx16(v) + "  " + v.toString(10).padStart(20) + "  " + asciiOf(v)); }
+    r.push("sp   " + hx16(machine.sp)); r.push("pc   " + hx16(machine.pc));
+    if (machine.getV) { r.push(""); for (var q = 0; q < 32; q++) { var vv = safe(function () { return machine.getV(q); }, null); if (vv !== null) r.push(("v" + q + "   ").slice(0, 4) + " " + (typeof vv === "object" ? Array.from(vv).map(function (x) { return BigInt.asUintN(64, BigInt(x)).toString(16).padStart(16, "0"); }).reverse().join(" ") : String(vv))); } }
+    document.getElementById('regs').textContent = r.join("\n");
+  } else if (dbgTab === "sys") {
+    var rows = []; safe(function () { machine.sysregs.forEach(function (v, k) { rows.push(String(k).padEnd(22) + " " + hx16(v)); }); });
+    document.getElementById('dbgsys').textContent = rows.length ? rows.sort().join("\n") : "(no system registers written yet)";
   } else if (dbgTab === "exc") {
-    var u = (machine.undefLog || []).slice(-40).map(function (e) { return "undef pc=0x" + e[0] + " insn=" + e[1] + " EL" + e[2] + " ic=" + e[3]; });
+    var u = (machine.undefLog || []).slice(-80).map(function (e) { return "undef pc=0x" + e[0] + " insn=" + e[1] + " EL" + e[2] + " ic=" + e[3]; });
     document.getElementById('dbgexc').textContent = "exceptions delivered: " + machine.exceptions + "   async (IRQ/FIQ): " + machine.asyncExceptions +
-      "\nlast: " + (machine.lastException || "—") + "\n\nundefined instructions (last 40):\n" + (u.join("\n") || "none");
+      (machine.gxfEnters !== undefined ? "   GXF enters: " + machine.gxfEnters : "") +
+      "\nlast: " + (machine.lastException || "—") + "\nstop: " + (machine.trapInfo || "—") + "\npanic: " + (panicText || "—") +
+      "\n\nundefined instructions (last 80 of " + (machine.undefLog || []).length + "):\n" + (u.join("\n") || "none");
   } else if (dbgTab === "dev") {
-    var d = (machine.devices || []).map(function (x) { return (x.name || "?") + "  @" + (x.base !== undefined ? hex(x.base) : "?") + (x.size !== undefined ? " +" + hex(x.size) : ""); });
-    var ml = machine.mmioLog ? Array.from(machine.mmioLog).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 30).map(function (e) { return e.join("  "); }) : [];
-    document.getElementById('dbgdev').textContent = "modelled devices (" + d.length + "):\n" + (d.join("\n") || "none") + "\n\nunmodelled MMIO, hottest first:\n" + (ml.join("\n") || "none");
-  }
+    var devs = machine.devices || [], out = [];
+    out.push("modelled devices (" + devs.length + ")\n" + "name".padEnd(26) + "base".padEnd(14) + "size".padEnd(10) + "reads".padStart(10) + "writes".padStart(10));
+    devs.forEach(function (x) { out.push(String(x.name || "?").padEnd(26) + (x.base !== undefined ? hex(x.base) : "?").padEnd(14) + (x.size !== undefined ? hex(x.size) : "?").padEnd(10) + String(x.reads || 0).padStart(10) + String(x.writes || 0).padStart(10)); });
+    var d = machine.dev || {};
+    if (d.disk) out.push("\ndisk: " + d.disk.blocks + " blocks; stats " + JSON.stringify(d.disk.stats || {}) + (d.disk.ov ? "; overlay blocks " + (d.disk.ov.size || 0) : ""));
+    if (d.nvme && d.nvme.st) out.push("nvme state: " + safe(function () { return JSON.stringify(d.nvme.st, function (k, v) { return typeof v === "bigint" ? hex(v) : (v && v.length > 16 ? "[" + v.length + "]" : v); }); }, "?").slice(0, 1200));
+    if (d.aic && d.aic.st) out.push("aic: ipiPending " + d.aic.st.ipiPending + " ipiMask " + d.aic.st.ipiMask + " · unmasked IRQs: " + aicUnmasked(d.aic.st));
+    if (d.aes && d.aes.st) out.push("aes stats: " + JSON.stringify(d.aes.st.stats || {}));
+    Object.keys(d).forEach(function (k) { var x = d[k]; if (x && x.appLog && x.appLog.length) out.push("\n" + k + " firmware log (last 25 of " + x.appLog.length + "):\n  " + x.appLog.slice(-25).map(String).join("\n  ")); });
+    Object.keys(d).forEach(function (k) { var x = d[k]; if (x && x.log && Array.isArray(x.log) && x.log.length && !x.appLog) out.push("\n" + k + " mailbox log (last 15 of " + x.log.length + "):\n  " + x.log.slice(-15).map(function (e) { return typeof e === "object" ? JSON.stringify(e, function (kk, v) { return typeof v === "bigint" ? hex(v) : v; }) : String(e); }).join("\n  ")); });
+    document.getElementById('dbgdev').textContent = out.join("\n");
+  } else if (dbgTab === "mmio") {
+    var ml = machine.mmioLog ? Array.from(machine.mmioLog).sort(function (a, b) { return b[1] - a[1]; }) : [], mx = ml.length ? ml[0][1] : 1;
+    var hot = []; (machine.devices || []).forEach(function (x) { if (x.rh) x.rh.forEach(function (n, off) { hot.push([x.name + "+0x" + off, n]); }); });
+    hot.sort(function (a, b) { return b[1] - a[1]; });
+    document.getElementById('dbgmmio').textContent = "unmodelled / logged MMIO, hottest first (" + ml.length + "):\n" +
+      (ml.slice(0, 60).map(function (e) { return String(e[0]).padEnd(40) + String(e[1]).padStart(10) + " " + "█".repeat(Math.max(1, Math.round(30 * e[1] / mx))); }).join("\n") || "none") +
+      "\n\nhottest modelled register reads:\n" + (hot.slice(0, 40).map(function (e) { return e[0].padEnd(40) + String(e[1]).padStart(10); }).join("\n") || "none");
+  } else if (dbgTab === "perf") {
+    var ic = Number(machine.icount), js = machine.jitStats || {};
+    document.getElementById('dbgperf').textContent = "engine           " + machine.engine + "\ninstructions     " + ic.toLocaleString("en-US") +
+      "\nrun time         " + (runMs / 1000).toFixed(2) + " s\naverage          " + (runMs ? (ic / runMs / 1000).toFixed(2) : "0") + " M insn/s\npeak             " + (peakIps / 1e6).toFixed(2) + " M insn/s" +
+      "\nsamples          " + ipsHist.map(function (v) { return (v / 1e6).toFixed(0); }).slice(-40).join(" ") +
+      "\njit              " + JSON.stringify(js) + (machine.jitCompiled !== undefined ? " compiled " + machine.jitCompiled : "") +
+      (machine.ticksPerInsn !== undefined ? "\nticks/insn       " + machine.ticksPerInsn : "") +
+      (machine.idleSkip !== undefined ? "\nidle skip        " + machine.idleSkip : "") +
+      "\nJS heap          " + (performance.memory ? fmtB(performance.memory.usedJSHeapSize) + " / " + fmtB(performance.memory.jsHeapSizeLimit) : "n/a (Chromium only)") +
+      "\nuser agent       " + navigator.userAgent + "\nhw threads       " + (navigator.hardwareConcurrency || "?") + "   device memory " + (navigator.deviceMemory || "?") + " GB";
+  } else if (dbgTab === "ev") renderEvents();
+}
+function asciiOf(v) { var s = ""; for (var i = 0; i < 8; i++) { var b = Number((v >> BigInt(8 * i)) & 0xFFn); s += b >= 32 && b < 127 ? String.fromCharCode(b) : "."; } return s; }
+function aicUnmasked(st) { var n = 0; for (var i = 0; i < st.mask.length; i++) { var m = (~st.mask[i]) >>> 0; while (m) { n += m & 1; m >>>= 1; } } return n; }
+function renderEvents() {
+  document.getElementById('dbgev').innerHTML = events.slice(-500).map(function (e) { return "<span class='dim'>" + e[0].padStart(9) + "s</span> <span class='" + e[2] + "'>" + esc(e[1]) + "</span>"; }).join("\n") || "no events yet";
 }
 document.getElementById('dbgtabs').addEventListener('click', function (e) {
   var t = e.target.getAttribute && e.target.getAttribute('data-t'); if (!t) return; dbgTab = t;
   Array.prototype.forEach.call(this.children, function (b) { b.classList.toggle('on', b === e.target); });
   Array.prototype.forEach.call(document.querySelectorAll('[data-p]'), function (p) { p.hidden = p.getAttribute('data-p') !== t; });
-  updateStatus();
+  if (t === "ev") renderEvents(); else updateStatus();
 });
+document.getElementById('dbgsnap').addEventListener('click', function () {
+  if (!machine) return; var tabs = ["status", "regs", "sys", "exc", "dev", "mmio", "perf"], keep = dbgTab, out = [];
+  tabs.forEach(function (t) { dbgTab = t; renderTab(); if (t === "status") updateStatus(); out.push("===== " + t + " =====\n" + document.querySelector('[data-p="' + t + '"]').textContent); });
+  dbgTab = keep; renderTab();
+  out.push("===== uart tail =====\n" + uartText.slice(-8000));
+  var s = out.join("\n\n"); if (navigator.clipboard) navigator.clipboard.writeText(s); saveText("krnl11-snapshot.txt", s); ev("debug snapshot saved", "ok");
+});
+setInterval(function () { setTxt('t_clock', new Date().toLocaleTimeString()); }, 1000);
 document.getElementById('jitbox').addEventListener('change', function () { if (machine && machine.setJit) machine.setJit(this.checked); });
+document.getElementById('resumebtn').addEventListener('click', function () { if (machine && !running) { ev("resume"); runChunks(); } });
+document.getElementById('step1').addEventListener('click', function () { if (machine) { running = false; bdCommand("step 1"); } });
+document.getElementById('step1k').addEventListener('click', function () { if (machine) { running = false; bdCommand("step 1000"); } });
 function runChunks() {
   if (!machine) return;
   running = true;
-  // Time-sliced: run ~40 ms of guest work per browser task, then yield through a zero-delay message (setTimeout is
-  // clamped to >= 4 ms); the status panel is redrawn at most 4 times a second.
+  // Time-sliced: ~40 ms of guest work per browser task, yield through a zero-delay message; status redrawn ≤ 4×/s.
   var ch = new MessageChannel(), next = function () { ch.port2.postMessage(0); };
   var tick = function () {
     if (!running) { flushUart(); updateStatus(); return; }
     var icBefore = machine.icount, t0 = performance.now();
     do { machine.run(4000000); } while (machine.status === "ready" && performance.now() - t0 < 40);
     var t1 = performance.now(); runMs += t1 - t0;
-    flushUart();
+    flushUart(); renderUart();
     if (t1 - lastStatusT > 250 || (machine.status !== "ready" && !machine.__hostStopped)) { lastStatusT = t1; updateStatus(); }
-    // Only a chunk that executes nothing means the machine is stuck. The same PC after two chunks is normal:
-    // the kernel spins in short delay and polling loops, so a matching PC is a coincidence, not a hang.
     if (machine.status === "ready" && machine.icount === icBefore) {
       running = false; updateStatus();
-      bd("machine made no progress in a whole run chunk (PC " + hex(machine.pc) + ").");
+      bd("machine made no progress in a whole run chunk (PC " + hex(machine.pc) + ")."); ev("no progress at " + hex(machine.pc), "warn");
       return;
     }
     if (machine.status === "ready") next();
-    else if (machine.__hostStopped) setTimeout(tick, 2);   // waiting for an IPSW disk read: the guest is frozen, not stopped
+    else if (machine.__hostStopped) setTimeout(tick, 2);
     else { running = false; updateStatus(); bd("machine stopped: " + machine.status + (machine.trapInfo ? " — " + machine.trapInfo : "")); }
   };
   ch.port1.onmessage = tick;
   tick();
 }
+// extra backdoor commands (see bdCommand)
+function bdExtra(cmd, parts, line) {
+  if (cmd === "clear") { bdEl.textContent = ""; return true; }
+  if (cmd === "dev" || cmd === "devices") { var keep = dbgTab; dbgTab = "dev"; renderTab(); bd(document.getElementById('dbgdev').textContent); dbgTab = keep; return true; }
+  if (cmd === "stack") { cpuView(); bd(document.getElementById('stack').textContent); return true; }
+  if (cmd === "code" || cmd === "x") { cpuView(); bd(document.getElementById('code').textContent); return true; }
+  if (cmd === "events") { bd(events.slice(-60).map(function (e) { return e[0] + "s " + e[1]; }).join("\n")); return true; }
+  if (cmd === "uart") { var n = parts[1] ? parseInt(parts[1], 10) : 40; bd(uartText.split("\n").slice(-n).join("\n")); return true; }
+  if (cmd === "grep") { var re = new RegExp(line.slice(5), "i"); bd(uartText.split("\n").filter(function (l) { return re.test(l); }).slice(-200).join("\n") || "(no match)"); return true; }
+  if (cmd === "snapshot") { document.getElementById('dbgsnap').click(); bd("snapshot saved"); return true; }
+  if (cmd === "pause") { running = false; bd("paused"); return true; }
+  if (cmd === "resume" || cmd === "c") { if (!running) runChunks(); bd("resumed"); return true; }
+  if (cmd === "js") { bd(String(eval(line.slice(3)))); return true; }
+  return false;
+}
+var bdHist = [], bdHi = 0;
+var BD_CMDS = ["help", "status", "regs", "sysregs", "peek", "peekp", "poke", "pokep", "setreg", "bp", "bplist", "bpclear", "step", "run", "patch", "mmio", "uartin", "lastpc", "clear", "dev", "stack", "code", "events", "uart", "grep", "snapshot", "pause", "resume", "js"];
 function b64ToBytes(b64) {
   var bin = atob(b64), out = new Uint8Array(bin.length);
   for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -5197,7 +5430,7 @@ function startKernel(bytes) {
   newMachine();
   uartEl.textContent = ""; uartText = ""; uartPending = ""; logEl.textContent = "";
   try {
-    bootKernel(machine, bytes, function (s) { logEl.textContent += "[boot] " + s + "\n"; }, loadedPack || undefined, { sepFirmware: ipswSep });
+    bootKernel(machine, bytes, function (s) { logEl.textContent += "[boot] " + s + "\n"; ev("boot: " + s, "cy"); }, loadedPack || undefined, { sepFirmware: ipswSep });
     // The emulated hardware (interrupt controller, power manager, storage processor, NVMe, AES, SMC, SEP) — the
     // same device models the Node harness attaches. No root filesystem image is hosted, so the disk reads zeros.
     machine.dev = attachDevices(machine, loadedPack || BUILTIN_PACK, function () {}, ipswDisk ? { image: null, disk: ipswDisk } : { image: null });
@@ -5281,7 +5514,8 @@ function bdCommand(raw) {
          "bp <addr> | bplist | bpclear — breakpoints\n" +
          "step [n] | run [n] — execute (run default 1,000,000, cap 20,000,000)\n" +
          "patch <addr> <word> — overwrite one 4-byte instruction (hex, e.g. d503201f = nop)\n" +
-         "uartin <text> — type text into the fake phone's serial port");
+         "uartin <text> — type text into the fake phone's serial port\n" +
+         "clear | dev | stack | code | events | uart [n] | grep <re> | snapshot | pause | resume | js <expr>");
       return;
     }
     if (!needMachine()) return;
@@ -5354,7 +5588,7 @@ function bdCommand(raw) {
       machine.queueUartRx(line.slice(7) + "\n");
       bd("queued serial input: " + line.slice(7));
     }
-    else bd("unknown command — type help");
+    else if (!bdExtra(cmd, parts, line)) bd("unknown command — type help");
   } catch (e) { bd("error: " + e.message); }
 }
 
@@ -5365,7 +5599,11 @@ document.getElementById('bdrun').addEventListener('click', function () {
   inp.focus();
 });
 document.getElementById('bdin').addEventListener('keydown', function (e) {
-  if (e.key === "Enter") document.getElementById('bdrun').click();
+  var inp = this;
+  if (e.key === "Enter") { if (inp.value.trim()) { bdHist.push(inp.value); bdHi = bdHist.length; } document.getElementById('bdrun').click(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); if (bdHi > 0) inp.value = bdHist[--bdHi]; }
+  else if (e.key === "ArrowDown") { e.preventDefault(); if (bdHi < bdHist.length) { bdHi++; inp.value = bdHist[bdHi] || ""; } }
+  else if (e.key === "Tab") { e.preventDefault(); var m = BD_CMDS.filter(function (c) { return c.indexOf(inp.value) === 0; }); if (m.length === 1) inp.value = m[0] + " "; else if (m.length) bd(m.join("  ")); }
 });
 
 // Kick off the auto download now that every handler exists.
