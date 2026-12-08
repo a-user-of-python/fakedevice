@@ -685,7 +685,7 @@ function createMachine(onUart, onLog, opts = {}) {
   function jitCompile(startPc, startPa) {
     const lines = []; let p = startPc, pa = startPa, n = 0, ended = false;
     const H = v => "0x" + v.toString(16) + "n";
-    while (n < 64 && !ended && (pa & 0xFFFn) <= 4092n) {
+    while (n < 64 && !ended && (pa & 0xFFFn) <= 4092n && !(n > 0 && (pa & 0xFFFn) === 0n)) {   // r15: never run into the PA-next page
       const page = pageFor(pa, false); if (!page) break;
       const o = Number(pa & 0xFFFn);
       const w = (page[o] | (page[o + 1] << 8) | (page[o + 2] << 16) | (page[o + 3] << 24)) >>> 0;

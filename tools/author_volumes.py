@@ -78,6 +78,8 @@ def build_tree(entries, *, fixed, subtype, physical, bt_flags, alloc_oid, info_k
         flags = (1 if is_root else 0) | (2 if level == 0 else 0) | (4 if fixed else 0)
         end = BS - (40 if is_root else 0)
         toc_len = ((len(items) * esz + 63) // 64) * 64 if items else 64
+        if fixed:   # Apple sizes a fixed-kv node's TOC to its full capacity, rounded up to 8 entries (fsck checks it)
+            toc_len = fixed_toc(level, is_root)
         keys = b''; vals = b''; toc = b''
         for k, v in items:
             if fixed:
@@ -103,7 +105,12 @@ def build_tree(entries, *, fixed, subtype, physical, bt_flags, alloc_oid, info_k
         b[NODE_HDR + toc_len:NODE_HDR + toc_len + len(keys)] = keys
         b[end - len(vbytes):end] = vbytes
         return b
+    def fixed_cap(level, is_root):
+        kl, vl = info_kv; vl = 8 if level > 0 else vl
+        return (BS - NODE_HDR - (40 if is_root else 0)) // (4 + kl + vl)
+    def fixed_toc(level, is_root): return ((fixed_cap(level, is_root) + 7) // 8) * 8 * 4
     def fits(items, level, is_root):
+        if fixed: return len(items) <= fixed_cap(level, is_root)
         esz_ = esz
         toc_len = ((len(items) * esz_ + 63) // 64) * 64
         size = NODE_HDR + toc_len + sum(len(k) + len(v) for k, v in items) + (40 if is_root else 0)
@@ -241,6 +248,13 @@ def ensure(vol, path):
         hit = [c for c in vol.children.get(cur, []) if c[0] == part]
         cur = hit[0][1] if hit else vol.mkdir(cur, part)
 for p in ('wireless/baseband_data', 'MobileSoftwareUpdate', 'hardware'): ensure(data, p)
+# Preboot: <boot-manifest-hash>/usr/standalone/firmware is bind-mounted over /usr/standalone/firmware by mount-phase-1.
+# The hash is the one the fake iBoot publishes in /chosen/boot-manifest-hash (pack deviceTree.bootManifestHashHex).
+import json as _json
+_pack = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'translator-pack-iphone11.json')))
+BMH = _pack['deviceTree']['bootManifestHashHex'].upper()
+preboot = vols[1]
+for p in ('usr/standalone/firmware', 'System/Library/Caches'): ensure(preboot, BMH + '/' + p)
 vols.append(Vol('Baseband-Data', 0x80))
 vols.append(Vol('Update', 0xC0))
 vols.append(Vol('Hardware', 0x140))
@@ -291,7 +305,7 @@ for idx, vol in enumerate(vols, start=len(nx_fsoids)):
     struct.pack_into('<QQ', vs, 304, TS, XID)
     vs[320:704] = b'\0' * 384
     vs[704:960] = b'\0' * 256; vs[704:704 + len(vol.name)] = vol.name.encode()
-    struct.pack_into('<IHH', vs, 960, 0, vol.role, 0)
+    struct.pack_into('<IHH', vs, 960, 3, vol.role, 0)            # next_doc_id = MIN_DOC_ID (fsck)
     vs[968:1056] = b'\0' * 88
     d.write(sb_pa, seal(vs))
     container_omap_add.append((vsoid, sb_pa)); nx_fsoids.append(vsoid)

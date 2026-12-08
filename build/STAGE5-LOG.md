@@ -635,3 +635,19 @@ Verdict r12 (b9): MET. No PRPEntryCount assert, and the dyld shared cache loads 
 Diagnosis (emu.undefLog + tools/probe_fault_page.cjs, deterministic in JIT mode from b1-500m): EL0 undefined instruction at VA 0x18e504000 (shared-cache text, file offset 0xa8000), insn 0x6562206f (ASCII "o be"). At the moment of the fault the page-table walk gives PA 0x80d2e8000, and that PA already holds the correct code (0x540004c0, matching the cache file). So the CPU executed stale bytes: the JIT block carries its words pre-fetched (`c.x(w)`), compiled when the page held old data.
 Hypothesis r13: writePhys skipped invalidation because the per-array `.jit` flag was missing. Change: invalidate on `jitPages.has(pa>>12)`.
 Verdict (b10): NOT MET. Same SIGILL. Next lead: `jitVa` hits are keyed by VA only (`hit.va === pc`) with no PA check. If the VA is remapped to a new PA without a TLBI that clears jitVa (an invalid→valid map needs no TLBI on ARM), the old block keeps running. Fix to try: store the PA in the jitVa entry and re-translate (or compare the TLB PA) before using a hit. Quick check: rerun b10 with JIT=0 past 1.03 G; if launchd survives, the bug is JIT-only.
+
+### r14 — JIT VA cache PA check: NOT the cause
+Change: re-translate on each jitVa hit and compare PA. Verdict (b11): same SIGILL. Reverted (it cost speed).
+
+### r15 — JIT blocks ran into the physically-next page
+Decisive test (tools/run_until.cjs from snap-prelaunchd, ~890M): with JIT=0, launchd does NOT fault; it runs to fsck. So the bug is JIT-only. Root cause: in jitCompile, the loop guard `(pa & 0xFFF) <= 4092` passes again when pa wraps to offset 0 of the next page. A block starting near a page end kept compiling words from the PA-contiguous page, which is not the page its VA maps to (fault VA = exact page start 0x18e504000). Fix: stop the block when pa reaches a page boundary (n > 0).
+Verdict: MET. With the JIT on, launchd runs past the shared cache with no SIGILL. JIT differential test: 0 mismatches.
+
+### r16 — fsck: authored omap nodes
+fsck_apfs: "btn: invalid btn_table_space (0, 64), given btn_flags (0x7)". Apple sizes a fixed-kv node's TOC to the node's capacity rounded up to 8 entries (orig container omap root: 448 = 112×4; sysvol omap index root: 576). Fix in tools/author_volumes.py (fixed_cap / fixed_toc). Verdict: MET (object map check passes).
+
+### r17 — fsck: volume superblocks; mount-phase-1: Preboot
+fsck: "apfs_next_doc_id (0) should not be less than MIN_DOC_ID (3)". Set it to 3. Verdict: MET. fsck reports "QUICKCHECK ONLY; FILESYSTEM CLEAN", and xART (disk0s1s2) and Preboot (disk0s1s3) mount.
+Next: mount-phase-1 exit(66), "failed to mount /private/preboot/<BMH>/usr/standalone/firmware". Authored <BMH>/usr/standalone/firmware and <BMH>/System/Library/Caches in Preboot, with BMH = pack deviceTree.bootManifestHashHex, the hash the fake iBoot publishes.
+Also noted: kernel warning "fs_alloc_count mismatch … 6 != 11" for authored volumes (total_blocks_alloced too low); RTC is unset (fsck sees current time ≈ 207 s).
+Iteration speed: snap-prelaunchd.gz (≈890M, taken just before the NVMe "NAND Ready" line) + tools/run_until.cjs (RELOAD_OVERLAY, SAVE_EVERY) cut one launchd iteration from a full replay to about 5 min.
