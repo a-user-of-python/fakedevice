@@ -651,3 +651,8 @@ fsck: "apfs_next_doc_id (0) should not be less than MIN_DOC_ID (3)". Set it to 3
 Next: mount-phase-1 exit(66), "failed to mount /private/preboot/<BMH>/usr/standalone/firmware". Authored <BMH>/usr/standalone/firmware and <BMH>/System/Library/Caches in Preboot, with BMH = pack deviceTree.bootManifestHashHex, the hash the fake iBoot publishes.
 Also noted: kernel warning "fs_alloc_count mismatch … 6 != 11" for authored volumes (total_blocks_alloced too low); RTC is unset (fsck sees current time ≈ 207 s).
 Iteration speed: snap-prelaunchd.gz (≈890M, taken just before the NVMe "NAND Ready" line) + tools/run_until.cjs (RELOAD_OVERLAY, SAVE_EVERY) cut one launchd iteration from a full replay to about 5 min.
+
+### r18 — ID_AA64ISAR0_EL1 (speed)
+Observation: after mount-phase-1 the boot is not crashing but crawling (1.5–2.2 M/s, JIT coverage 99.9%, average block 4.2 insns). The hottest kernel PCs (…832d694/…832d794) are corecrypto's NEON software SHA-256 (rev32 + vector adds): code-signing page hashes for every page paged in. ISAR0 was unmodelled and read 0, so the kernel and userspace see no AES/SHA/atomics and use the software paths, even though this core implements AESE/AESD/AESMC/AESIMC/PMULL, SHA1*/SHA256H/H2/SU0/SU1 and LSE atomics.
+Hypothesis: advertise exactly those (ISAR0 = 0x201120; CRC32 left 0, not implemented). corecrypto then takes the hardware-instruction paths, with many fewer instructions per hashed page.
+Predicted: a fresh boot reaches the same milestones (fsck clean, xART/Preboot mounted) at a lower icount and higher effective speed, with no new undefined instructions.
