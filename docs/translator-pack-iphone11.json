@@ -3714,16 +3714,56 @@
       63
     ],
     "os": {
-      "note": "r24: sepOS behavioural model (devices.js sepOS). On a cold boot iBoot has already started sepOS; when AppleSEPManager enables the mailbox the model advertises its endpoints over discovery (EP 0xFD). AppleSEPKeyStore matches nub 'sep-endpoint,sks'. Ids and OOL page counts are experiment values until the real sepOS table is decoded; each AP request is logged.",
+      "note": "r24: sepOS behavioural model (devices.js sepOS). On a cold boot iBoot has already started sepOS; when AppleSEPManager enables the mailbox the model advertises its endpoints over discovery (EP 0xFD). AppleSEPKeyStore matches nub 'sep-endpoint,sks'. Ids and OOL page counts are experiment values until the real sepOS table is decoded; each AP request is logged. r26: + xars/xarm (AppleSEPXARTService) and arts/artr (ART storage/requests): init_data_protection (= seputil, gigalocker-init over /private/xarts/<uuid>.gl) is the blocked boot task. r27: OOL max pages 64 (r26 panic: AppleSEPXARTService::start REQUIRE kXART_buffer_size <= sepPageSize * sendOolMaxPages with max 1).",
       "endpoints": [
         {
           "name": "sks",
           "id": 8,
           "ools": [
             1,
+            64,
             1,
+            64
+          ]
+        },
+        {
+          "name": "xars",
+          "id": 9,
+          "ools": [
             1,
-            1
+            64,
+            1,
+            64
+          ]
+        },
+        {
+          "name": "xarm",
+          "id": 10,
+          "ools": [
+            1,
+            64,
+            1,
+            64
+          ]
+        },
+        {
+          "name": "arts",
+          "id": 11,
+          "ools": [
+            1,
+            64,
+            1,
+            64
+          ]
+        },
+        {
+          "name": "artr",
+          "id": 12,
+          "ools": [
+            1,
+            64,
+            1,
+            64
           ]
         }
       ]

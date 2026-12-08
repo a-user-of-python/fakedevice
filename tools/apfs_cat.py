@@ -21,4 +21,26 @@ img = open('rootfs/rootfs-18H17.img', 'rb'); out = bytearray()
 for la, (lf, pb) in exts:
     n = lf & ((1 << 56) - 1); a, b = max(off, la), min(off + ln, la + n)
     if a < b: img.seek(pb * BS + (a - la)); out += img.read(b - a)
+def read_obj(obj_id, length):
+    data = bytearray()
+    for la, (lf, pb) in sorted((struct.unpack_from('<Q', k, 8)[0], struct.unpack_from('<QQ', v)) for t, k, v in recs.get(obj_id, []) if t == J_EXT):
+        img.seek(pb * BS); data += img.read(lf & ((1 << 56) - 1))
+    return bytes(data[:length])
+xat = {k[12:-1]: v for t, k, v in recs[ino] if t == J_XATTR}
+if not exts and b'com.apple.decmpfs' in xat or (not exts and any(n.endswith(b'decmpfs') for n in xat)):
+    # Transparent compression (decmpfs). Type 3 = inline zlib, 4 = zlib in the resource fork (Apple resource-fork
+    # layout: header -> data offset; data = u32 BE length, u32 LE block count, (u32 off, u32 len) LE per 64 KiB block).
+    import zlib
+    dk = next(n for n in xat if n.endswith(b'decmpfs')); dv = xat[dk]; hdr = dv[4:]
+    magic, ctype, usize = struct.unpack_from('<4sIQ', hdr, 0)
+    if ctype == 3: out = bytearray(zlib.decompress(hdr[16:]) if hdr[16] != 0xFF else hdr[17:])
+    elif ctype == 4:
+        rk = next(n for n in xat if n.endswith(b'ResourceFork')); rv = xat[rk]; flags, xlen = struct.unpack_from('<HH', rv)
+        obj, rsize = struct.unpack_from('<QQ', rv, 4); rf = read_obj(obj, rsize)
+        doff = struct.unpack_from('>I', rf, 0)[0]; base = doff + 4; nblk = struct.unpack_from('<I', rf, base)[0]; out = bytearray()
+        for i in range(nblk):
+            bo, bl = struct.unpack_from('<II', rf, base + 4 + 8 * i); blk = rf[base + bo: base + bo + bl]
+            out += blk[1:] if blk[0] == 0xFF else zlib.decompress(blk)
+    else: sys.exit('decmpfs type %d not supported' % ctype)
+    out = out[:usize]; print('decmpfs type', ctype, 'size', usize)
 open(sys.argv[2], 'wb').write(out); print('wrote', len(out))

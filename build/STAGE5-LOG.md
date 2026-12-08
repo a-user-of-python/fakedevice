@@ -705,3 +705,12 @@ Treat the idle loop head (pack.idleLoop.pc) like WFI: skip emulated time to the 
 
 ## r25 verdict — MET (time) / stall is not a timeout
 snap-r24-2500m -> 2.9G: 53,409 idle-loop skips; emulated time advanced 5.45e9 vtime (~909 s at 4 ticks/insn, 24 MHz) in 400M instructions (~13x). No new console output, no SEP traffic: launchd is blocked indefinitely, not on a timer. Idle skip kept (general speed-up).
+
+## r26 finding + hypothesis — the blocked boot task is init_data_protection
+Process census 1.3G-1.45G (tools/proc_ident.cjs, code-signing identifiers): mount, mount_apfs x2, launchd, and com.apple.seputil. launchd boot task "data-protection" runs /usr/libexec/init_data_protection (symlink -> seputil, CSIdentityOverride com.apple.seputil; seputil picks its mode from argv[0]). seputil strings: gigalocker-init, /private/xarts, "%s/%s.gl" — it initialises the SEP gigalocker on the xART volume through the SEP xART/ART services. tools/apfs_cat.py now decodes decmpfs (zlib resource fork) to extract it.
+Prediction: also advertising xars/xarm/arts/artr (ids 9-12) -> AppleSEPXARTService / ART services attach, init_data_protection proceeds and the AP sends its first requests to those endpoints (logged); the console moves past the Preboot mount.
+
+## r26 verdict — PROGRESS (new panic)
+All 10 discovery messages consumed; AppleSEPXARTService attached to an advertised endpoint and panicked: "REQUIRE fail: kXART_buffer_size <= ds->getSepPageSize() * ds->getSendOolMaxPages() @ AppleSEPXARTService::start:403". OOL max of 1 page too small.
+## r27 hypothesis
+OOL [min 1, max 64] both directions -> xART service starts; init_data_protection's gigalocker exchange begins (first AP->SEP requests logged).
