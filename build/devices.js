@@ -308,7 +308,7 @@ function sepOS(cfg, lg, m, pack) {
     const pa = oolPA(8, 'inAddr'); const words = [];
     if (pa) for (let i = 0n; i < 0x180n; i += 4n) words.push(m.readPhys(pa + i, 4).toString(16));
     L('sks', op, param, data.toString(16), tag, pa ? pa.toString(16) : '-', words.join(' '));
-    send(push, 8, op, 0, 0, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
+    const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }
   const fn = (msg, ep, push, pushLater) => {
     const e = Number(msg & 0xFFn), tag = Number((msg >> 8n) & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn);

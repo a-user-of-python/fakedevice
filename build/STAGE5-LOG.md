@@ -772,3 +772,8 @@ Confirmed: op 21 on EP 0 -> notifyOSActive; no stage-1 panic. Control EP 0 tagge
 ## r38 hypothesis / verdict
 sks (EP 8) requests carry their record in the endpoint's OOL in-buffer, an IOVA behind dart-sep. DART: register 0 = SID 0 TTBR ((PA>>12)|bit31), 2 levels, 16 KiB pages (verified from live tables). AppleSEPKeyStore rx (0x…905ec24) takes a frame as the reply to request <tag> only if tag bit 7 is set (3/6/7 = notifications). Replies also arrive after the send returns (pushLater, 2000 insns; devices tick in short slices while a reply is in flight) — an in-send reply is a lost wakeup.
 Confirmed: no more "sks timeout strike"; the keystore proceeds ("failed to negotiate, defaulting to v1", "failed to create refkey" — echo replies carry no payload). New stop: MKB_INIT cannot open /private/var/keybags/systembag.kb -> "Can't load the keybag. tears in rain". Next: real sks command handling (negotiate, refkey) and a restore-time system keybag.
+## r39 notes (keystore wire format, in progress)
+AKS unified call (0x…906f300) builds a 136-byte call struct; transport (0x…9056da4) runs the sks send/wait (0x…905d178) under the gate, selector 0x4d.
+Reply frame: ep 8, tag|0x80, same op (byte 2 checked), byte 3 = signed status, bytes 6-7 = reply length in the OOL out-buffer.
+Codec (0x…907b548, encode w0=1 / decode w0=0): stream of items; header item = u32 0x50 + 80-byte call header; then transform item (0x…907c8a0), item 0x…907c1bc, u32 status (ctx+80, raw 4 bytes), request: u64 ctx+88 + buffer ctx+96/104 (u32 len + data, 4-aligned); reply: u64 ctx+112 + buffer ctx+120/128.
+Requests seen: op 1 len 0x64 (negotiate), op 2 len 0x470, op 3 len 0x8c and op 4 len 0x6c (DER parameter set {cb, kt, oo}).
