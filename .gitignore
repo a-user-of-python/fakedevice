@@ -16,3 +16,4 @@ build/devicetree-*.bin
 rootfs/
 runs/
 __pycache__/
+.codegraph/
