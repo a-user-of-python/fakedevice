@@ -827,3 +827,15 @@ DER-parsed (0x…9052a68, 0x…9052a84). Requests op3 (0x8c) and op4 (0x6c) carr
 31 1b 30 07 0c 02 "cb" 02 01 0d 30 07 0c 02 "kt" 02 01 04 30 07 0c 02 "oo" … after [u32 0xffffffff][u32 3][u32 0x1d].
 The item layout after the u64 differs per op (op1: empty buffer; op2: len 0x40c; op3: ffffffff, 3, 0x1d + DER) —
 decode the buffer item writer (codec +1512 = 0x…907bc50) before modelling the op-3 reply. Op 2 (0x470) is not refkey.
+## r42 hypothesis (krnl11-sh staged; environment-only change)
+Boot with rootfs/volumes-ksh.overlay (author_volumes.py --krnl11-sh: /private/var/krnl11/bin/sh on Data,
+/System/Library/LaunchDaemons/com.krnl11.sh.plist on System via tools/sys_insert.py) and the serialized trust cache
+carrying 2 modules (IPSW module 0 byte-identical + shell/out/krnl11.tc, 1 CDHash). Nothing about kernel state is touched.
+Predicted signature: "iBoot: trust cache module 1: 1 extra CDHash(es)" logged; no "trust cache module" panic (the
+kernel's validator walks a 2-module frame); APFS mounts System and Data unchanged (no apfs_ panic from the edited
+System leaves); the boot stops at MKB_INIT exactly as r41a — launchd never reaches LaunchDaemons, so no prompt yet.
+## r42 verdict — MET
+No panic (2-module trust-cache frame accepted). All 7 volumes mount, System included ("failed to retrieve default
+root snapshot xid" then "mounted volume: AzulSecuritySky18H17…": the live tree, with our records, is the root).
+Boot stops at "MKB_INIT: Can't load the keybag. tears in rain" by ic 2.4e9, as r41a. The shell is staged; S1 (first
+prompt) waits on the keybag frontier (A12 refkey, then systembag.kb). Transcript: runs/ksh-transcript.txt (local).

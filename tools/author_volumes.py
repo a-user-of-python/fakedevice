@@ -14,13 +14,17 @@ Volume contents: root dir (ino 2) + private-dir (ino 3) + the directory skeleton
 The Data volume clones System's /private/var directory skeleton (dirs + symlink records;
 regular files are not copied) and gets the nested mount points the fstab needs.
 
-Usage: author_volumes.py <image> <out.overlay>
+Usage: author_volumes.py <image> <out.overlay> [--krnl11-sh <signed arm64 binary>]
+  --krnl11-sh places the shell (our own binary, shell/) at /private/var/krnl11/bin/sh on Data and its launchd
+  job /System/Library/LaunchDaemons/com.krnl11.sh.plist on System (tools/sys_insert.py). Without it the
+  overlay is exactly what it was.
 """
 import struct, sys, uuid, pickle, os
 sys.path.insert(0, os.path.dirname(__file__))
 from apfs import *
 
 IMG, OUT = sys.argv[1], sys.argv[2]
+KSH = sys.argv[sys.argv.index('--krnl11-sh') + 1] if '--krnl11-sh' in sys.argv else None
 d = Disk(IMG)
 b0 = d.read(0); nx = nx_fields(b0); XID = hdr(b0)['xid']
 desc_base = nx['xp_desc_base']
@@ -293,6 +297,15 @@ def ensure(vol, path):
         hit = [c for c in vol.children.get(cur, []) if c[0] == part]
         cur = hit[0][1] if hit else vol.mkdir(cur, part)
 for p in ('wireless/baseband_data', 'MobileSoftwareUpdate', 'hardware'): ensure(data, p)
+if KSH:
+    # krnl11-sh: Data is mounted at /private/var, so this is /private/var/krnl11/bin/sh (root:wheel 0755).
+    ensure(data, 'krnl11/bin')
+    kbin = [c for c in data.children[[c for c in data.children[2] if c[0] == 'krnl11'][0][1]] if c[0] == 'bin'][0][1]
+    data.zero_file(kbin, 'sh', 0, mode=0o100755, data=open(KSH, 'rb').read())
+    from sys_insert import SysTree
+    plist = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'shell', 'com.krnl11.sh.plist'), 'rb').read()
+    ino, pa = SysTree(d, SYSVOL_PADDR).add_file('System/Library/LaunchDaemons', 'com.krnl11.sh.plist', plist, alloc_contig)
+    print(f'System: /System/Library/LaunchDaemons/com.krnl11.sh.plist inode {ino:#x} @ {pa:#x}')
 # Preboot: <boot-manifest-hash>/usr/standalone/firmware is bind-mounted over /usr/standalone/firmware by mount-phase-1.
 # The hash is the one the fake iBoot publishes in /chosen/boot-manifest-hash (pack deviceTree.bootManifestHashHex).
 import json as _json

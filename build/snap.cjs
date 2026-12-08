@@ -8,7 +8,7 @@ function machine(onUart) {
   // CORE=wasm runs the Rust/WASM core (wasm_machine.cjs) instead of emu.js.
   const m = (process.env.CORE === 'wasm' ? require('./wasm_machine.cjs') : E).createMachine(onUart, () => {});
   const SEPFW = process.env.SEPFW ?? (__dirname + '/../rootfs/sep/sep-firmware.n104.RELEASE.im4p');   // local only, never committed
-  B.bootKernel(m, fs.readFileSync(KC), () => {}, B.BUILTIN_PACK, { sepFirmware: SEPFW && fs.existsSync(SEPFW) ? fs.readFileSync(SEPFW) : null });
+  B.bootKernel(m, fs.readFileSync(KC), () => {}, B.BUILTIN_PACK, { sepFirmware: SEPFW && fs.existsSync(SEPFW) ? fs.readFileSync(SEPFW) : null, extraTrustCache: process.env.EXTRA_TC ? new Uint8Array(fs.readFileSync(process.env.EXTRA_TC)) : null });
   m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK, () => {}, { overlay: process.env.OVERLAY || (__dirname + '/../rootfs/volumes.overlay') });
   if (process.env.JIT) m.setJit(true);
   return m;

@@ -504,11 +504,16 @@ function stageIBoot(m, bytes, parsed, log, pack = BUILTIN_PACK, opts = {}) {
     // module at offset 8 (8 + 0x18 + 2369*0x16 = the payload end,
     // exactly). AMFI's later load consumes module 0 via the pointer
     // the validator records.
-    const tcBytes = new Uint8Array(8 + tcPayload.length);
+    // krnl11-sh: opts.extraTrustCache (a v1 module from shell/build_tc.py, carrying only the CDHashes of
+    // our own binaries) rides as module 1 of the same serialized frame — the static lookup walks every
+    // module. The IPSW module stays module 0, byte for byte; without the option the frame is unchanged.
+    const mods = [tcPayload, ...(opts.extraTrustCache ? [opts.extraTrustCache] : [])];
+    const hdr = 4 + 4 * mods.length;
+    const tcBytes = new Uint8Array(hdr + mods.reduce((n, x) => n + x.length, 0));
     const tcDv = new DataView(tcBytes.buffer);
-    tcDv.setUint32(0, 1, true);
-    tcDv.setUint32(4, 8, true);
-    tcBytes.set(tcPayload, 8);
+    tcDv.setUint32(0, mods.length, true);
+    for (let i = 0, o = hdr; i < mods.length; o += mods[i].length, i++) { tcDv.setUint32(4 + 4 * i, o, true); tcBytes.set(mods[i], o); }
+    if (opts.extraTrustCache) log("iBoot: trust cache module 1: " + new DataView(opts.extraTrustCache.buffer, opts.extraTrustCache.byteOffset).getUint32(20, true) + " extra CDHash(es)");
     const tcAddr = BigInt(pack.memory.kernelPhysBase) - BigInt(pack.memory.anchorGap);
     const tcSize = align(BigInt(tcBytes.length));
     // r19: SEP firmware preload (the opaque IM4P bytes, supplied by the caller — never part of the pack). Placed in
