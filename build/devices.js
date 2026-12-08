@@ -341,6 +341,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
   const readBlocks = opts.read || ((lba, n) => new Uint8Array(n << lbaShift));
   const st = { asqTail: 0, ioSq: {}, ioCq: {}, cq: {}, sqHead: {} };     // cq[id] = {base, size, tail, phase, head}
   let intMask = 0, pending = false;   // (re-derived on restore from the queues)
+  let inflight = 0;                  // reads waiting on on-demand media: the guest is frozen meanwhile (blocked())
   const line = () => aic.raise(irq, pending && !(intMask & 1) ? 1 : 0);   // H-INTMS: INTMS/INTMC gate the vector
   const pageSize = () => 1 << (12 + Number(((regs.get(0x14) || 0n) >> 7n) & 0xFn));
   const rd64 = a => m.readPhys(a, 8), wr = (a, v, n) => m.writePhys(a, v, n);
@@ -411,7 +412,16 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     } else {
       if (opc === 0x02) {                                            // Read
         const slba = rd64(entry + 40n), nlb = (cdw12 & 0xFFFF) + 1;
-        dmaWrite(prp1, prp2, nsid === 1 ? readBlocks(slba, nlb) : new Uint8Array(nlb << lbaShift));
+        let data;
+        try { data = nsid === 1 ? readBlocks(slba, nlb) : new Uint8Array(nlb << lbaShift); }
+        catch (e) {   // on-demand media (the page's UDIF disk): complete the command once its data has arrived
+          if (!e || !e.pending) throw e;
+          L('read-pending', String(slba), nlb); inflight++;
+          if (m.hostStop) m.hostStop();   // freeze the guest now: no guest time may pass while the host read is in flight
+          e.pending.then(() => { inflight--; exec(sqid, entry); }, err => { inflight--; L('read-failed', String(err && err.message || err)); complete(cqid, sqid, cid, 0x2 << 8 | 0x81); });
+          return;
+        }
+        dmaWrite(prp1, prp2, data);
       } else if (opc === 0x01) {                                     // Write: into the copy-on-write overlay (ns1), else refused
         const slba = rd64(entry + 40n), nlb = (cdw12 & 0xFFFF) + 1;
         if (nsid === 1 && opts.write) opts.write(slba, dmaRead(prp1, prp2, nlb << lbaShift)); else status = (0x2 << 8);
@@ -426,6 +436,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
   }
   const dev = {
     name: "nvme", base, size, log, regs, st,
+    blocked() { return inflight > 0; },
     read(off, sz) {
       off = Number(off); let v;
       if (off === 0x0) v = 0xFFn | (1n << 16n) | (0x20n << 24n) | (1n << 37n);   // CAP: MQES 255, CQR, TO 16 s, CSS NVM
@@ -643,7 +654,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   if (pack.nvmeModel && out.aic) {
     const nm = pack.nvmeModel, r = nodeRegs(pack, nm.node, armIoBase), w = nm.window ?? nm.regIndex;
     const imgPath = opts.image !== undefined ? opts.image : (nm.image ? require('path').join(__dirname, '..', nm.image) : null);
-    const disk = makeCowDisk(imgPath);
+    const disk = opts.disk || makeCowDisk(imgPath);   // opts.disk: a ready-made disk (the page's on-demand UDIF disk)
     if (opts.overlay && require('fs').existsSync(opts.overlay)) disk.loadOverlay(opts.overlay);
     out.disk = disk;
     const media = nm.gpt ? makeGptDisk(disk, nm.gpt) : disk;
@@ -660,12 +671,19 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     });
   }
   // Devices with replies in flight: run in short slices and tick them (core-agnostic; no effect when none is pending).
+  // Devices waiting on the host (the page's on-demand disk): the guest does not run at all until they are done, so
+  // host latency never becomes guest time (otherwise idle-skip would jump to the I/O timeout while a chunk loads).
   const tickers = Object.values(out).filter(d => d && typeof d.tick === 'function');
-  if (tickers.length && !m.__ticked) {
+  const blockers = Object.values(out).filter(d => d && typeof d.blocked === 'function');
+  m.hostBlocked = () => blockers.some(d => d.blocked());
+  m.hostStop = () => { if (m.status === 'ready' && m.setStatus) { m.setStatus('wfi'); m.__hostStopped = true; } };
+  if ((tickers.length || blockers.length) && !m.__ticked) {
     const rawRun = m.run.bind(m); m.__ticked = true;
     m.run = max => {
       let left = Math.max(0, Math.floor(max)), st = m.status;
       while (left > 0) {
+        if (m.hostBlocked()) return m.status;
+        if (m.__hostStopped) { m.__hostStopped = false; m.resume(); }
         const pend = tickers.some(d => d.pending());
         const before = m.icount; st = rawRun(pend ? Math.min(left, 256) : left);
         const ran = Number(m.icount - before); left -= ran;

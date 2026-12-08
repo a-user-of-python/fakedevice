@@ -143,6 +143,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
       return STATUS[e.krnl_run(BigInt(Math.max(0, Math.floor(max))))];
     },
     resume() { if (this.status === "wfi") e.krnl_set_status(0); },
+    setStatus(s) { e.krnl_set_status({ halted: 1, trap: 2, undefined: 3, wfi: 4 }[s] || 0); },
   };
 }
 

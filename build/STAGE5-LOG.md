@@ -777,3 +777,12 @@ AKS unified call (0x…906f300) builds a 136-byte call struct; transport (0x…9
 Reply frame: ep 8, tag|0x80, same op (byte 2 checked), byte 3 = signed status, bytes 6-7 = reply length in the OOL out-buffer.
 Codec (0x…907b548, encode w0=1 / decode w0=0): stream of items; header item = u32 0x50 + 80-byte call header; then transform item (0x…907c8a0), item 0x…907c1bc, u32 status (ctx+80, raw 4 bytes), request: u64 ctx+88 + buffer ctx+96/104 (u32 len + data, 4-aligned); reply: u64 ctx+112 + buffer ctx+120/128.
 Requests seen: op 1 len 0x64 (negotiate), op 2 len 0x470, op 3 len 0x8c and op 4 len 0x6c (DER parameter set {cb, kt, oo}).
+
+## r40 — deferred (async) NVMe reads for the page's IPSW-backed disk
+Hypothesis: the page's "waiting on root device" is just the missing disk; an on-demand UDIF view of the IPSW's
+rootfs dmg serves it if the guest is frozen the instant a host read goes pending.
+First try (check hostBlocked only between run slices) failed: the guest ran on after the doorbell, WFI idle-skip
+jumped to the NVMe command deadline -> "Fatal error occurred" panic. Fix: NVMe calls m.hostStop() from the pending
+path (core status -> wfi at once, both cores), the run wrapper resumes when the read lands.
+Verdict (Node, rootfs-18H17.img wrapped to defer every first read): 492 deferred reads, root mounts, boot reaches the
+same mount-phase-1 exit(66) as the synchronous path (no Data volume on a System-only disk). Confirmed.

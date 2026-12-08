@@ -2552,6 +2552,7 @@ function createMachine(onUart, onLog, opts = {}) {
       return out.reverse();
     },
     resume() { if (status === "breakpoint" || status === "wfi") status = "ready"; },
+    setStatus(s) { status = s; },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     reset() {
       pages.clear(); sysregs.clear(); gxfBank.clear(); inGL = false; spsel = 1; spAlt = 0n; curEl = 1; gxfEnters = 0; mmioLog.clear(); fetchPaBase = -1n; fetchPage = null; cntvDeadline = null; daif = 0x3C0; irqPin = false; idleSkip = 0; fireAtVt = Infinity; asyncCount = 0;
