@@ -854,7 +854,7 @@
     "kernelVirtBase": "0xFFFFFFF007004000",
     "memSize": "0x100000000",
     "pageSize": "0x4000",
-    "anchorGap": "0x200000"
+    "anchorGap": "0x1000000"
   },
   "packVersion": 1,
   "soc": "t8030",
@@ -3713,5 +3713,9 @@
       62,
       63
     ]
+  },
+  "sepFirmware": {
+    "note": "r19: real iBoot preloads the SEP firmware (sep-firmware.n104.RELEASE.im4p) and publishes /chosen/memory-map/SEPFW + /chosen/sepfw-load-at-boot=1; the kernel's AppleSEPFirmware::fromPreload maps it to the SEP and AppleSEPBooter boots it through the SEPROM. The bytes are Apple's and are supplied at boot by the host (never in the pack); they sit in the EXTRADATA anchor gap gapOffset bytes above the trust cache. anchorGap widened 0x200000 -> 0x1000000 to hold them.",
+    "gapOffset": "0x100000"
   }
 }

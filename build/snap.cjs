@@ -6,7 +6,8 @@ const E = require('./emu.js'), B = require('./boot.js'), D = require('./devices.
 const KC = process.env.KC || __dirname + '/../kernelcache/kernelcache.raw';
 function machine(onUart) {
   const m = E.createMachine(onUart, () => {});
-  B.bootKernel(m, fs.readFileSync(KC), () => {});
+  const SEPFW = process.env.SEPFW ?? (__dirname + '/../rootfs/sep/sep-firmware.n104.RELEASE.im4p');   // local only, never committed
+  B.bootKernel(m, fs.readFileSync(KC), () => {}, B.BUILTIN_PACK, { sepFirmware: SEPFW && fs.existsSync(SEPFW) ? fs.readFileSync(SEPFW) : null });
   m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK, () => {}, { overlay: process.env.OVERLAY || (__dirname + '/../rootfs/volumes.overlay') });
   if (process.env.JIT) m.setJit(true);
   return m;
