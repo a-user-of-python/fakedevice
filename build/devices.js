@@ -186,7 +186,8 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
       L('r', off.toString(16), v.toString(16)); return v;
     },
     write(off, val) {
-      off = Number(off); L('w', off.toString(16), val.toString(16)); regs.set(off, val);
+      off = Number(off); L('w', off.toString(16), val.toString(16)); const was = regs.get(off) || 0n; regs.set(off, val);
+      if (off === I2A_CTRL && (val & 1n) && !(was & 1n) && opts.onEnable) opts.onEnable(push);   // AP starts listening (sepOS)
       if (off === 0x8808) ap2iop(regs.get(0x8800) || 0n, val);
     },
     afterRestore() { aic.raise(irq, q.length ? 1 : 0); },
@@ -196,22 +197,34 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   return dev;
 }
 
-// ---------------- SEP boot ROM (behavioural) ----------------
-// AppleSEPBooter talks to the SEPROM over the A7IOP mailbox with raw u64 messages:
-// byte0 = endpoint (0xFF = bootstrap), byte2 = opcode, byte3 = param, bits 63:32 = data.
-// rom.replies maps an AP opcode to the SEP->AP opcode(s) the ROM answers with (pack data,
-// decoded from AppleSEPBooter::_bootAction); unknown opcodes are logged and left unanswered.
-function sepRom(rom, lg) {
-  const st = { phase: 'rom' };
-  const mk = (ep, op, param, data) => (BigInt(data) << 32n) | (BigInt(param & 0xFF) << 24n) | (BigInt(op & 0xFF) << 16n) | BigInt(ep & 0xFF);
+// ---------------- sepOS (behavioural) ----------------
+// On a cold boot this kernel never boots the SEP itself (bootSEP runs only on hibernate/sleep wake):
+// iBoot has already started sepOS, and AppleSEPManager just enables the mailbox and listens.
+// Messages are raw u64, not RTKit: byte0 = endpoint, byte1 = tag, byte2 = opcode, byte3 = param,
+// bits 63:32 = data. Discovery (EP 0xFD, AppleSEPDiscovery::_msgReceived): opcode 0 advertise_ep
+// (param = endpoint id, data = name, first character in the most significant byte; the kernel
+// exposes nub "sep-endpoint,<name>"), opcode 1 advertise_ep_ools (param = id, data bytes =
+// ool in min/max, out min/max pages). cfg.endpoints (pack data) lists what sepOS advertises.
+function sepOS(cfg, lg) {
+  const st = { advertised: false };
+  const mk = (ep, op, param, data, tag = 0) => (BigInt(data >>> 0) << 32n) | (BigInt(param & 0xFF) << 24n) | (BigInt(op & 0xFF) << 16n) | (BigInt(tag & 0xFF) << 8n) | BigInt(ep & 0xFF);
+  const fourcc = n => { const t = (n + '    ').slice(0, 4); return ((t.charCodeAt(0) << 24) | (t.charCodeAt(1) << 16) | (t.charCodeAt(2) << 8) | t.charCodeAt(3)) >>> 0; };
+  const L = (...e) => { lg.push(e); if (lg.length > 8192) lg.shift(); };
+  const send = (push, ep, op, param, data, tag) => { L('i2a', ep, op, param, (data >>> 0).toString(16)); push(mk(ep, op, param, data, tag), 0); };
+  function advertise(push) {
+    if (st.advertised) return; st.advertised = true;
+    for (const e of cfg.endpoints || []) {
+      send(push, 0xFD, 0, e.id, fourcc(e.name));
+      const o = e.ools || [0, 0, 0, 0];
+      send(push, 0xFD, 1, e.id, (o[0] & 0xFF) | ((o[1] & 0xFF) << 8) | ((o[2] & 0xFF) << 16) | ((o[3] & 0xFF) << 24));
+    }
+  }
   const fn = (msg, ep, push) => {
-    const e = Number(msg & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn), data = msg >> 32n;
-    lg.push(['a2i', e, op, param, data.toString(16)]); if (lg.length > 4096) lg.shift();
-    const r = e === 0xFF && rom.replies ? rom.replies[op] : null;
-    if (!r) return;
-    for (const x of r) { const out = mk(0xFF, x.op, x.param || 0, x.data ?? 0); lg.push(['i2a', 0xFF, x.op, x.param || 0, (x.data ?? 0).toString(16)]); push(out, 0); if (x.phase) st.phase = x.phase; }
+    const e = Number(msg & 0xFFn), tag = Number((msg >> 8n) & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn);
+    L('a2i', e, op, param, (msg >> 32n).toString(16), 'tag', tag);
   };
-  fn.st = st; return fn;
+  fn.onEnable = advertise; fn.st = st;
+  return fn;
 }
 
 // ---------------- NVMe controller (ANS2 NVMe block, ans reg window 3) ----------------
@@ -516,7 +529,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const r = nodeRegs(pack, cfg.node, armIoBase); if (!r) continue;
     const o = Object.assign({}, cfg);
     if (key === 'sio' && cfg.asio) o.onApp = sioApp();
-    if (key === 'sep' && cfg.rom) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepRom(cfg.rom, lg); o.appLog = lg; }
+    if (key === 'sep' && cfg.os) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepOS(cfg.os, lg); o.onEnable = o.onApp.onEnable; o.appLog = lg; }
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
     out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;

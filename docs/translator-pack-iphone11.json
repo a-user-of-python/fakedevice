@@ -3713,9 +3713,20 @@
       62,
       63
     ],
-    "rom": {
-      "note": "r23: SEPROM behavioural model. The SEP is not RTKit: no HELLO; every AP message goes to the ROM model (devices.js sepRom). replies: AP bootstrap opcode -> SEP->AP messages, decoded from AppleSEPBooter::_bootAction; empty until the AP's command stream is observed.",
-      "replies": {}
+    "os": {
+      "note": "r24: sepOS behavioural model (devices.js sepOS). On a cold boot iBoot has already started sepOS; when AppleSEPManager enables the mailbox the model advertises its endpoints over discovery (EP 0xFD). AppleSEPKeyStore matches nub 'sep-endpoint,sks'. Ids and OOL page counts are experiment values until the real sepOS table is decoded; each AP request is logged.",
+      "endpoints": [
+        {
+          "name": "sks",
+          "id": 8,
+          "ools": [
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      ]
     }
   },
   "sepFirmware": {

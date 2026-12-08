@@ -691,3 +691,7 @@ b16: no lockdown panic; boot reaches user space past 1G (root disk0s1s1, AppleSE
 ## r23 finding — cold boot never calls bootSEP
 bootSEP (0x...8c0edb4) has two callers: 0x...8c18680 (inside the IOHibernateState==2 wake routine 0x...8c18368, called from _setPowerState 0x...8c1ad04) and 0x...8c1afd4 (_setPowerState, only when +200 == 1; +200 is set from IOPMSystemSleepType in a virtual at 0x...8c1b7a0). Cold boot: +204 = 0 -> _setPowerState marks SEP on (state 2) and waits. So on cold boot this kernel expects iBoot to have booted sepOS already; the emulator must play a *running* sepOS on the mailbox (HANDOFF-V3 Part A), not the SEPROM. ROM-mode census (no HELLO, from 500M to 1.1G): AP sends nothing — it waits for sepOS to speak first.
 Tools: tools/bp_bt.cjs, fnstr.py, blxref.py, fn_trace.cjs, sep_rom_census.cjs.
+
+## r24 hypothesis — sepOS discovery
+Decoded AppleSEPDiscovery::_msgReceived: EP_DISCOVERY = 0xFD; byte2 opcode 0 = advertise_ep (byte3 id, bits 63:32 name, first char in MSB; nub "sep-endpoint,<name>" via template "sep-endpoint,xxxx", trailing spaces trimmed), opcode 1 = advertise_ep_ools. AppleSEPKeyStore matches "sep-endpoint,sks". Boot stalls after xART/Preboot mount (data volume needs the keybag) with zero AP->SEP sends.
+Prediction: sepOS model advertising sks (id 8) when the AP enables the mailbox -> the kernel exposes the sks nub, AppleSEPKeyStore attaches, sets OOL buffers and sends its first sks request(s) to EP 8 (logged). Resume from snap-b16-500m.
