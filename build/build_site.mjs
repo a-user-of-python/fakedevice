@@ -16,7 +16,9 @@ let host = readFileSync(new URL('./wasm_machine.cjs', import.meta.url), 'utf8')
 for (const bad of ['process.', 'fs.', 'require(']) if (host.replace(/\/\/[^\n]*/g, '').includes(bad)) throw new Error('wasm host still uses ' + bad);
 const fast = 'var WasmCore = (function () {\n  var module = { exports: {} };\n  var KRNL_WASM_BYTES = Uint8Array.from(atob("' +
   wasmBytes.toString('base64') + '"), function (c) { return c.charCodeAt(0); });\n' + host + '\n  return module.exports;\n})();\n';
-const coreAll = core + fast;
+// The authored-volume patch (tools/make_overlay_patch.py): only our own bytes; the page applies it over the IPSW's image.
+const fdop = 'var VOLUMES_FDOP_B64 = "' + readFileSync(new URL('./volumes.fdop', import.meta.url)).toString('base64') + '";\n';
+const coreAll = core + fdop + fast;
 let h = readFileSync(page, 'utf8');
 const i = h.indexOf('<script>') + 8, j = h.indexOf('</script>', i);
 h = h.slice(0, i) + '\n' + coreAll + h.slice(j);
