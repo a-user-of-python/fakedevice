@@ -43,7 +43,7 @@ impl VEnt { const EMPTY: VEnt = VEnt { tag: u64::MAX, ep: 0, ptr: std::ptr::null
 #[inline(always)]
 fn vslot(va: u64) -> usize { ((va >> 12) ^ (va >> 20)) as usize & (VC - 1) }
 #[inline(always)]
-unsafe fn load_n(p: *const u8, size: u32) -> u64 {
+pub(crate) unsafe fn load_n(p: *const u8, size: u32) -> u64 {
     match size {
         8 => std::ptr::read_unaligned(p as *const u64),
         4 => std::ptr::read_unaligned(p as *const u32) as u64,
@@ -121,6 +121,7 @@ pub struct Machine {
     // Only filled during a step, after an access succeeded (so EL0 permission held).
     vrc: Box<[VEnt]>, vwc: Box<[VEnt]>, vfc: Box<[VEnt]>,
     pub(crate) mem_epoch: u32,
+    pub(crate) blocks: Box<[fast::Blk]>,
     pub(crate) tlb_live: bool,
 }
 
@@ -207,6 +208,7 @@ impl Machine {
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
             vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1,
+            blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
 
@@ -244,7 +246,7 @@ impl Machine {
         if self.mem_epoch == 0 { self.vrc.fill(VEnt::EMPTY); self.vwc.fill(VEnt::EMPTY); self.vfc.fill(VEnt::EMPTY); self.mem_epoch = 1; }
     }
     #[inline(always)]
-    fn vtag(&self, va: u64) -> u64 { (va >> 12) | ((self.cur_el as u64) << 60) | ((self.mmu_on as u64) << 61) }
+    pub(crate) fn vtag(&self, va: u64) -> u64 { (va >> 12) | ((self.cur_el as u64) << 60) | ((self.mmu_on as u64) << 61) }
     /// Remembers that VA page `va` maps to RAM page `pa` (for the given cache).
     #[inline(never)]
     fn vfill(&mut self, which: u8, va: u64, pa: u64) {
@@ -485,6 +487,11 @@ impl Machine {
                     self.idle_loop_skips += 1;
                 }
             }
+            if self.daif & 0x80 != 0 || !self.irq_pin {
+                if let Some((k, go)) = self.run_block(h, max - n) {
+                    if k > 0 { n += k; if !go { break; } continue; }
+                }
+            }
             if !self.step(h) { break; }
             n += 1;
         }
@@ -514,6 +521,12 @@ impl Machine {
         self.finish(r, start)
     }
 
+    pub(crate) fn finish_pub(&mut self, r: Result<bool, sys::Exc>, start: u64) -> bool { self.finish(r, start) }
+    /// Host pointer of the RAM page holding `pc`, if the fetch cache has it for the current state.
+    pub(crate) fn fetch_ptr(&self, pc: u64) -> Option<*mut u8> {
+        let e = self.vfc[vslot(pc)];
+        if e.tag == self.vtag(pc) && e.ep == self.mem_epoch { Some(e.ptr) } else { None }
+    }
     #[inline(always)]
     fn finish(&mut self, r: Result<bool, sys::Exc>, start: u64) -> bool {
         match r {

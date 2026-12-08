@@ -90,4 +90,4 @@ pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
         7 => mm.idle_skip = v, 8 => mm.exc_count = v, 9 => mm.async_count = v, 10 => mm.gxf_enters = v,
         11 => { mm.tpi = v; mm.recompute_timer(); }, 12 => mm.icount = v, _ => {} }
 }
-#[no_mangle] pub extern "C" fn krnl_set_idle_pc(v: u64, on: u32) { m().idle_pc = if on != 0 { Some(v) } else { None } }
+#[no_mangle] pub extern "C" fn krnl_set_idle_pc(v: u64, on: u32) { let mm = m(); mm.idle_pc = if on != 0 { Some(v) } else { None }; }

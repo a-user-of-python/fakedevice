@@ -175,6 +175,12 @@ impl Machine {
         let mut x = self.dcache[s];
         if x.insn != insn { x = decode(insn); self.dcache[s] = x; }
         if x.op == SLOW { return self.exec_r(h, insn); }
+        self.exec_op(h, &x)
+    }
+
+    /// Runs one fast-path record (never SLOW).
+    #[inline(always)]
+    fn exec_op<H: Host>(&mut self, h: &mut H, x: &D) -> Result<bool, Exc> {
         self.icount += 1;
         let pc = self.pc;
         let next = pc.wrapping_add(4);
@@ -306,5 +312,97 @@ impl Machine {
         }
         self.pc = next;
         Ok(true)
+    }
+}
+
+// ---------------- basic blocks ----------------
+// A block is a straight run of fast-path records starting at one PC, ending at a branch,
+// the end of the page, the idle PC, or the first SLOW word. It is keyed like the fetch
+// cache (VA page tag + mem_epoch) plus the idle PC it was built under.
+// Before each record runs, its word is re-read from the host page and compared, so a
+// rewritten instruction simply ends the block and takes the normal step path.
+pub(crate) const BLKN: usize = 4096;
+pub(crate) const BLKMAX: usize = 32;
+
+pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub len: u32, pub ptr: *mut u8, pub ds: [D; BLKMAX] }
+impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, len: 0, ptr: std::ptr::null_mut(), ds: [D_EMPTY; BLKMAX] } } }
+
+#[inline(always)]
+fn bslot(pc: u64) -> usize { ((pc >> 2) ^ (pc >> 14)) as usize & (BLKN - 1) }
+#[inline(always)]
+fn is_branch(op: u8) -> bool { (B..=BLR).contains(&op) }
+
+impl Machine {
+    /// The block at the current PC, building it if the fetch cache knows its page.
+    #[inline(always)]
+    fn block_at(&mut self) -> Option<*const Blk> {
+        let pc = self.pc;
+        let tag = self.vtag(pc);
+        let s = bslot(pc);
+        let b = &self.blocks[s];
+        if b.pc == pc && b.tag == tag && b.ep == self.mem_epoch && b.idle == self.idle_pc {
+            return if b.len == 0 { None } else { Some(b as *const Blk) };
+        }
+        self.build_block(s, tag)
+    }
+    #[inline(never)]
+    fn build_block(&mut self, s: usize, tag: u64) -> Option<*const Blk> {
+        let pc = self.pc;
+        if pc & 3 != 0 { return None; }
+        let ptr = self.fetch_ptr(pc)?;                      // page must already be in the fetch cache
+        let mut b = std::mem::replace(&mut self.blocks[s], Blk::empty());
+        b.pc = pc; b.tag = tag; b.ep = self.mem_epoch; b.idle = self.idle_pc; b.ptr = ptr; b.len = 0;
+        let mut a = pc;
+        while (b.len as usize) < BLKMAX {
+            if b.len > 0 && (a & 0xFFF == 0 || Some(a) == self.idle_pc) { break; }
+            let w = unsafe { crate::load_n(ptr.add((a & 0xFFF) as usize), 4) } as u32;
+            let x = decode(w);
+            if x.op == SLOW { break; }
+            b.ds[b.len as usize] = x;
+            b.len += 1;
+            if is_branch(x.op) { break; }
+            a = a.wrapping_add(4);
+        }
+        self.blocks[s] = b;
+        if self.blocks[s].len == 0 { None } else { Some(&self.blocks[s] as *const Blk) }
+    }
+
+    /// Runs block `b` (its first record is at the current PC, whose run-loop checks are done).
+    /// Returns (instructions executed, keep running).
+    #[inline(always)]
+    pub(crate) fn run_block<H: Host>(&mut self, h: &mut H, budget: u64) -> Option<(u64, bool)> {
+        let b = self.block_at()?;
+        // icount at which a timer FIQ could become due: stop before reaching it.
+        let lim = if self.daif & 0x40 != 0 || self.fire_at_vt == f64::INFINITY { u64::MAX } else { self.fiq_icount_limit() };
+        let irq_live = self.daif & 0x80 == 0;
+        let b = unsafe { &*b };
+        let len = (b.len as u64).min(budget) as usize;
+        let mut n = 0u64;
+        for j in 0..len {
+            let x = &b.ds[j];
+            if j > 0 && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
+            let pc = self.pc;
+            let w = unsafe { crate::load_n(b.ptr.add((pc & 0xFFF) as usize), 4) } as u32;
+            if w != x.insn { break; }
+            self.in_step = true;
+            let r = self.exec_op(h, x);
+            self.in_step = false;
+            n += 1;
+            match r {
+                Ok(_) => {}
+                Err(e) => { return Some((n, self.finish_pub(Err(e), pc))); }
+            }
+        }
+        Some((n, true))
+    }
+
+    /// Smallest icount c with (c + idle_skip) as f64 >= fire_at_vt (exactly as vt() compares).
+    fn fiq_icount_limit(&self) -> u64 {
+        let f = self.fire_at_vt;
+        let idle = self.idle_skip;
+        let mut c = if f <= idle as f64 { 0 } else { (f - idle as f64).ceil().min(u64::MAX as f64) as u64 };
+        while c > 0 && ((c - 1).wrapping_add(idle)) as f64 >= f { c -= 1; }
+        while (c.wrapping_add(idle) as f64) < f && c < u64::MAX { c += 1; }
+        c
     }
 }
