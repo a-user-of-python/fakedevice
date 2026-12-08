@@ -10,6 +10,7 @@ mod imports {
         pub fn host_uart_tx(b: u32);
         pub fn host_mmio_read(addr: u64, size: u32) -> u64;
         pub fn host_mmio_write(addr: u64, val: u64, size: u32);
+        pub fn host_irq_pin() -> u32;
     }
 }
 
@@ -21,6 +22,8 @@ impl Host for JsHost {
     fn mmio_read(&mut self, addr: u64, size: u32) -> u64 { unsafe { imports::host_mmio_read(addr, size) } }
     #[cfg(target_arch = "wasm32")]
     fn mmio_write(&mut self, addr: u64, val: u64, size: u32) { unsafe { imports::host_mmio_write(addr, val, size) } }
+    #[cfg(target_arch = "wasm32")]
+    fn irq_pin(&mut self) -> Option<bool> { Some(unsafe { imports::host_irq_pin() } != 0) }
 }
 
 static mut M: Option<Machine> = None;
@@ -45,12 +48,59 @@ pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BU
 #[no_mangle] pub extern "C" fn krnl_icount() -> u64 { m().icount }
 #[no_mangle] pub extern "C" fn krnl_get_pc() -> u64 { m().pc }
 #[no_mangle] pub extern "C" fn krnl_set_pc(v: u64) { m().pc = v }
-#[no_mangle] pub extern "C" fn krnl_get_sp() -> u64 { m().sp }
-#[no_mangle] pub extern "C" fn krnl_set_sp(v: u64) { m().sp = v }
-#[no_mangle] pub extern "C" fn krnl_get_x(i: u32) -> u64 { m().x[i as usize] }
-#[no_mangle] pub extern "C" fn krnl_set_x(i: u32, v: u64) { m().x[i as usize] = v }
+#[no_mangle] pub extern "C" fn krnl_get_sp() -> u64 { m().r[32] }
+#[no_mangle] pub extern "C" fn krnl_set_sp(v: u64) { m().r[32] = v }
+#[no_mangle] pub extern "C" fn krnl_get_x(i: u32) -> u64 { if i < 31 { m().r[i as usize] } else { 0 } }
+#[no_mangle] pub extern "C" fn krnl_set_x(i: u32, v: u64) { if i < 31 { m().r[i as usize] = v } }
 #[no_mangle] pub extern "C" fn krnl_get_nzcv() -> u32 { m().nzcv() }
 #[no_mangle] pub extern "C" fn krnl_set_nzcv(f: u32) { let mm = m(); mm.n = ((f >> 3) & 1) as u8; mm.z = ((f >> 2) & 1) as u8; mm.c = ((f >> 1) & 1) as u8; mm.v = (f & 1) as u8; }
 #[no_mangle] pub extern "C" fn krnl_read_phys(addr: u64, size: u32) -> u64 { m().read_phys(&mut JsHost, addr, size) }
 #[no_mangle] pub extern "C" fn krnl_write_phys(addr: u64, v: u64, size: u32) { m().write_phys(&mut JsHost, addr, v, size) }
 #[no_mangle] pub extern "C" fn krnl_uart_push(b: u32) { m().uart_rx.push_back(b as u8) }
+#[no_mangle] pub extern "C" fn krnl_get_v(i: u32, hi: u32) -> u64 { let v = m().vr[i as usize]; if hi != 0 { (v >> 64) as u64 } else { v as u64 } }
+#[no_mangle] pub extern "C" fn krnl_set_v(i: u32, lo: u64, hi: u64) { m().vr[i as usize] = (lo as u128) | ((hi as u128) << 64) }
+#[no_mangle] pub extern "C" fn krnl_clear_ram() { m().clear_ram() }
+
+// ---- system state (sys.rs): fuzzers and the boot bridge ----
+#[no_mangle] pub extern "C" fn krnl_get_sysreg(key: u32) -> u64 { m().sr(key) }
+#[no_mangle] pub extern "C" fn krnl_set_sysreg(key: u32, v: u64) { m().sysregs.insert(key, v); }
+#[no_mangle] pub extern "C" fn krnl_clear_sysregs() { let mm = m(); mm.sysregs.clear(); mm.gxf_bank.clear(); mm.cntv_deadline = None; mm.recompute_timer(); mm.flush_tlb(); }
+/// Sorted list of present sysreg keys, written to the scratch buffer; returns the count.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn krnl_sysreg_keys() -> u32 {
+    let mut ks: Vec<u32> = m().sysregs.keys().copied().collect();
+    ks.sort();
+    unsafe { BUF.clear(); for k in &ks { BUF.extend_from_slice(&k.to_le_bytes()); } }
+    ks.len() as u32
+}
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
+#[no_mangle] pub extern "C" fn krnl_flush_tlb() { m().flush_tlb() }
+/// Scalar machine state by index (0 cur_el, 1 spsel, 2 sp_alt, 3 daif, 4 mmu_on, 5 in_gl,
+/// 6 irq_pin, 7 idle_skip, 8 exc_count, 9 async_count, 10 gxf_enters, 11 tpi, 12 icount).
+#[no_mangle] pub extern "C" fn krnl_get_state(i: u32) -> u64 {
+    let mm = m();
+    match i { 0 => mm.cur_el as u64, 1 => mm.spsel as u64, 2 => mm.sp_alt, 3 => mm.daif as u64, 4 => mm.mmu_on as u64,
+        5 => mm.in_gl as u64, 6 => mm.irq_pin as u64, 7 => mm.idle_skip, 8 => mm.exc_count, 9 => mm.async_count,
+        10 => mm.gxf_enters, 11 => mm.tpi, 12 => mm.icount, 13 => mm.host_mmio as u64, 14 => mm.idle_loop_skips, _ => 0 }
+}
+#[no_mangle] pub extern "C" fn krnl_set_state(i: u32, v: u64) {
+    let mm = m();
+    match i { 0 => mm.cur_el = v as u8, 1 => mm.spsel = v as u8, 2 => mm.sp_alt = v, 3 => mm.daif = v as u32,
+        4 => { mm.mmu_on = v != 0; mm.flush_tlb(); }, 5 => mm.in_gl = v != 0, 6 => mm.irq_pin = v != 0,
+        7 => mm.idle_skip = v, 8 => mm.exc_count = v, 9 => mm.async_count = v, 10 => mm.gxf_enters = v,
+        11 => { mm.tpi = v; mm.recompute_timer(); }, 12 => mm.icount = v, 13 => mm.host_mmio = v != 0, _ => {} }
+}
+#[no_mangle] pub extern "C" fn krnl_set_idle_pc(v: u64, on: u32) { let mm = m(); mm.idle_pc = if on != 0 { Some(v) } else { None }; }
+
+/// Virtual-address access outside a step (emu.js readMem/writeMem from host code).
+/// A fault is dropped (no exception is delivered), like a backdoor access.
+#[no_mangle] pub extern "C" fn krnl_read_mem(addr: u64, size: u32) -> u64 {
+    let mm = m(); let r = mm.read_mem(&mut JsHost, addr, size); mm.pending = None; r.unwrap_or(0)
+}
+#[no_mangle] pub extern "C" fn krnl_write_mem(addr: u64, val: u64, size: u32) {
+    let mm = m(); let _ = mm.write_mem(&mut JsHost, addr, val, size); mm.pending = None;
+}
+#[no_mangle] pub extern "C" fn krnl_idle_loop_skips() -> u64 { m().idle_loop_skips }
