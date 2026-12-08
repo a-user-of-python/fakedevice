@@ -761,3 +761,7 @@ ROM state: status 1 at reset, 2 after Tz0 (op 5), 3 after a verified IMG4 (op 6)
 ROM log: status 1 -> Tz0 (105) -> status 2 -> op 6 IMG4 (iova 0x4000, read from the SEPFW region) verdict ok -> 106. Console: "SEP accepted IMG4", Obliterator check, Data mounted on /private/var, Baseband-Data / Update / Hardware mounted.
 New stop: mount-phase-2 exit(66): "failed to mount /private/var/hardware/FactoryData/System/Library/Caches/com.apple.factorydata -> /System/Library/Caches/com.apple.factorydata" (restore-time directory on the Hardware volume, not yet authored).
 Full gate suite on this tree: test_emu, simd, simdx, mul, keytest, adtcheck, packcheck, test_wasm, test_wasm_progs, test_smc PASS; test_jit 55,715 cases 0 mismatches; wasm_diff 0 mismatches; lockstep_wasm 100M OK.
+## r36 hypothesis
+Author Hardware:/FactoryData/System/Library/Caches/com.apple.factorydata (restore-time). Prediction: mount-phase-2 completes; next boot task runs (keybag / keybagd --init).
+## r36 verdict
+Confirmed: mount-phase-2, MSUEarlyBootTask, FIPS POST all pass. New stop: panic "SEP/OS failed to boot at stage 1 / Firmware type: SEPI / SEP state: 5" (caller 0xfffffff008c29d7c) after ROM 106 and AP EP 0xFE op 16 (shmbuf 0x7d8). Next: model booted-sepOS replies on EP 0xFE.

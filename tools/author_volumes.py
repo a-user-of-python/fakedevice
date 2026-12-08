@@ -309,6 +309,8 @@ if os.path.exists(SEPIMG4):
 vols.append(Vol('Baseband-Data', 0x80))
 vols.append(Vol('Update', 0xC0))
 vols.append(Vol('Hardware', 0x140))
+# mount-phase-2 bind-mounts FactoryData/System/Library/Caches/com.apple.factorydata (Hardware volume) over System's.
+ensure(vols[-1], 'FactoryData/System/Library/Caches/com.apple.factorydata')
 
 # ---------------- write objects ----------------
 next_oid = [nx['next_oid']]
