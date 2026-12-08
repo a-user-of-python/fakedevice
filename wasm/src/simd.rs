@@ -647,6 +647,8 @@ impl Machine {
             if is_pre || is_post { self.set(rn as u32, addr, true); }
             done!();
         }
+        // Below: op0 = x111 plus the LD/ST-structure words; integer loads/stores leave here.
+        if (insn >> 25) & 7 != 7 && insn & 0xBE00_0000 != 0x0C00_0000 { return None; } // + LD/ST structures
         let v = self.vr;
         let q = (insn >> 30) & 1;
         let u = (insn >> 29) & 1;
