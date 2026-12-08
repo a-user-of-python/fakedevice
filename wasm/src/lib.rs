@@ -36,6 +36,33 @@ impl Host for NullHost {}
 
 type Page = Box<[u8; 4096]>;
 
+const VC: usize = 256;
+#[derive(Clone, Copy)]
+struct VEnt { tag: u64, ep: u32, ptr: *mut u8 }
+impl VEnt { const EMPTY: VEnt = VEnt { tag: u64::MAX, ep: 0, ptr: std::ptr::null_mut() }; }
+#[inline(always)]
+fn vslot(va: u64) -> usize { ((va >> 12) ^ (va >> 20)) as usize & (VC - 1) }
+#[inline(always)]
+unsafe fn load_n(p: *const u8, size: u32) -> u64 {
+    match size {
+        8 => std::ptr::read_unaligned(p as *const u64),
+        4 => std::ptr::read_unaligned(p as *const u32) as u64,
+        2 => std::ptr::read_unaligned(p as *const u16) as u64,
+        1 => *p as u64,
+        _ => { let mut b = [0u8; 8]; std::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), size as usize); u64::from_le_bytes(b) }
+    }
+}
+#[inline(always)]
+unsafe fn store_n(p: *mut u8, val: u64, size: u32) {
+    match size {
+        8 => std::ptr::write_unaligned(p as *mut u64, val),
+        4 => std::ptr::write_unaligned(p as *mut u32, val as u32),
+        2 => std::ptr::write_unaligned(p as *mut u16, val as u16),
+        1 => *p = val as u8,
+        _ => std::ptr::copy_nonoverlapping(val.to_le_bytes().as_ptr(), p, size as usize),
+    }
+}
+
 pub struct Machine {
     pub x: [u64; 31],
     /// AdvSIMD/FP registers, 128 bits each.
@@ -89,6 +116,11 @@ pub struct Machine {
     pub(crate) tlb_tag: Box<[u64; sys::TLBN]>,
     pub(crate) tlb_val: Box<[u64; sys::TLBN]>,
     pub(crate) dcache: Box<[fast::D]>,
+    // Virtual-page -> host-page caches for RAM (read, write, fetch). Tag = VA page | EL | MMU;
+    // `mem_epoch` is bumped by every TLB flush and RAM clear, which invalidates them all.
+    // Only filled during a step, after an access succeeded (so EL0 permission held).
+    vrc: Box<[VEnt]>, vwc: Box<[VEnt]>, vfc: Box<[VEnt]>,
+    pub(crate) mem_epoch: u32,
     pub(crate) tlb_live: bool,
 }
 
@@ -173,6 +205,8 @@ impl Machine {
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
             tlb_live: false,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
+            vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1,
         }
     }
 
@@ -204,7 +238,22 @@ impl Machine {
         Some(unsafe { &mut *p })
     }
 
-    pub fn clear_ram(&mut self) { self.pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; }
+    pub fn clear_ram(&mut self) { self.pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; self.bump_mem_epoch(); }
+    pub(crate) fn bump_mem_epoch(&mut self) {
+        self.mem_epoch = self.mem_epoch.wrapping_add(1);
+        if self.mem_epoch == 0 { self.vrc.fill(VEnt::EMPTY); self.vwc.fill(VEnt::EMPTY); self.vfc.fill(VEnt::EMPTY); self.mem_epoch = 1; }
+    }
+    #[inline(always)]
+    fn vtag(&self, va: u64) -> u64 { (va >> 12) | ((self.cur_el as u64) << 60) | ((self.mmu_on as u64) << 61) }
+    /// Remembers that VA page `va` maps to RAM page `pa` (for the given cache).
+    #[inline(never)]
+    fn vfill(&mut self, which: u8, va: u64, pa: u64) {
+        if !self.in_step || !Self::is_ram(pa) { return; }
+        let Some(p) = self.page(pa, which == 1).map(|p| p.as_mut_ptr()) else { return };
+        let e = VEnt { tag: self.vtag(va), ep: self.mem_epoch, ptr: p };
+        let s = vslot(va);
+        match which { 0 => self.vrc[s] = e, 1 => self.vwc[s] = e, _ => self.vfc[s] = e }
+    }
 
     fn mmio_read<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> u64 {
         if (UART_BASE..UART_BASE + 0x1000).contains(&addr) {
@@ -270,25 +319,54 @@ impl Machine {
     /// Virtual read (emu.js readMem). Err = fault pending (instruction aborts).
     #[inline(always)]
     pub fn read_mem<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> Result<u64, sys::Exc> {
-        if !self.mmu_on { return Ok(self.read_phys(h, addr, size)); }
+        let off = addr & 0xFFF;
+        if off + size as u64 <= 4096 {
+            let e = self.vrc[vslot(addr)];
+            if e.tag == self.vtag(addr) && e.ep == self.mem_epoch { return Ok(unsafe { load_n(e.ptr.add(off as usize), size) }); }
+        }
+        self.read_mem_slow(h, addr, size)
+    }
+    #[inline(never)]
+    fn read_mem_slow<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> Result<u64, sys::Exc> {
+        if !self.mmu_on {
+            let v = self.read_phys(h, addr, size);
+            if (addr & 0xFFF) + size as u64 <= 4096 { self.vfill(0, addr, addr); }
+            return Ok(v);
+        }
         if size > 1 && (addr & 0xFFF) as u32 + size > 4096 {          // page-crossing: per byte, high to low
             let mut v = 0u64;
             for i in (0..size as u64).rev() { v = (v << 8) | self.read_mem(h, addr.wrapping_add(i), 1)?; }
             return Ok(v);
         }
         self.access_write = false;
-        match self.translate(h, addr)? { Some(pa) => Ok(self.read_phys(h, pa, size)), None => Ok(0) }
+        match self.translate(h, addr)? {
+            Some(pa) => { let v = self.read_phys(h, pa, size); self.vfill(0, addr, pa); Ok(v) }
+            None => Ok(0),
+        }
     }
     /// Virtual write (emu.js writeMem).
     #[inline(always)]
     pub fn write_mem<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) -> Result<(), sys::Exc> {
-        if !self.mmu_on { self.write_phys(h, addr, val, size); return Ok(()); }
+        let off = addr & 0xFFF;
+        if off + size as u64 <= 4096 {
+            let e = self.vwc[vslot(addr)];
+            if e.tag == self.vtag(addr) && e.ep == self.mem_epoch { unsafe { store_n(e.ptr.add(off as usize), val, size) }; return Ok(()); }
+        }
+        self.write_mem_slow(h, addr, val, size)
+    }
+    #[inline(never)]
+    fn write_mem_slow<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) -> Result<(), sys::Exc> {
+        if !self.mmu_on {
+            self.write_phys(h, addr, val, size);
+            if (addr & 0xFFF) + size as u64 <= 4096 { self.vfill(1, addr, addr); }
+            return Ok(());
+        }
         if size > 1 && (addr & 0xFFF) as u32 + size > 4096 {          // page-crossing: per byte, low to high
             for i in 0..size as u64 { self.write_mem(h, addr.wrapping_add(i), (val >> (8 * i)) & 0xFF, 1)?; }
             return Ok(());
         }
         self.access_write = true;
-        if let Some(pa) = self.translate(h, addr)? { self.write_phys(h, pa, val, size); }
+        if let Some(pa) = self.translate(h, addr)? { self.write_phys(h, pa, val, size); self.vfill(1, addr, pa); }
         Ok(())
     }
 
@@ -367,6 +445,15 @@ impl Machine {
     #[inline(always)]
     fn fetch<H: Host>(&mut self, h: &mut H) -> Result<Option<u32>, sys::Exc> {
         let pc = self.pc;
+        if pc & 0xFFF <= 4092 {
+            let e = self.vfc[vslot(pc)];
+            if e.tag == self.vtag(pc) && e.ep == self.mem_epoch { return Ok(Some(unsafe { load_n(e.ptr.add((pc & 0xFFF) as usize), 4) } as u32)); }
+        }
+        self.fetch_slow(h)
+    }
+    #[inline(never)]
+    fn fetch_slow<H: Host>(&mut self, h: &mut H) -> Result<Option<u32>, sys::Exc> {
+        let pc = self.pc;
         let pa = if self.mmu_on {
             self.access_fetch = true;
             let r = self.translate(h, pc);
@@ -375,10 +462,12 @@ impl Machine {
         } else { pc };
         if !Self::is_ram(pa) || (pa & 0xFFF) > 4092 { return Ok(Some(self.read_mem(h, pc, 4)? as u32)); }
         let o = (pa & 0xFFF) as usize;
-        Ok(Some(match self.page(pa, false) {
+        let w = match self.page(pa, false) {
             Some(p) => u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]),
-            None => 0,
-        }))
+            None => return Ok(Some(0)),
+        };
+        self.vfill(2, pc, pa);
+        Ok(Some(w))
     }
 
     /// Runs up to `max` instructions (emu.js run): async interrupts, idle skip, step.

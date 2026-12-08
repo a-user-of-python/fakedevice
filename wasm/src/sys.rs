@@ -177,6 +177,7 @@ impl Machine {
     }
 
     pub(crate) fn flush_tlb(&mut self) {
+        self.bump_mem_epoch();
         if !self.tlb_map.is_empty() || self.tlb_live { self.tlb_map.clear(); self.tlb_tag.fill(u64::MAX); self.tlb_live = false; }
     }
 
