@@ -714,3 +714,6 @@ Prediction: also advertising xars/xarm/arts/artr (ids 9-12) -> AppleSEPXARTServi
 All 10 discovery messages consumed; AppleSEPXARTService attached to an advertised endpoint and panicked: "REQUIRE fail: kXART_buffer_size <= ds->getSepPageSize() * ds->getSendOolMaxPages() @ AppleSEPXARTService::start:403". OOL max of 1 page too small.
 ## r27 hypothesis
 OOL [min 1, max 64] both directions -> xART service starts; init_data_protection's gigalocker exchange begins (first AP->SEP requests logged).
+
+## r27 verdict — MET (panic gone) / still no AP->SEP request
+To 1.8G: no panic; AppleSEPARTService starts ("_ensure_nvram_readable: Got IODTNVRAM OK"), ANS2 endpoint found, AppleCredentialManager matches. All 10 discovery messages consumed. Still zero AP->SEP messages. Next: find what init_data_protection (seputil) now blocks on.
