@@ -29,6 +29,8 @@ pub trait Host {
     fn uart_tx(&mut self, _b: u8) {}
     fn mmio_read(&mut self, _addr: u64, _size: u32) -> u64 { 0 }
     fn mmio_write(&mut self, _addr: u64, _val: u64, _size: u32) {}
+    /// The interrupt line after a device callback (devices may raise or drop it there).
+    fn irq_pin(&mut self) -> Option<bool> { None }
 }
 
 pub struct NullHost;
@@ -103,6 +105,8 @@ pub struct Machine {
     pub exc_count: u64,
     pub async_count: u64,
     pub idle_pc: Option<u64>,
+    /// All MMIO (UART included) goes to the host, which models devices exactly as emu.js does.
+    pub host_mmio: bool,
     pub idle_loop_skips: u64,
     pub zva_size: u32,
     pub(crate) pending: Option<sys::Fault>,
@@ -202,7 +206,7 @@ impl Machine {
             pages: HashMap::default(), pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
             sp_alt: 0, spsel: 1, cur_el: 1, daif: 0x3C0, irq_pin: false, idle_skip: 0,
             fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, mmu_on: false, in_gl: false,
-            gxf_bank: HashMap::new(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None,
+            gxf_bank: HashMap::new(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
             idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
@@ -260,6 +264,11 @@ impl Machine {
     }
 
     fn mmio_read<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> u64 {
+        if self.host_mmio {
+            let v = h.mmio_read(addr, size);
+            if let Some(p) = h.irq_pin() { self.irq_pin = p; }
+            return v;
+        }
         if (UART_BASE..UART_BASE + 0x1000).contains(&addr) {
             let off = addr - UART_BASE;
             if off == UART_UTRSTAT { return 0x6 | if self.uart_rx.is_empty() { 0 } else { 1 }; }
@@ -269,6 +278,11 @@ impl Machine {
         h.mmio_read(addr, size)
     }
     fn mmio_write<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) {
+        if self.host_mmio {
+            h.mmio_write(addr, val, size);
+            if let Some(p) = h.irq_pin() { self.irq_pin = p; }
+            return;
+        }
         if (UART_BASE..UART_BASE + 0x1000).contains(&addr) {
             if addr - UART_BASE == UART_UTXH { h.uart_tx(val as u8); }
             return;

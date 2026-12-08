@@ -10,6 +10,7 @@ mod imports {
         pub fn host_uart_tx(b: u32);
         pub fn host_mmio_read(addr: u64, size: u32) -> u64;
         pub fn host_mmio_write(addr: u64, val: u64, size: u32);
+        pub fn host_irq_pin() -> u32;
     }
 }
 
@@ -21,6 +22,8 @@ impl Host for JsHost {
     fn mmio_read(&mut self, addr: u64, size: u32) -> u64 { unsafe { imports::host_mmio_read(addr, size) } }
     #[cfg(target_arch = "wasm32")]
     fn mmio_write(&mut self, addr: u64, val: u64, size: u32) { unsafe { imports::host_mmio_write(addr, val, size) } }
+    #[cfg(target_arch = "wasm32")]
+    fn irq_pin(&mut self) -> Option<bool> { Some(unsafe { imports::host_irq_pin() } != 0) }
 }
 
 static mut M: Option<Machine> = None;
@@ -81,13 +84,23 @@ pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
     let mm = m();
     match i { 0 => mm.cur_el as u64, 1 => mm.spsel as u64, 2 => mm.sp_alt, 3 => mm.daif as u64, 4 => mm.mmu_on as u64,
         5 => mm.in_gl as u64, 6 => mm.irq_pin as u64, 7 => mm.idle_skip, 8 => mm.exc_count, 9 => mm.async_count,
-        10 => mm.gxf_enters, 11 => mm.tpi, 12 => mm.icount, _ => 0 }
+        10 => mm.gxf_enters, 11 => mm.tpi, 12 => mm.icount, 13 => mm.host_mmio as u64, 14 => mm.idle_loop_skips, _ => 0 }
 }
 #[no_mangle] pub extern "C" fn krnl_set_state(i: u32, v: u64) {
     let mm = m();
     match i { 0 => mm.cur_el = v as u8, 1 => mm.spsel = v as u8, 2 => mm.sp_alt = v, 3 => mm.daif = v as u32,
         4 => { mm.mmu_on = v != 0; mm.flush_tlb(); }, 5 => mm.in_gl = v != 0, 6 => mm.irq_pin = v != 0,
         7 => mm.idle_skip = v, 8 => mm.exc_count = v, 9 => mm.async_count = v, 10 => mm.gxf_enters = v,
-        11 => { mm.tpi = v; mm.recompute_timer(); }, 12 => mm.icount = v, _ => {} }
+        11 => { mm.tpi = v; mm.recompute_timer(); }, 12 => mm.icount = v, 13 => mm.host_mmio = v != 0, _ => {} }
 }
 #[no_mangle] pub extern "C" fn krnl_set_idle_pc(v: u64, on: u32) { let mm = m(); mm.idle_pc = if on != 0 { Some(v) } else { None }; }
+
+/// Virtual-address access outside a step (emu.js readMem/writeMem from host code).
+/// A fault is dropped (no exception is delivered), like a backdoor access.
+#[no_mangle] pub extern "C" fn krnl_read_mem(addr: u64, size: u32) -> u64 {
+    let mm = m(); let r = mm.read_mem(&mut JsHost, addr, size); mm.pending = None; r.unwrap_or(0)
+}
+#[no_mangle] pub extern "C" fn krnl_write_mem(addr: u64, val: u64, size: u32) {
+    let mm = m(); let _ = mm.write_mem(&mut JsHost, addr, val, size); mm.pending = None;
+}
+#[no_mangle] pub extern "C" fn krnl_idle_loop_skips() -> u64 { m().idle_loop_skips }

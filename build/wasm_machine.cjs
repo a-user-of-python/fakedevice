@@ -1,0 +1,129 @@
+"use strict";
+// Drop-in replacement for emu.js createMachine() backed by the Rust/WASM core.
+// Synchronous (CommonJS), so boot.js, devices.js, snap.cjs and run.cjs use it unchanged:
+//   const m = require('./wasm_machine.cjs').createMachine(onUart, onLog);
+// Devices, the UART and the MMIO log live here in JS with emu.js's exact lookup order
+// (devices first, then the UART, then the unknown-MMIO log); the core sends every MMIO
+// access here (state 13 = host_mmio). Devices may raise the IRQ line or touch RAM from
+// inside an access; the core re-reads the line after each one.
+const fs = require("fs"), path = require("path");
+
+const DRAM_BASE = 0x800000000n, DRAM_END = 0x1000000000n;
+const UART_BASE = 0x235200000n, UART_UTXH = 0x20n, UART_URXH = 0x24n, UART_UTRSTAT = 0x10n;
+const M64 = (1n << 64n) - 1n;
+const STATUS = ["ready", "halted", "trap", "undefined", "wfi"];
+const u = v => BigInt.asUintN(64, v);
+const i64 = v => BigInt.asIntN(64, BigInt(v));
+const WASM = path.join(__dirname, "../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm");
+let module_ = null;
+
+function createMachine(onUart = () => {}, onLog = () => {}) {
+  if (!module_) module_ = new WebAssembly.Module(fs.readFileSync(WASM));
+  const devices = [], mmioLog = new Map(), uartRxQueue = [];
+  let irqPin = false;
+  function findDev(addr) { for (const d of devices) if (addr >= d.base && addr < d.base + d.size && (!d.claims || d.claims(addr))) return d; return null; }
+  function mmioRead(addr, size) {
+    const d = findDev(addr);
+    if (d) return d.read(addr - d.base, size) & M64;
+    if (addr >= UART_BASE && addr < UART_BASE + 0x1000n) {
+      if (addr - UART_BASE === UART_UTRSTAT) return 0x6n | (uartRxQueue.length ? 1n : 0n);
+      if (addr - UART_BASE === UART_URXH) return BigInt(uartRxQueue.length ? uartRxQueue.shift() : 0);
+      return 0n;
+    }
+    const k = "0x" + addr.toString(16);
+    mmioLog.set(k, (mmioLog.get(k) || 0) + 1);
+    return 0n;
+  }
+  function mmioWrite(addr, val, size) {
+    const d = findDev(addr);
+    if (d) { d.write(addr - d.base, val, size); return; }
+    if (addr >= UART_BASE && addr < UART_BASE + 0x1000n) {
+      if (addr - UART_BASE === UART_UTXH) onUart(Number(val & 0xFFn));
+      return;
+    }
+    const k = "0x" + addr.toString(16);
+    mmioLog.set(k, (mmioLog.get(k) || 0) + 1);
+  }
+  const instance = new WebAssembly.Instance(module_, { env: {
+    host_uart_tx: b => onUart(b),
+    host_mmio_read: (a, s) => i64(mmioRead(u(a), s)),
+    host_mmio_write: (a, v, s) => mmioWrite(u(a), u(v), s),
+    host_irq_pin: () => (irqPin ? 1 : 0),
+  } });
+  const e = instance.exports;
+  e.krnl_reset();
+  e.krnl_set_state(13, 1n);
+  const isRam = a => a >= DRAM_BASE && a < DRAM_END;
+  const sizeMask = s => (s >= 8 ? M64 : (1n << BigInt(8 * s)) - 1n);
+  const sysKey = str => { const [a, b, c, d, f] = String(str).split(",").map(Number); return (a << 14) | (b << 11) | (c << 7) | (d << 3) | f; };
+  const keyStr = k => [k >> 14, (k >> 11) & 7, (k >> 7) & 15, (k >> 3) & 15, k & 7].join(",");
+  function sysKeys() { const n = e.krnl_sysreg_keys(); return [...new Uint32Array(e.memory.buffer.slice(e.krnl_buf_ptr(), e.krnl_buf_ptr() + 4 * n))]; }
+  const sysregs = {
+    get: k => { const key = sysKey(k); return sysKeys().includes(key) ? u(e.krnl_get_sysreg(key)) : undefined; },
+    set: (k, v) => { e.krnl_set_sysreg(sysKey(k), i64(v)); return sysregs; },
+    has: k => sysKeys().includes(sysKey(k)),
+    *entries() { for (const k of sysKeys()) yield [keyStr(k), u(e.krnl_get_sysreg(k))]; },
+    [Symbol.iterator]() { return sysregs.entries(); },
+    get size() { return e.krnl_sysreg_keys(); },
+  };
+  const regs = new Proxy(new Array(31).fill(0n), {
+    get(t, p, r) { if (typeof p === "string" && /^\d+$/.test(p)) { const i = +p; return i < 31 ? u(e.krnl_get_x(i)) : undefined; } return Reflect.get(t, p, r); },
+    set(t, p, v) { if (typeof p === "string" && /^\d+$/.test(p)) { if (+p < 31) e.krnl_set_x(+p, i64(v)); return true; } return Reflect.set(t, p, v); },
+  });
+  function loadBytes(addr, bytes) {
+    if (isRam(addr) && isRam(addr + BigInt(bytes.length - 1))) {
+      const CH = 1 << 24;                          // copy through the core's buffer in 16 MB pieces
+      for (let off = 0; off < bytes.length; off += CH) {
+        const part = bytes.subarray ? bytes.subarray(off, off + CH) : Uint8Array.from(bytes.slice(off, off + CH));
+        const p = e.krnl_buf(part.length);
+        new Uint8Array(e.memory.buffer, p, part.length).set(part);
+        e.krnl_load(i64(addr + BigInt(off)));
+      }
+      return;
+    }
+    for (let i = 0; i < bytes.length; i++) writeMem(addr + BigInt(i), BigInt(bytes[i]), 1);
+  }
+  const readMem = (addr, size) => u(e.krnl_read_mem(i64(addr), size)) & sizeMask(size);
+  const writeMem = (addr, val, size) => e.krnl_write_mem(i64(addr), i64(BigInt(val) & sizeMask(size)), size);
+  const readPhys = (addr, size) => u(e.krnl_read_phys(i64(addr), size)) & sizeMask(size);
+  const writePhys = (addr, val, size) => e.krnl_write_phys(i64(addr), i64(BigInt(val) & sizeMask(size)), size);
+  const st = i => u(e.krnl_get_state(i));
+  return {
+    core: "wasm", exports: e,
+    loadBytes, readMem, writeMem, readPhys, writePhys, sysregs, regs,
+    get pc() { return u(e.krnl_get_pc()); }, set pc(v) { e.krnl_set_pc(i64(v)); },
+    get sp() { return u(e.krnl_get_sp()); }, set sp(v) { e.krnl_set_sp(i64(v)); },
+    get status() { return STATUS[e.krnl_status()]; },
+    get trapInfo() { return this.status === "ready" ? "" : this.status + " at PC 0x" + this.pc.toString(16) + " insn 0x" + (e.krnl_last_insn() >>> 0).toString(16); },
+    get icount() { return Number(e.krnl_icount()); },
+    get mmioLog() { return mmioLog; },
+    get mmuOn() { return st(4) !== 0n; },
+    get curEl() { return Number(st(0)); },
+    get daif() { return Number(st(3)); },
+    get inGL() { return st(5) !== 0n; },
+    get gxfEnters() { return Number(st(10)); },
+    get exceptions() { return Number(st(8)); },
+    get asyncExceptions() { return Number(st(9)); },
+    get idleSkip() { return Number(st(7)); },
+    get vtime() { return this.icount + this.idleSkip; },
+    get idleLoopSkips() { return Number(e.krnl_idle_loop_skips()); },
+    get ticksPerInsn() { return Number(st(11)); },
+    setTicksPerInsn(n) { e.krnl_set_state(11, BigInt(n)); },
+    setIdlePc(v) { if (v === null || v === undefined) e.krnl_set_idle_pc(0n, 0); else e.krnl_set_idle_pc(i64(v), 1); },
+    get nzcv() { return e.krnl_get_nzcv(); },
+    get devices() { return devices; },
+    addDevice(d) { devices.push(d); },
+    setIrqPin(b) { irqPin = !!b; e.krnl_set_state(6, irqPin ? 1n : 0n); },
+    queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
+    getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },
+    setJit() {},
+    run(max) {
+      const s = this.status;
+      if (s !== "ready") return s;
+      return STATUS[e.krnl_run(BigInt(Math.max(0, Math.floor(max))))];
+    },
+    resume() { if (this.status === "wfi") e.krnl_set_status(0); },
+  };
+}
+
+module.exports = { createMachine, DRAM_BASE, UART_BASE };
