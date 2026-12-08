@@ -4,6 +4,7 @@
 //! on store, as Math.fround/DataView do) and its saturation quirks.
 
 use crate::{Host, Machine};
+use crate::sys::Exc;
 
 const M64: u128 = u64::MAX as u128;
 const M32: u128 = 0xFFFF_FFFF;
@@ -28,7 +29,7 @@ fn sx(x: u128, bits: u32) -> i128 { if bits == 0 { 0 } else if bits >= 128 { x a
 // (operand order: see fadd), an invalid operation yields the negative default NaN, and
 // float<->double conversions keep the payload's top bits. WebAssembly leaves NaN bits
 // unspecified, so the rules are applied explicitly here (deterministic on any engine).
-const DNAN: f64 = unsafe { std::mem::transmute::<u64, f64>(0xFFF8_0000_0000_0000) };
+const DNAN: f64 = f64::from_bits(0xFFF8_0000_0000_0000);
 #[inline(always)] fn qn(a: f64) -> f64 { f64::from_bits(a.to_bits() | (1 << 51)) }
 #[inline(always)] fn arith(a: f64, b: f64, r: f64) -> f64 { if a.is_nan() { qn(a) } else if b.is_nan() { qn(b) } else if r.is_nan() { DNAN } else { r } }
 // V8 (x86) when both operands are NaN: + and * propagate the RIGHT operand, - and /
@@ -198,21 +199,22 @@ fn from_w32(o: [u32; 4]) -> u128 { (o[0] as u128) | ((o[1] as u128) << 32) | ((o
 
 impl Machine {
     #[inline(always)]
-    fn read_v<H: Host>(&mut self, h: &mut H, addr: u64, bytes: u32) -> u128 {
-        if bytes == 16 { (self.read_mem(h, addr, 8) as u128) | ((self.read_mem(h, addr.wrapping_add(8), 8) as u128) << 64) }
-        else { self.read_mem(h, addr, bytes) as u128 }
+    fn read_v<H: Host>(&mut self, h: &mut H, addr: u64, bytes: u32) -> Result<u128, Exc> {
+        Ok(if bytes == 16 { (self.read_mem(h, addr, 8)? as u128) | ((self.read_mem(h, addr.wrapping_add(8), 8)? as u128) << 64) }
+        else { self.read_mem(h, addr, bytes)? as u128 })
     }
     #[inline(always)]
-    fn write_v<H: Host>(&mut self, h: &mut H, addr: u64, val: u128, bytes: u32) {
-        if bytes == 16 { self.write_mem(h, addr, val as u64, 8); self.write_mem(h, addr.wrapping_add(8), (val >> 64) as u64, 8); }
-        else { self.write_mem(h, addr, val as u64, bytes); }
+    fn write_v<H: Host>(&mut self, h: &mut H, addr: u64, val: u128, bytes: u32) -> Result<(), Exc> {
+        if bytes == 16 { self.write_mem(h, addr, val as u64, 8)?; self.write_mem(h, addr.wrapping_add(8), (val >> 64) as u64, 8)?; }
+        else { self.write_mem(h, addr, val as u64, bytes)?; }
+        Ok(())
     }
 
     /// Some(result) when AdvSIMD/FP claims the word; None lets the integer decoder take it.
-    pub(crate) fn simd<H: Host>(&mut self, h: &mut H, insn: u32) -> Option<bool> {
+    pub(crate) fn simd<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<Option<bool>, Exc> {
         if insn & 0x0E00_0000 == 0x0E00_0000 && self.simdx(insn) {
             self.pc = self.pc.wrapping_add(4);
-            return Some(true);
+            return Ok(Some(true));
         }
         self.advsimd(h, insn)
     }
@@ -572,14 +574,14 @@ impl Machine {
     }
 
     // ================= emu.js AdvSIMD block =================
-    fn advsimd<H: Host>(&mut self, h: &mut H, insn: u32) -> Option<bool> {
+    fn advsimd<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<Option<bool>, Exc> {
         let pc = self.pc;
         let next = pc.wrapping_add(4);
         let rd = (insn & 31) as usize;
         let rn = ((insn >> 5) & 31) as usize;
         let rm = ((insn >> 16) & 31) as usize;
-        macro_rules! done { () => {{ self.pc = next; return Some(true); }}; }
-        macro_rules! undef { () => { return Some(self.undef(insn)) }; }
+        macro_rules! done { () => {{ self.pc = next; return Ok(Some(true)); }}; }
+        macro_rules! undef { () => { return self.undef(insn).map(Some) }; }
         let simm = |v: u32, bits: u32| crate::sext(v as u64, bits);
 
         // LDR (literal, SIMD&FP)
@@ -588,7 +590,7 @@ impl Machine {
             if opc == 3 { undef!(); }
             let bytes = [4, 8, 16][opc as usize];
             let addr = pc.wrapping_add(simm((insn >> 5) & 0x7FFFF, 19) << 2);
-            self.vr[rd] = self.read_v(h, addr, bytes);
+            self.vr[rd] = self.read_v(h, addr, bytes)?;
             done!();
         }
         // LDR / STR (SIMD&FP), single register
@@ -618,7 +620,7 @@ impl Machine {
                     _ => undef!(),
                 }
             }
-            if is_load { self.vr[rd] = self.read_v(h, addr, bytes); } else { let val = self.vr[rd]; self.write_v(h, addr, val, bytes); }
+            if is_load { self.vr[rd] = self.read_v(h, addr, bytes)?; } else { let val = self.vr[rd]; self.write_v(h, addr, val, bytes)?; }
             if let Some(w) = wb { self.set(rn as u32, w, true); }
             done!();
         }
@@ -637,18 +639,18 @@ impl Machine {
             let (is_pre, is_post) = (mode == 3 || mode == 7, mode == 1 || mode == 5);
             let a0 = if is_post { base } else { addr };
             if l != 0 {
-                self.vr[rd] = self.read_v(h, a0, size);
-                self.vr[rt2] = self.read_v(h, a0.wrapping_add(size as u64), size);
+                self.vr[rd] = self.read_v(h, a0, size)?;
+                self.vr[rt2] = self.read_v(h, a0.wrapping_add(size as u64), size)?;
             } else {
                 let (v1, v2) = (self.vr[rd], self.vr[rt2]);
-                self.write_v(h, a0, v1, size);
-                self.write_v(h, a0.wrapping_add(size as u64), v2, size);
+                self.write_v(h, a0, v1, size)?;
+                self.write_v(h, a0.wrapping_add(size as u64), v2, size)?;
             }
             if is_pre || is_post { self.set(rn as u32, addr, true); }
             done!();
         }
         // Below: op0 = x111 plus the LD/ST-structure words; integer loads/stores leave here.
-        if (insn >> 25) & 7 != 7 && insn & 0xBE00_0000 != 0x0C00_0000 { return None; } // + LD/ST structures
+        if (insn >> 25) & 7 != 7 && insn & 0xBE00_0000 != 0x0C00_0000 { return Ok(None); } // + LD/ST structures
         let v = self.vr;
         let q = (insn >> 30) & 1;
         let u = (insn >> 29) & 1;
@@ -784,12 +786,12 @@ impl Machine {
             let elem = |j: u32, i: u32| addr.wrapping_add(((if nstruct == 1 { i * lanes + j } else { j * nstruct + i }) * eb) as u64);
             if l != 0 {
                 let mut nv = [0u128; 4];
-                for j in 0..lanes { for i in 0..nregs { nv[i as usize] |= (self.read_v(h, elem(j, i), eb) & em) << (j * es); } }
+                for j in 0..lanes { for i in 0..nregs { nv[i as usize] |= (self.read_v(h, elem(j, i), eb)? & em) << (j * es); } }
                 for i in 0..nregs { self.vr[(rd + i as usize) & 31] = nv[i as usize]; }
             } else {
                 for j in 0..lanes { for i in 0..nregs {
                     let val = (self.vr[(rd + i as usize) & 31] >> (j * es)) & em;
-                    self.write_v(h, elem(j, i), val, eb);
+                    self.write_v(h, elem(j, i), val, eb)?;
                 } }
             }
             if post != 0 { let inc = if rm == 31 { total } else { self.get(rm as u32, false) }; self.set(rn as u32, addr.wrapping_add(inc), true); }
@@ -1106,7 +1108,7 @@ impl Machine {
                 let es = 8 << size;
                 let eb = es / 8;
                 let lanes = (if q != 0 { 128 } else { 64 }) / es;
-                let val = self.read_v(h, addr, eb);
+                let val = self.read_v(h, addr, eb)?;
                 for s in 0..nstruct {
                     let mut r = 0u128;
                     for i in 0..lanes { r |= val << (i * es); }
@@ -1130,11 +1132,11 @@ impl Machine {
                     let a2 = addr.wrapping_add((s * eb) as u64);
                     let reg = (rd + s as usize) & 31;
                     if l != 0 {
-                        let val = self.read_v(h, a2, eb);
+                        let val = self.read_v(h, a2, eb)?;
                         self.vr[reg] = (self.vr[reg] & !(em << (index * es))) | ((val & em) << (index * es));
                     } else {
                         let val = (self.vr[reg] >> (index * es)) & em;
-                        self.write_v(h, a2, val, eb);
+                        self.write_v(h, a2, val, eb)?;
                     }
                 }
                 total = nstruct * eb;
@@ -1331,6 +1333,6 @@ impl Machine {
                 done!();
             }
         }
-        None
+        Ok(None)
     }
 }

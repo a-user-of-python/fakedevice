@@ -57,3 +57,37 @@ pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BU
 #[no_mangle] pub extern "C" fn krnl_get_v(i: u32, hi: u32) -> u64 { let v = m().vr[i as usize]; if hi != 0 { (v >> 64) as u64 } else { v as u64 } }
 #[no_mangle] pub extern "C" fn krnl_set_v(i: u32, lo: u64, hi: u64) { m().vr[i as usize] = (lo as u128) | ((hi as u128) << 64) }
 #[no_mangle] pub extern "C" fn krnl_clear_ram() { m().clear_ram() }
+
+// ---- system state (sys.rs): fuzzers and the boot bridge ----
+#[no_mangle] pub extern "C" fn krnl_get_sysreg(key: u32) -> u64 { m().sr(key) }
+#[no_mangle] pub extern "C" fn krnl_set_sysreg(key: u32, v: u64) { m().sysregs.insert(key, v); }
+#[no_mangle] pub extern "C" fn krnl_clear_sysregs() { let mm = m(); mm.sysregs.clear(); mm.gxf_bank.clear(); mm.cntv_deadline = None; mm.recompute_timer(); mm.flush_tlb(); }
+/// Sorted list of present sysreg keys, written to the scratch buffer; returns the count.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn krnl_sysreg_keys() -> u32 {
+    let mut ks: Vec<u32> = m().sysregs.keys().copied().collect();
+    ks.sort();
+    unsafe { BUF.clear(); for k in &ks { BUF.extend_from_slice(&k.to_le_bytes()); } }
+    ks.len() as u32
+}
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
+#[no_mangle] pub extern "C" fn krnl_flush_tlb() { m().flush_tlb() }
+/// Scalar machine state by index (0 cur_el, 1 spsel, 2 sp_alt, 3 daif, 4 mmu_on, 5 in_gl,
+/// 6 irq_pin, 7 idle_skip, 8 exc_count, 9 async_count, 10 gxf_enters, 11 tpi, 12 icount).
+#[no_mangle] pub extern "C" fn krnl_get_state(i: u32) -> u64 {
+    let mm = m();
+    match i { 0 => mm.cur_el as u64, 1 => mm.spsel as u64, 2 => mm.sp_alt, 3 => mm.daif as u64, 4 => mm.mmu_on as u64,
+        5 => mm.in_gl as u64, 6 => mm.irq_pin as u64, 7 => mm.idle_skip, 8 => mm.exc_count, 9 => mm.async_count,
+        10 => mm.gxf_enters, 11 => mm.tpi, 12 => mm.icount, _ => 0 }
+}
+#[no_mangle] pub extern "C" fn krnl_set_state(i: u32, v: u64) {
+    let mm = m();
+    match i { 0 => mm.cur_el = v as u8, 1 => mm.spsel = v as u8, 2 => mm.sp_alt = v, 3 => mm.daif = v as u32,
+        4 => { mm.mmu_on = v != 0; mm.flush_tlb(); }, 5 => mm.in_gl = v != 0, 6 => mm.irq_pin = v != 0,
+        7 => mm.idle_skip = v, 8 => mm.exc_count = v, 9 => mm.async_count = v, 10 => mm.gxf_enters = v,
+        11 => { mm.tpi = v; mm.recompute_timer(); }, 12 => mm.icount = v, _ => {} }
+}
+#[no_mangle] pub extern "C" fn krnl_set_idle_pc(v: u64, on: u32) { m().idle_pc = if on != 0 { Some(v) } else { None } }

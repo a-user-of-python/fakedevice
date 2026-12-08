@@ -1,11 +1,9 @@
 //! krnl-core: the Krnl11* ARM64 interpreter, ported from build/emu.js to Rust/WASM.
 //!
-//! Milestone 1 scope: the integer ISA (data processing, branches, loads/stores,
-//! LSE atomics, exclusives/CAS, PAuth strip), sparse physical RAM, the t8030
-//! UART, MMU off. Everything else (AdvSIMD/FP, system registers, MMU, exceptions,
-//! GXF) reports `Status::Undefined` until it is ported. Semantics mirror emu.js
-//! line for line; build/wasm_diff.mjs checks them against it instruction by
-//! instruction.
+//! Scope: the integer ISA (this file), AdvSIMD/FP (simd.rs), system registers,
+//! MMU + TLB, exceptions, timer and GXF (sys.rs), sparse physical RAM and the t8030
+//! UART. Device models stay on the host side (Host trait). Semantics mirror emu.js
+//! line for line; build/wasm_diff.mjs checks them instruction by instruction.
 
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
@@ -58,6 +56,39 @@ pub struct Machine {
     // only freed by clear_ram(), which also clears this cache.
     pc_keys: [u64; PCACHE],
     pc_ptrs: [*mut [u8; 4096]; PCACHE],
+
+    // ---- system state (sys.rs) ----
+    /// Banked stack pointer: `sp` is the live one, `sp_alt` the other (SPSel).
+    pub sp_alt: u64,
+    pub spsel: u8,
+    pub cur_el: u8,
+    pub daif: u32,
+    pub irq_pin: bool,
+    pub idle_skip: u64,
+    /// Virtual time (icount + idle_skip) at which the CNTV timer fires; JS Number semantics.
+    pub fire_at_vt: f64,
+    pub cntv_deadline: Option<i128>,
+    pub tpi: u64,
+    pub mmu_on: bool,
+    pub in_gl: bool,
+    pub gxf_bank: HashMap<u32, u64>,
+    pub gxf_enters: u64,
+    pub exc_count: u64,
+    pub async_count: u64,
+    pub idle_pc: Option<u64>,
+    pub idle_loop_skips: u64,
+    pub zva_size: u32,
+    pub(crate) pending: Option<sys::Fault>,
+    pub(crate) in_step: bool,
+    pub(crate) quiet_walk: bool,
+    pub(crate) last_walk_level: u32,
+    pub(crate) last_walk_perm: u64,
+    pub(crate) access_write: bool,
+    pub(crate) access_fetch: bool,
+    pub(crate) tlb_map: HashMap<u64, u64, BuildHasherDefault<PageHasher>>,
+    pub(crate) tlb_tag: Box<[u64; sys::TLBN]>,
+    pub(crate) tlb_val: Box<[u64; sys::TLBN]>,
+    pub(crate) tlb_live: bool,
 }
 
 const PCACHE: usize = 256;
@@ -71,10 +102,6 @@ impl std::hash::Hasher for PageHasher {
     fn write_u64(&mut self, v: u64) { self.0 = v.wrapping_mul(0x9E37_79B9_7F4A_7C15); }
 }
 
-#[inline(always)]
-fn sysreg_key(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
-    (op0 << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
-}
 const TCR_EL1: u32 = (3 << 14) | (0 << 11) | (2 << 7) | (0 << 3) | 2;
 const APGAKEYLO: u32 = (3 << 14) | (0 << 11) | (2 << 7) | (3 << 3) | 0;
 const APGAKEYHI: u32 = (3 << 14) | (0 << 11) | (2 << 7) | (3 << 3) | 1;
@@ -137,6 +164,13 @@ impl Machine {
             status: Status::Ready, last_insn: 0,
             sysregs: HashMap::new(), uart_rx: Default::default(),
             pages: HashMap::default(), pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
+            sp_alt: 0, spsel: 1, cur_el: 1, daif: 0x3C0, irq_pin: false, idle_skip: 0,
+            fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, mmu_on: false, in_gl: false,
+            gxf_bank: HashMap::new(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None,
+            idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
+            last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
+            tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
+            tlb_live: false,
         }
     }
 
@@ -231,11 +265,30 @@ impl Machine {
         }
     }
 
-    // MMU-off for milestone 1: VA == PA.
+    /// Virtual read (emu.js readMem). Err = fault pending (instruction aborts).
     #[inline(always)]
-    pub fn read_mem<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> u64 { self.read_phys(h, addr, size) }
+    pub fn read_mem<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> Result<u64, sys::Exc> {
+        if !self.mmu_on { return Ok(self.read_phys(h, addr, size)); }
+        if size > 1 && (addr & 0xFFF) as u32 + size > 4096 {          // page-crossing: per byte, high to low
+            let mut v = 0u64;
+            for i in (0..size as u64).rev() { v = (v << 8) | self.read_mem(h, addr.wrapping_add(i), 1)?; }
+            return Ok(v);
+        }
+        self.access_write = false;
+        match self.translate(h, addr)? { Some(pa) => Ok(self.read_phys(h, pa, size)), None => Ok(0) }
+    }
+    /// Virtual write (emu.js writeMem).
     #[inline(always)]
-    pub fn write_mem<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) { self.write_phys(h, addr, val, size) }
+    pub fn write_mem<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) -> Result<(), sys::Exc> {
+        if !self.mmu_on { self.write_phys(h, addr, val, size); return Ok(()); }
+        if size > 1 && (addr & 0xFFF) as u32 + size > 4096 {          // page-crossing: per byte, low to high
+            for i in 0..size as u64 { self.write_mem(h, addr.wrapping_add(i), (val >> (8 * i)) & 0xFF, 1)?; }
+            return Ok(());
+        }
+        self.access_write = true;
+        if let Some(pa) = self.translate(h, addr)? { self.write_phys(h, pa, val, size); }
+        Ok(())
+    }
 
     pub fn load_bytes(&mut self, addr: u64, bytes: &[u8]) {
         let mut off = 0usize;
@@ -305,42 +358,84 @@ impl Machine {
         if upper { p | !mask } else { p & mask }
     }
 
-    pub(crate) fn undef(&mut self, insn: u32) -> bool {
-        self.status = Status::Undefined;
-        self.last_insn = insn;
-        false
-    }
+    #[inline(always)]
+    pub(crate) fn undef(&mut self, insn: u32) -> Result<bool, sys::Exc> { self.undef_r(insn) }
 
-    fn fetch<H: Host>(&mut self, h: &mut H) -> u32 {
+    /// emu.js fetchInsn. Ok(None): the fetch failed without an exception (status = trap).
+    #[inline(always)]
+    fn fetch<H: Host>(&mut self, h: &mut H) -> Result<Option<u32>, sys::Exc> {
         let pc = self.pc;
-        if Self::is_ram(pc) && (pc & 0xFFF) <= 4092 {
-            let o = (pc & 0xFFF) as usize;
-            return match self.page(pc, false) {
-                Some(p) => u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]),
-                None => 0,
-            };
-        }
-        self.read_mem(h, pc, 4) as u32
+        let pa = if self.mmu_on {
+            self.access_fetch = true;
+            let r = self.translate(h, pc);
+            self.access_fetch = false;
+            match r? { Some(pa) => pa, None => return Ok(None) }
+        } else { pc };
+        if !Self::is_ram(pa) || (pa & 0xFFF) > 4092 { return Ok(Some(self.read_mem(h, pc, 4)? as u32)); }
+        let o = (pa & 0xFFF) as usize;
+        Ok(Some(match self.page(pa, false) {
+            Some(p) => u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]),
+            None => 0,
+        }))
     }
 
-    /// Runs up to `max` instructions; returns the status.
+    /// Runs up to `max` instructions (emu.js run): async interrupts, idle skip, step.
     pub fn run<H: Host>(&mut self, h: &mut H, max: u64) -> Status {
         let mut n = 0;
         while n < max {
             if self.status != Status::Ready { break; }
-            self.step(h);
+            if self.daif != 0x3C0 {
+                if self.daif & 0x40 == 0 && self.vt() >= self.fire_at_vt && self.deliver_async(true) {}
+                else if self.daif & 0x80 == 0 && self.irq_pin { self.deliver_async(false); }
+            }
+            if let Some(ip) = self.idle_pc {
+                if self.pc == ip && !self.irq_pin && self.fire_at_vt != f64::INFINITY && self.vt() < self.fire_at_vt {
+                    self.idle_skip = (self.fire_at_vt - self.icount as f64) as u64;
+                    self.idle_loop_skips += 1;
+                }
+            }
+            if !self.step(h) { break; }
             n += 1;
         }
         self.status
     }
 
+    /// One instruction (emu.js step): fetch, execute, deliver a pending fault.
     pub fn step<H: Host>(&mut self, h: &mut H) -> bool {
-        let insn = self.fetch(h);
-        self.exec(h, insn)
+        let start = self.pc;
+        self.in_step = true;
+        let r = match self.fetch(h) {
+            Ok(None) => Ok(false),
+            Ok(Some(_)) if self.status == Status::Trap => Ok(false),
+            Ok(Some(insn)) => self.exec_r(h, insn),
+            Err(e) => Err(e),
+        };
+        self.in_step = false;
+        self.finish(r, start)
+    }
+
+    /// Executes `insn` as if fetched at the current PC.
+    pub fn exec<H: Host>(&mut self, h: &mut H, insn: u32) -> bool {
+        let start = self.pc;
+        self.in_step = true;
+        let r = self.exec_r(h, insn);
+        self.in_step = false;
+        self.finish(r, start)
+    }
+
+    #[inline(always)]
+    fn finish(&mut self, r: Result<bool, sys::Exc>, start: u64) -> bool {
+        match r {
+            Ok(b) => b,
+            Err(()) => {
+                let rec = self.pending.take().unwrap_or_default();
+                if self.deliver_exception(rec, start) { self.status = Status::Ready; true } else { self.status = Status::Trap; false }
+            }
+        }
     }
 
     /// Executes one instruction word at the current PC (mirrors emu.js stepBody).
-    pub fn exec<H: Host>(&mut self, h: &mut H, insn: u32) -> bool {
+    fn exec_r<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<bool, sys::Exc> {
         self.icount += 1;
         let pc = self.pc;
         let next = pc.wrapping_add(4);
@@ -352,27 +447,15 @@ impl Machine {
         let wm = wmask(bits);
         let op0 = (insn >> 25) & 0xF;   // A64 top-level encoding group
 
-        if op0 == 0 || op0 == 10 {
-        // --- exceptions / hints / barriers (integer-visible subset) ---
-        if insn & 0xFFFE_0000 == 0x0020_0000 && insn != 0x0020_1420 && insn != 0x0020_1400 { self.pc = next; return true; } // AMX no-op
-        if insn & 0xFFE0_001F == 0xD440_0000 { self.status = Status::Halted; self.last_insn = insn; return false; } // HLT
-        if insn & 0xFFE0_001F == 0xD420_0000 { self.status = Status::Halted; self.last_insn = insn; return false; } // BRK
-        if matches!(insn, 0xD503_23BF | 0xD503_23FF | 0xD503_239F | 0xD503_23DF | 0xD503_20FF) {
-            self.x[30] = self.pac_strip(self.x[30]); self.pc = next; return true;
-        }
-        if insn == 0xD503_219F || insn == 0xD503_21DF { self.x[17] = self.pac_strip(self.x[17]); self.pc = next; return true; }
-        if insn & 0xFFFF_F000 == 0xD503_2000 {
-            if (insn >> 5) & 0x7F == 3 { self.status = Status::Wfi; return false; } // WFI (timers not ported yet)
-            self.pc = next; return true;
-        }
-        if insn & 0xFFF0_F000 == 0xD503_3000 { self.pc = next; return true; } // barriers
-
+        // exceptions, hints, barriers, MSR/MRS/SYS, GXF (sys.rs)
+        if op0 == 0 || op0 == 10 || op0 == 11 {
+            if let Some(r) = self.sys_insn(h, insn)? { return Ok(r); }
         }
 
         // AdvSIMD/FP (simd.rs): op0 x111, plus the load/store space (SIMD&FP forms).
         // Words it does not claim fall through to the integer decoder, as in emu.js.
         if op0 & 7 == 7 || op0 & 5 == 4 {
-            if let Some(r) = self.simd(h, insn) { return r; }
+            if let Some(r) = self.simd(h, insn)? { return Ok(r); }
         }
 
         if op0 == 8 || op0 == 9 {
@@ -381,7 +464,7 @@ impl Machine {
             let imm = sext_imm(((insn >> 3) & 0x1F_FFFC) | ((insn >> 29) & 3), 21);
             let r = if sf != 0 { (pc & !0xFFF).wrapping_add(imm << 12) } else { pc.wrapping_add(imm) };
             self.set(rd, r, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
 
         // --- data-processing immediate ---
@@ -398,7 +481,7 @@ impl Machine {
                     let r = if is_sub { a.wrapping_sub(imm) } else { a.wrapping_add(imm) };
                     if set_f { if is_sub { self.flags_sub(a, imm, r, bits) } else { self.flags_add(a, imm, r, bits) } }
                     if !(set_f && rd == 31) { self.set(rd, r & wm, !set_f); }
-                    self.pc = next; return true;
+                    self.pc = next; return Ok(true);
                 }
                 0x24 => {
                     let opc = (insn >> 29) & 3;
@@ -406,7 +489,7 @@ impl Machine {
                     let a = self.get(rn, false) & wm;
                     let r = (match opc { 1 => a | imm, 2 => a ^ imm, _ => a & imm }) & wm;
                     if opc == 3 { self.flags_logic(r, bits); if rd != 31 { self.set(rd, r, false); } } else { self.set(rd, r, true); }
-                    self.pc = next; return true;
+                    self.pc = next; return Ok(true);
                 }
                 0x25 => {
                     let opc = (insn >> 29) & 3;
@@ -419,7 +502,7 @@ impl Machine {
                         _ => return self.undef(insn),
                     };
                     self.set(rd, r & wm, false);
-                    self.pc = next; return true;
+                    self.pc = next; return Ok(true);
                 }
                 0x26 => {
                     let opc = (insn >> 29) & 3;
@@ -447,7 +530,7 @@ impl Machine {
                         }
                     };
                     self.set(rd, r & wm, false);
-                    self.pc = next; return true;
+                    self.pc = next; return Ok(true);
                 }
                 0x27 => {
                     let lsb = (insn >> 10) & 0x3F;
@@ -455,7 +538,7 @@ impl Machine {
                     let lo = (self.get(rm, false) & wm) as u128;
                     let concat = (hi << bits) | lo;
                     self.set(rd, ((concat >> lsb) as u64) & wm, false);
-                    self.pc = next; return true;
+                    self.pc = next; return Ok(true);
                 }
                 _ => {}
             }
@@ -468,42 +551,42 @@ impl Machine {
         if insn & 0x7C00_0000 == 0x1400_0000 {
             let imm = sext_imm(insn & 0x3FF_FFFF, 26);
             if insn >> 31 != 0 { self.set(30, next, false); }
-            self.pc = pc.wrapping_add(imm << 2); return true;
+            self.pc = pc.wrapping_add(imm << 2); return Ok(true);
         }
         if insn & 0xFF00_0010 == 0x5400_0000 {
             let imm = sext_imm((insn >> 5) & 0x7FFFF, 19);
-            self.pc = if self.cond_holds(insn & 0xF) { pc.wrapping_add(imm << 2) } else { next }; return true;
+            self.pc = if self.cond_holds(insn & 0xF) { pc.wrapping_add(imm << 2) } else { next }; return Ok(true);
         }
         if insn & 0x7E00_0000 == 0x3400_0000 {
             let imm = sext_imm((insn >> 5) & 0x7FFFF, 19);
             let isz = self.get(rd, false) & wm == 0;
             let take = if (insn >> 24) & 1 != 0 { !isz } else { isz };
-            self.pc = if take { pc.wrapping_add(imm << 2) } else { next }; return true;
+            self.pc = if take { pc.wrapping_add(imm << 2) } else { next }; return Ok(true);
         }
         if insn & 0x7E00_0000 == 0x3600_0000 {
             let bpos = ((insn >> 31) << 5) | ((insn >> 19) & 0x1F);
             let imm = sext_imm((insn >> 5) & 0x3FFF, 14);
             let bit = (self.get(rd, false) >> bpos) & 1;
             let take = if (insn >> 24) & 1 != 0 { bit == 1 } else { bit == 0 };
-            self.pc = if take { pc.wrapping_add(imm << 2) } else { next }; return true;
+            self.pc = if take { pc.wrapping_add(imm << 2) } else { next }; return Ok(true);
         }
-        if insn & 0xFFFF_FC1F == 0xD61F_0000 { self.pc = self.get(rn, false); return true; }
-        if insn & 0xFFFF_FC1F == 0xD63F_0000 { let t = self.get(rn, false); self.set(30, next, false); self.pc = t; return true; }
-        if insn == 0xD65F_0BFF || insn == 0xD65F_0FFF { self.pc = self.pac_strip(self.get(30, false)); return true; }
+        if insn & 0xFFFF_FC1F == 0xD61F_0000 { self.pc = self.get(rn, false); return Ok(true); }
+        if insn & 0xFFFF_FC1F == 0xD63F_0000 { let t = self.get(rn, false); self.set(30, next, false); self.pc = t; return Ok(true); }
+        if insn == 0xD65F_0BFF || insn == 0xD65F_0FFF { self.pc = self.pac_strip(self.get(30, false)); return Ok(true); }
         {
             let top = insn & 0xFFFF_0000;
             if (top == 0xD71F_0000 || top == 0xD73F_0000) && (insn >> 11) & 1 == 1 {
                 let t = self.pac_strip(self.get(rn, false));
                 if top == 0xD73F_0000 { self.set(30, next, false); }
-                self.pc = t; return true;
+                self.pc = t; return Ok(true);
             }
             if (top == 0xD61F_0000 || top == 0xD63F_0000) && (insn >> 10) & 3 == 2 && insn & 31 == 31 {
                 let t = self.pac_strip(self.get(rn, false));
                 if top == 0xD63F_0000 { self.set(30, next, false); }
-                self.pc = t; return true;
+                self.pc = t; return Ok(true);
             }
         }
-        if insn & 0xFFFF_FC1F == 0xD65F_0000 { self.pc = self.get(rn, false); return true; }
+        if insn & 0xFFFF_FC1F == 0xD65F_0000 { self.pc = self.get(rn, false); return Ok(true); }
 
         }
 
@@ -517,11 +600,11 @@ impl Machine {
                 let base = self.get(rn, true);
                 let addr = base.wrapping_add(imm);
                 let a0 = if top == 0x1A3 { base } else { addr };
-                let w1 = sext(self.read_mem(h, a0, 4), 32);
-                let w2 = sext(self.read_mem(h, a0.wrapping_add(4), 4), 32);
+                let w1 = sext(self.read_mem(h, a0, 4)?, 32);
+                let w2 = sext(self.read_mem(h, a0.wrapping_add(4), 4)?, 32);
                 self.set(rd, w1, false); self.set(rt2, w2, false);
                 if top != 0x1A5 { self.set(rn, addr, true); }
-                self.pc = next; return true;
+                self.pc = next; return Ok(true);
             }
         }
         // --- load/store pair ---
@@ -540,18 +623,18 @@ impl Machine {
             let is_post = mode == 1 || mode == 5;
             let a0 = if is_post { base } else { addr };
             if l != 0 {
-                let v1 = self.read_mem(h, a0, size);
+                let v1 = self.read_mem(h, a0, size)?;
                 self.set(rd, v1, false);
-                let v2 = self.read_mem(h, a0.wrapping_add(size as u64), size);
+                let v2 = self.read_mem(h, a0.wrapping_add(size as u64), size)?;
                 self.set(rt2, v2, false);
             } else {
                 let v1 = self.get(rd, false);
                 let v2 = self.get(rt2, false);
-                self.write_mem(h, a0, v1, size);
-                self.write_mem(h, a0.wrapping_add(size as u64), v2, size);
+                self.write_mem(h, a0, v1, size)?;
+                self.write_mem(h, a0.wrapping_add(size as u64), v2, size)?;
             }
             if is_pre || is_post { self.set(rn, addr, true); }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
 
         // --- STLUR / LDAPUR ---
@@ -562,25 +645,25 @@ impl Machine {
             let addr = self.get(rn, true).wrapping_add(imm);
             let b23 = (insn >> 23) & 1;
             let b22 = (insn >> 22) & 1;
-            if b23 == 0 && b22 == 0 { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes); }
-            else if b23 == 0 { let v = self.read_mem(h, addr, bytes); self.set(rd, v, false); }
+            if b23 == 0 && b22 == 0 { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes)?; }
+            else if b23 == 0 { let v = self.read_mem(h, addr, bytes)?; self.set(rd, v, false); }
             else {
                 if size == 3 { return self.undef(insn); }
-                let mut v = sext(self.read_mem(h, addr, bytes), bytes * 8);
+                let mut v = sext(self.read_mem(h, addr, bytes)?, bytes * 8);
                 if b22 != 0 { v &= 0xFFFF_FFFF; }
                 self.set(rd, v, false);
             }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         // --- LDR literal ---
         if insn & 0x3F00_0000 == 0x1800_0000 {
             let opc = (insn >> 30) & 3;
-            if opc == 3 { self.pc = next; return true; }
+            if opc == 3 { self.pc = next; return Ok(true); }
             let imm = sext_imm((insn >> 5) & 0x7FFFF, 19);
             let addr = pc.wrapping_add(imm << 2);
-            let v = match opc { 0 => self.read_mem(h, addr, 4), 1 => self.read_mem(h, addr, 8), _ => sext(self.read_mem(h, addr, 4), 32) };
+            let v = match opc { 0 => self.read_mem(h, addr, 4)?, 1 => self.read_mem(h, addr, 8)?, _ => sext(self.read_mem(h, addr, 4)?, 32) };
             self.set(rd, v, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         // --- LSE atomics ---
         if insn & 0x3F20_0C00 == 0x3820_0000 {
@@ -592,9 +675,9 @@ impl Machine {
             let opc = (insn >> 12) & 7;
             let m = wmask_bytes(bytes);
             let nb = bytes * 8;
-            let old = self.read_mem(h, addr, bytes) & m;
+            let old = self.read_mem(h, addr, bytes)? & m;
             let opnd = self.get(rs, false) & m;
-            if o3 == 1 && opc == 4 && rs == 31 { self.set(rd, old, false); self.pc = next; return true; } // LDAPR
+            if o3 == 1 && opc == 4 && rs == 31 { self.set(rd, old, false); self.pc = next; return Ok(true); } // LDAPR
             let sg = |x: u64| sval_n(x, nb);
             let nv = if o3 != 0 {
                 if opc != 0 { return self.undef(insn); }
@@ -611,19 +694,19 @@ impl Machine {
                     _ => if old <= opnd { old } else { opnd },
                 }
             };
-            self.write_mem(h, addr, nv, bytes);
+            self.write_mem(h, addr, nv, bytes)?;
             self.set(rd, old, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         // --- LDRAA / LDRAB ---
         if insn & 0xFFA0_0400 == 0xF820_0400 {
             let imm = sext_imm((insn >> 12) & 0x1FF, 9);
             let addr = self.get(rn, true).wrapping_add(imm << 3);
-            let v = self.read_mem(h, addr, 8);
+            let v = self.read_mem(h, addr, 8)?;
             let v = self.pac_strip(v);
             self.set(rd, v, false);
             if (insn >> 11) & 1 != 0 { self.set(rn, addr, true); }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         // --- load/store single ---
         if insn & 0x3B00_0000 == 0x3900_0000 || insn & 0x3B00_0000 == 0x3800_0000 {
@@ -631,7 +714,7 @@ impl Machine {
             let opc = (insn >> 22) & 3;
             let bytes = 1u32 << size;
             let unsigned_off = insn & 0x3B00_0000 == 0x3900_0000;
-            if size == 3 && opc == 3 && unsigned_off { self.pc = next; return true; } // PRFM
+            if size == 3 && opc == 3 && unsigned_off { self.pc = next; return Ok(true); } // PRFM
             let base = self.get(rn, true);
             let mut wb: Option<u64> = None;
             let addr;
@@ -659,14 +742,14 @@ impl Machine {
             }
             if opc == 0 {
                 let v = self.get(rd, false);
-                self.write_mem(h, addr, v, bytes);
+                self.write_mem(h, addr, v, bytes)?;
             } else {
-                let raw = self.read_mem(h, addr, bytes);
+                let raw = self.read_mem(h, addr, bytes)?;
                 let val = match opc { 1 => raw, 2 => sext(raw, bytes * 8) & wm, _ => sext(raw, bytes * 8) };
                 self.set(rd, if sf != 0 || opc == 3 { val } else { val & 0xFFFF_FFFF }, false);
             }
             if let Some(w) = wb { self.set(rn, w, true); }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         // --- exclusives / CAS / LDAR / STLR ---
         if insn & 0x3F00_0000 == 0x0800_0000 {
@@ -682,33 +765,33 @@ impl Machine {
             if bit23 == 1 && (kind == 1 || kind == 3) {
                 if rt2 != 31 { return self.undef(insn); }
                 let expected = self.get(rs, false) & m;
-                let old = self.read_mem(h, addr, bytes) & m;
-                if old == expected { let v = self.get(rd, false) & m; self.write_mem(h, addr, v, bytes); }
+                let old = self.read_mem(h, addr, bytes)? & m;
+                if old == expected { let v = self.get(rd, false) & m; self.write_mem(h, addr, v, bytes)?; }
                 self.set(rs, old, false);
-                self.pc = next; return true;
+                self.pc = next; return Ok(true);
             }
             if bit23 == 1 && rs == 31 && rt2 == 31 && (kind == 0 || kind == 2) {
                 let _ = o3;
-                if kind == 0 { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes); }
-                else { let v = self.read_mem(h, addr, bytes); self.set(rd, v, false); }
-                self.pc = next; return true;
+                if kind == 0 { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes)?; }
+                else { let v = self.read_mem(h, addr, bytes)?; self.set(rd, v, false); }
+                self.pc = next; return Ok(true);
             }
             if bit23 == 1 { return self.undef(insn); }
             match kind {
-                0 => { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes); if rs != 31 { self.set(rs, 0, false); } }
+                0 => { let v = self.get(rd, false); self.write_mem(h, addr, v, bytes)?; if rs != 31 { self.set(rs, 0, false); } }
                 1 => {
                     let v1 = self.get(rd, false); let v2 = self.get(rt2, false);
-                    self.write_mem(h, addr, v1, bytes);
-                    self.write_mem(h, addr.wrapping_add(bytes as u64), v2, bytes);
+                    self.write_mem(h, addr, v1, bytes)?;
+                    self.write_mem(h, addr.wrapping_add(bytes as u64), v2, bytes)?;
                     if rs != 31 { self.set(rs, 0, false); }
                 }
-                2 => { let v = self.read_mem(h, addr, bytes); self.set(rd, v, false); }
+                2 => { let v = self.read_mem(h, addr, bytes)?; self.set(rd, v, false); }
                 _ => {
-                    let v1 = self.read_mem(h, addr, bytes); self.set(rd, v1, false);
-                    let v2 = self.read_mem(h, addr.wrapping_add(bytes as u64), bytes); self.set(rt2, v2, false);
+                    let v1 = self.read_mem(h, addr, bytes)?; self.set(rd, v1, false);
+                    let v2 = self.read_mem(h, addr.wrapping_add(bytes as u64), bytes)?; self.set(rt2, v2, false);
                 }
             }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
 
         }
@@ -733,7 +816,7 @@ impl Machine {
                 x ^= x >> 32;
             }
             self.set(rd, x, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x1FE0_0000 == 0x0B20_0000 {
             let is_sub = (insn >> 30) & 1 != 0;
@@ -748,7 +831,7 @@ impl Machine {
             let r = if is_sub { a.wrapping_sub(ext) } else { a.wrapping_add(ext) };
             if set_f { if is_sub { self.flags_sub(a, ext, r, bits) } else { self.flags_add(a, ext, r, bits) } }
             if !(set_f && rd == 31) { self.set(rd, r & wm, !set_f); }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x1F20_0000 == 0x0B00_0000 {
             let is_sub = (insn >> 30) & 1 != 0;
@@ -761,7 +844,7 @@ impl Machine {
             let r = if is_sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
             if set_f { if is_sub { self.flags_sub(a, b, r, bits) } else { self.flags_add(a, b, r, bits) } }
             if !(set_f && rd == 31) { self.set(rd, r & wm, false); }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x1F00_0000 == 0x0A00_0000 {
             let opc = (insn >> 29) & 3;
@@ -772,7 +855,7 @@ impl Machine {
             let r = (match opc { 1 => a | b, 2 => a ^ b, _ => a & b }) & wm;
             if opc == 3 { self.flags_logic(r, bits); }
             if !(opc == 3 && rd == 31) { self.set(rd, r, false); }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x1FE0_0000 == 0x1A00_0000 {
             let is_sub = (insn >> 30) & 1 != 0;
@@ -790,7 +873,7 @@ impl Machine {
                 self.v = (((!(a ^ b)) & (a ^ r) & sign_bit(bits)) != 0) as u8;
             }
             self.set(rd, r & wm, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x3FE0_0000 == 0x3A40_0000 {
             let is_sub = (insn >> 30) & 1 != 0;
@@ -804,7 +887,7 @@ impl Machine {
                 self.n = ((nzcv >> 3) & 1) as u8; self.z = ((nzcv >> 2) & 1) as u8;
                 self.c = ((nzcv >> 1) & 1) as u8; self.v = (nzcv & 1) as u8;
             }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x1FE0_0000 == 0x1A80_0000 {
             let op = (insn >> 30) & 1;
@@ -821,7 +904,7 @@ impl Machine {
             };
             let r = if self.cond_holds(cond) { a } else { alt };
             self.set(rd, r & wm, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0xFFFF_0000 == 0xDAC1_0000 {
             let pop = (insn >> 10) & 0x3F;
@@ -829,7 +912,7 @@ impl Machine {
                 let v = self.pac_strip(self.get(rd, false));
                 self.set(rd, v, false);
             }
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x5FE0_0000 == 0x5AC0_0000 {
             let opc = (insn >> 10) & 0x3F;
@@ -857,7 +940,7 @@ impl Machine {
                 _ => return self.undef(insn),
             };
             self.set(rd, r & wm, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x1FE0_0000 == 0x1AC0_0000 {
             let opc = (insn >> 10) & 0x3F;
@@ -870,7 +953,7 @@ impl Machine {
                 _ => return self.undef(insn),
             };
             self.set(rd, r & wm, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn & 0x1FE0_0000 == 0x1B00_0000 {
             let ra = (insn >> 10) & 31;
@@ -878,7 +961,7 @@ impl Machine {
             let prod = (self.get(rn, false) & wm).wrapping_mul(self.get(rm, false) & wm);
             let acc = self.get(ra, false) & wm;
             self.set(rd, (if o0 != 0 { acc.wrapping_sub(prod) } else { acc.wrapping_add(prod) }) & wm, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
         if insn >> 31 == 1 && matches!(insn & 0x1FE0_0000, 0x1B20_0000 | 0x1B40_0000 | 0x1BA0_0000 | 0x1BC0_0000) {
             let op31 = (insn >> 21) & 7;
@@ -898,7 +981,7 @@ impl Machine {
                 if o0 != 0 { acc.wrapping_sub(prod) } else { acc.wrapping_add(prod) }
             };
             self.set(rd, r, false);
-            self.pc = next; return true;
+            self.pc = next; return Ok(true);
         }
 
         }
@@ -925,3 +1008,4 @@ fn js_bigint_of_double(d: f64) -> u64 {
 
 pub mod wasm_api;
 mod simd;
+pub mod sys;
