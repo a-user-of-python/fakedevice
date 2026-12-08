@@ -734,3 +734,30 @@ Console: "Gigalocker file (...) exists" + "Gigalocker initialization completed" 
 ROOT CAUSE (both cores): LDRSB/LDRSH immediate/register forms had the opc widths swapped — opc 2 (Xt) was sign-extended to 32 bits and opc 3 (Wt) to 64. Differential fuzzing could not see it (both cores agreed); llvm-mc confirms 0x39806d48 = ldrsb x8. Fixed in emu.js (generic ld/st), wasm lib.rs h_ldst, fast.rs LDST, jit.rs ldst_body.
 ## r30 hypothesis
 With the LDRSB/LDRSH fix, init_data_protection completes; launchd moves to the next boot task (keybag: keybagd --init) — first AppleKeyStore / sks traffic or a new, specific stop.
+## r30 verdict — MET (SIGSEGV gone) / new stop
+init_data_protection: "can't open '/private/preboot/<bmh>/usr/standalone/firmware/sep-firmware.img4'" -> "rejecting zero-byte firmware" -> "auto load failed" -> exit(5) -> boot-task panic.
+seputil (0x100002e24, 0x100003d50): reads IODeviceTree:/arm-io/sep "sepfw-loaded" (u32); non-zero ("SEP firmware preloaded in memory") skips the auto load. Our /arm-io/sep mirror has no sepfw-loaded (iBoot adds it when it preloads).
+## r31 hypothesis
+iBootAddedProps.sep: sepfw-loaded = 1 (we do preload, r19) -> seputil skips the auto load, init_data_protection exits 0, launchd runs the next boot task (keybag).
+## r31 verdict — REFUTED (reverted)
+Kernel panics early: "4 is locked down (0x2800000000000000), cannot enter" after AppleSEPManager "control endpoints created". sepfw-loaded is not an iBoot property: the kernel itself sets it (0x…8c14e3c, in the user-client firmware-load path next to protected-data-access / sepfw-load-at-boot) once sepOS is loaded; presetting it sends AppleSEPManager down the already-loaded path. Reverted.
+Consequence: on this cold boot sepOS is loaded by userspace — init_data_protection (seputil) reads <Preboot>/<bmh>/usr/standalone/firmware/sep-firmware.img4 (personalized IMG4 that restore writes) and hands it to the kernel, which boots it through the SEPROM and sets sepfw-loaded.
+## r32 hypothesis
+Author the restore-time personalized SEP image: <Preboot>/<bmh>/usr/standalone/firmware/sep-firmware.img4 = IMG4 { Apple's IM4P unchanged, IM4M issued by the model's signing root (ECID/CHIP/BNCH from the pack, sepi DGST = SHA-384(IM4P)) } (tools/author_sepimg4.py, author_volumes.py). Prediction: seputil reads it and calls the kernel's load-firmware method; the kernel sends the SEPROM bootstrap traffic (EP 0xFF) to the sep mailbox (logged), or a specific img4/load error.
+## r32 verdict — MET (load reached the kernel) / new stop
+seputil hands the image to the kernel: "AppleSEPFirmware::_copyInFirmware: sepos_va:<ptr> sepos_avail_size: 0x7cc000" (= our SEPFW region), then panic "Unexpected fault in kernel static region", bcopy writing VA 0xfffffff006810000 (= static VA of SEPFW PA 0x800810000), ESR 0x96000047 (L3 translation, write).
+tools/va_watch_w.cjs / va_unmap_w.cjs: the SEPFW VA is mapped (IM4P header readable) from boot until ic 15,823,375, where arm_vm_init writes TTBR1_EL1 (0x…81c14f0) with the final tables: only the TrustCache range of the gap below the kernel survives.
+## r33 hypothesis
+Place SEPFW after the ADT and extend top_of_kernel_data over it (boot-data region, always mapped). Predictions: no lockdown panic; _copyInFirmware completes; the kernel starts the SEPROM bootstrap (EP 0xFF traffic logged) / sets sepfw-loaded.
+## r33 verdict — MET (copy) / new stop: SEPROM silent
+_copyInFirmware completes; AP sends EP 0xFF tag 1 op 2 (status) -> no answer -> "SEP ROM timeout - no response" -> "SEP Boot Failure: status check 1 failed - 0xe00002d6". Wait loop 0x…8c0ec88: flag +164 set before the send, 1 s commandSleep, cleared by _bootAction (0x…8c0e690) on a reply. _bootAction jump table (101..108): 101 ping, 102 status (clears +164, stores data in +174), 103/104 data, 105 Tz0 accepted, 106 IMG4 accepted, 107 SEPART accepted, 108 resumed. Next request after status: op 6 (0x601) with the image page number in bits 63:32.
+## r34 hypothesis
+SEPROM model on EP 0xFF: reply op+100; op 6 reads the IMG4 from the page given, verifies it against the model signing root / ECID / sepi digest, replies 106. Prediction: status checks 1 and 2 pass; the kernel proceeds to expect sepOS (new console lines / next stop).
+## r34 verdict — PARTIAL
+Status reply consumed ("_bootAction: SEP status: 0") -> panic "unexpected status 1:0". Boot sequence (0x…8c0f0a0): status must be 1; op 5 (boot Tz0, 0x501ff) -> 105; status must be 2; then op 6 (IMG4).
+## r35 hypothesis
+ROM state: status 1 at reset, 2 after Tz0 (op 5), 3 after a verified IMG4 (op 6). Prediction: past both status checks; rom-img4 verdict 'ok' logged; next stop is sepOS bring-up.
+## r35 verdict — MET: SEP booted, data protection passed, Data volume mounted
+ROM log: status 1 -> Tz0 (105) -> status 2 -> op 6 IMG4 (iova 0x4000, read from the SEPFW region) verdict ok -> 106. Console: "SEP accepted IMG4", Obliterator check, Data mounted on /private/var, Baseband-Data / Update / Hardware mounted.
+New stop: mount-phase-2 exit(66): "failed to mount /private/var/hardware/FactoryData/System/Library/Caches/com.apple.factorydata -> /System/Library/Caches/com.apple.factorydata" (restore-time directory on the Hardware volume, not yet authored).
+Full gate suite on this tree: test_emu, simd, simdx, mul, keytest, adtcheck, packcheck, test_wasm, test_wasm_progs, test_smc PASS; test_jit 55,715 cases 0 mismatches; wasm_diff 0 mismatches; lockstep_wasm 100M OK.

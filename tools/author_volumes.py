@@ -216,17 +216,21 @@ class Vol:
         self.children = {2: []}
         self.root_tmpl = rt
         self.phys_ext = []; self.nfiles = 0; self.file_blocks = 0
-    def zero_file(self, parent, name, nbytes, mode=0o100600, owner=0, group=0):
-        """Regular file with one contiguous, zero-filled extent (what open+F_PREALLOCATE+ftruncate+fsync leaves)."""
+    def zero_file(self, parent, name, nbytes, mode=0o100600, owner=0, group=0, data=None):
+        """Regular file with one contiguous extent: zero-filled (what open+F_PREALLOCATE+ftruncate+fsync leaves),
+        or holding `data`."""
+        if data is not None: nbytes = len(data)
         ino = self.next_ino; self.next_ino += 1
         nblk = (nbytes + BS - 1) // BS; pa = alloc_contig(nblk)
-        for b in range(pa, pa + nblk): d.write(b, bytes(BS))
+        for i, b in enumerate(range(pa, pa + nblk)):
+            blk = bytes(BS) if data is None else data[i * BS:(i + 1) * BS].ljust(BS, b'\0')
+            d.write(b, blk)
         # j_inode_val_t fixed part (private_id = ino: the data stream id), then xfields: name, dstream
         v = struct.pack('<QQQQQQQiIIIIIHHQ', parent, ino, TS, TS, TS, TS, 0x8000, 1, 0, 0, 0, owner, group, mode, 0, 0)
         ds = struct.pack('<QQQQQ', nbytes, nblk * BS, 0, nbytes, 0)       # size, alloced_size, crypto id, bytes written/read
         inode_rec = v + xfields([(4, 2, name.encode() + b'\0'), (8, 0x20, ds)])
         extra = [(ikey(ino, 6), struct.pack('<I', 1)),                        # J_DSTREAM_ID refcnt 1
-                 (ikey(ino, 8) + struct.pack('<Q', 0), struct.pack('<QQQ', nbytes if nbytes % BS == 0 else nblk * BS, pa, 0))]  # J_FILE_EXTENT
+                 (ikey(ino, 8) + struct.pack('<Q', 0), struct.pack('<QQQ', nblk * BS, pa, 0))]   # J_FILE_EXTENT (block-multiple length)
         self.raw(parent, name, ino, 8, inode_rec, extra)
         self.phys_ext.append((ikey(pa, 2), struct.pack('<QQi', nblk | (1 << 60), ino, 1)))     # J_PHYS_EXT kind NEW
         self.nfiles += 1; self.file_blocks += nblk
@@ -296,6 +300,12 @@ _pack = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 BMH = _pack['deviceTree']['bootManifestHashHex'].upper()
 preboot = vols[1]
 for p in ('usr/standalone/firmware', 'System/Library/Caches'): ensure(preboot, BMH + '/' + p)
+# Restore also writes the personalized SEP image there (tools/author_sepimg4.py; local only).
+SEPIMG4 = os.path.join(os.path.dirname(OUT) or '.', 'sep', 'sep-firmware.img4')
+if os.path.exists(SEPIMG4):
+    fw = 2
+    for part in (BMH + '/usr/standalone/firmware').split('/'): fw = [c for c in preboot.children[fw] if c[0] == part][0][1]
+    preboot.zero_file(fw, 'sep-firmware.img4', 0, mode=0o100644, data=open(SEPIMG4, 'rb').read())
 vols.append(Vol('Baseband-Data', 0x80))
 vols.append(Vol('Update', 0xC0))
 vols.append(Vol('Hardware', 0x140))

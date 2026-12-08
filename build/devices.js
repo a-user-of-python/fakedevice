@@ -205,8 +205,8 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
 // (param = endpoint id, data = name, first character in the most significant byte; the kernel
 // exposes nub "sep-endpoint,<name>"), opcode 1 advertise_ep_ools (param = id, data bytes =
 // ool in min/max, out min/max pages). cfg.endpoints (pack data) lists what sepOS advertises.
-function sepOS(cfg, lg) {
-  const st = { advertised: false };
+function sepOS(cfg, lg, m, pack) {
+  const st = { advertised: false, rom: { status: 1, img4: null } };
   const mk = (ep, op, param, data, tag = 0) => (BigInt(data >>> 0) << 32n) | (BigInt(param & 0xFF) << 24n) | (BigInt(op & 0xFF) << 16n) | (BigInt(tag & 0xFF) << 8n) | BigInt(ep & 0xFF);
   const fourcc = n => { const t = (n + '    ').slice(0, 4); return ((t.charCodeAt(0) << 24) | (t.charCodeAt(1) << 16) | (t.charCodeAt(2) << 8) | t.charCodeAt(3)) >>> 0; };
   const L = (...e) => { lg.push(e); if (lg.length > 8192) lg.shift(); };
@@ -219,9 +219,64 @@ function sepOS(cfg, lg) {
       send(push, 0xFD, 1, e.id, (o[0] & 0xFF) | ((o[1] & 0xFF) << 8) | ((o[2] & 0xFF) << 16) | ((o[3] & 0xFF) << 24));
     }
   }
+  // SEPROM bootstrap (EP 0xFF, AppleSEPBooter / _bootAction 0x…8c0e690): every AP request opcode N is answered with
+  // opcode N + 100 (101 ping, 102 status, 103/104 nonce data, 105 Tz0 accepted, 106 IMG4 accepted, 107 SEPART
+  // accepted, 108 resumed); 202/255 = ROM panic. Opcode 6 (boot IMG4) carries the image's physical page number in
+  // bits 63:32: the ROM model reads the IMG4 from memory and verifies it — IM4M signed by the model's signing root
+  // (the same root tools/author_sepimg4.py issues with), ECID = /chosen unique-chip-id, sepi DGST = SHA-384(IM4P).
+  function der(b, o) {   // -> { tag bytes, start of content, end }
+    let p = o, t0 = b[p++]; if ((t0 & 0x1f) === 0x1f) while (b[p++] & 0x80);
+    let len = b[p++]; if (len & 0x80) { const n = len & 0x7f; len = 0; for (let i = 0; i < n; i++) len = len * 256 + b[p++]; }
+    return { tag: t0, c: p, end: p + len };
+  }
+  function verifyImg4(img) {
+    let crypto; try { crypto = require('crypto'); } catch (e) { return 'unverifiable (no crypto)'; }
+    const top = der(img, 0); let p = top.c;
+    const ia5 = der(img, p); if (String.fromCharCode(...img.subarray(ia5.c, ia5.end)) !== 'IMG4') return 'not IMG4';
+    const im4p = der(img, ia5.end), ctx = der(img, im4p.end); if (ctx.tag !== 0xa0) return 'no IM4M';
+    const im4m = der(img, ctx.c); let q = im4m.c;
+    q = der(img, q).end; q = der(img, q).end;                    // "IM4M", version
+    const manb = der(img, q), sig = der(img, manb.end);
+    const manbBytes = img.subarray(q, manb.end), sigBytes = img.subarray(sig.c, sig.end);
+    const ecidHex = ((pack.chosenEnv || []).find(e => e.name === 'unique-chip-id') || {}).hex || '';
+    const ecidBE = Buffer.from(ecidHex, 'hex').reverse();
+    const root = crypto.createHash('sha384').update(Buffer.concat([Buffer.from('krnl11 model signing root: '), ecidBE])).digest();
+    const mac = crypto.createHmac('sha384', root).update(manbBytes).digest();
+    if (!mac.equals(Buffer.from(sigBytes))) return 'bad IM4M signature';
+    const dg = crypto.createHash('sha384').update(img.subarray(im4p.c - (im4p.c - im4p.c), im4p.end)).digest();
+    const want = crypto.createHash('sha384').update(img.subarray(ia5.end, im4p.end)).digest();
+    if (Buffer.from(manbBytes).indexOf(want) < 0) return 'sepi DGST mismatch';
+    if (Buffer.from(manbBytes).indexOf(Buffer.from(ecidBE.subarray(ecidBE.findIndex(x => x)))) < 0) return 'ECID mismatch';
+    return 'ok';
+  }
+  function readImg4(pa) {
+    const hdr = new Uint8Array(8); for (let i = 0; i < 8; i++) hdr[i] = Number(m.readPhys(pa + BigInt(i), 1));
+    const t = der(hdr, 0), n = t.end; if (hdr[0] !== 0x30 || n > 0x2000000) return null;
+    const out = new Uint8Array(n); for (let i = 0; i < n; i += 8) { const v = m.readPhys(pa + BigInt(i), 8); for (let k = 0; k < 8 && i + k < n; k++) out[i + k] = Number((v >> BigInt(8 * k)) & 0xFFn); }
+    return out;
+  }
+  function rom(op, param, data, tag, push) {
+    const reply = (rop, rdata = 0, rparam = 0) => send(push, 0xFF, rop, rparam, rdata, tag);
+    if (op === 1) return reply(101);
+    if (op === 2) return reply(102, st.rom.status);
+    if (op === 6) {
+      // data = the image's page in the SEP's (DART) address space; the DART maps it onto the SEPFW region the kernel
+      // copied the image into (/chosen/memory-map/SEPFW), so the model reads it there (DART walk not modelled).
+      const iova = BigInt(data >>> 0) << 12n, pa = m.sepfwRegion ? m.sepfwRegion.addr : iova, img = readImg4(pa);
+      const v = img ? verifyImg4(img) : 'unreadable';
+      L('rom-img4', 'iova 0x' + iova.toString(16), 'pa 0x' + pa.toString(16), img ? img.length : 0, v); st.rom.img4 = { pa, size: img ? img.length : 0, verdict: v };
+      if (v === 'ok' || v.startsWith('unverifiable')) { st.rom.status = 3; return reply(106); }
+      return reply(202);
+    }
+    if (op === 5) { st.rom.status = 2; L('rom-tz0', param, data.toString(16)); return reply(105); }   // Tz0 configured
+    if (op >= 3 && op <= 8) return reply(op + 100);
+    L('rom-unknown-op', op);
+  }
   const fn = (msg, ep, push) => {
     const e = Number(msg & 0xFFn), tag = Number((msg >> 8n) & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn);
-    L('a2i', e, op, param, (msg >> 32n).toString(16), 'tag', tag);
+    const data = Number(msg >> 32n);
+    L('a2i', e, op, param, data.toString(16), 'tag', tag);
+    if (e === 0xFF) rom(op, param, data, tag, push);
   };
   fn.onEnable = advertise; fn.st = st;
   return fn;
@@ -529,7 +584,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const r = nodeRegs(pack, cfg.node, armIoBase); if (!r) continue;
     const o = Object.assign({}, cfg);
     if (key === 'sio' && cfg.asio) o.onApp = sioApp();
-    if (key === 'sep' && cfg.os) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepOS(cfg.os, lg); o.onEnable = o.onApp.onEnable; o.appLog = lg; }
+    if (key === 'sep' && cfg.os) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepOS(cfg.os, lg, m, pack); o.onEnable = o.onApp.onEnable; o.appLog = lg; }
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
     out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;
