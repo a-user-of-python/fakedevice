@@ -839,3 +839,44 @@ No panic (2-module trust-cache frame accepted). All 7 volumes mount, System incl
 root snapshot xid" then "mounted volume: AzulSecuritySky18H17…": the live tree, with our records, is the root).
 Boot stops at "MKB_INIT: Can't load the keybag. tears in rain" by ic 2.4e9, as r41a. The shell is staged; S1 (first
 prompt) waits on the keybag frontier (A12 refkey, then systembag.kb). Transcript: runs/ksh-transcript.txt (local).
+## r43 context (refkey create decoded)
+Refkey create 0x…9052914 -> send 0x…9052bac -> 0x…9061fe4 (gated, args {handle, cmd 3, DER, len, &out, &outlen})
+-> 0x…905bc00 -> sks op 3. Request item = [u32 handle 0xffffffff][u32 cmd 3][u32 DER len 0x1d][DER]. The DER is a
+set of (UTF8String key, value) pairs: {bc: 13, kt: 4, o: "oc"}; "o" is the operation ("oc" create; the key table at
+0x…70ec0c2.. also has oe/ocwe/osgn/oskc/ow/ou). On success the reply buffer IS the refkey object: stored at obj+0/+8
+and looked up for "rk" (obj+32) and "ed" (obj+24) by 0x…907d388 (return values unchecked); a later rebuild from a blob
+(0x…9052c20) requires the blob to be exactly one DER element.
+## r43 hypothesis
+The sepOS model answers sks op 3 with o="oc": status 0, u64 0, buffer = DER set {bc, kt (echoed), rk: 16-byte key id,
+ed: nonce16 | key32 XOR SHA-256 keystream | MAC16, under the model's own device key (not an Apple secret)}.
+Predicted signature: "failed to create refkey -536870212" no longer printed; op 4 (0x6c) still framing-only; MKB still
+stops at "Can't load the keybag" (systembag.kb absent) — the next wall is creating the system keybag.
+## r43 verdict — MET (after two decode fixes)
+(1) op 3's stream is [hdr][status][u64 +88][u64 +96 = handle 0xffffffff | cmd 3 << 32][u32 len + DER]: the refkey
+codec 0x…907ba00, not the op-1 codec; (2) its reply is [hdr][status][u32 len + data] — NO u64 item (+120/+128).
+With both, "failed to create refkey" is gone. New line: "AppleSEPKeyStore:5973:17: failed to get pub" — op 4 (0x6c).
+MKB stop unchanged, as predicted.
+## r43b/c — refkey public key (MET)
+get-pub (0x…9053888) is local: inside the reply's "rk" value — itself a DER dictionary — it finds "kt" (must be 4)
+and "pub" (OCTET STRING, 32 bytes = the P-256 field size; curve params at 0x…7801848 = P-256), then imports it as a
+compact P-256 public key into a 65-byte point at obj+64. The model now gives each refkey a real P-256 keypair (private
+scalar from the model's device key, compact y), rk = {kt, kid, pub}. Console: "failed to get pub" gone; new line
+"AppleSEPKeyStore:6011:17: re-seeded prng with 65 bytes" (the imported point). Kernel keystore init is now clean.
+The MKB stop is unchanged: /private/var/keybags/systembag.kb does not exist (a restore creates it).
+## r44 — the "tears in rain" wall, mapped (no run; plan for the next session)
+"Time to die" is MobileKeyBag (dyld shared cache, MobileKeyBag.framework), not the kernel or launchd:
+KBLoadLoadKeyBagFile -> validateSecureFile: /private/var/keybags/systembag.kb is a plist {_MKBWIPEID, _MKBIV,
+_MKBPAYLOAD}; loadWipeIDInfo(wipeID) fetches the wipe key + IV from AppleEffaceableStorage (IOKit; "Can't find
+EffaceableStorage kext!"), the payload is AES-decrypted with it (KBSecureLoadObjectWithCrypto) and handed to AKS.
+A restore creates all of this; nothing on our image did. Kernel chain: NVMe namespace of EmbeddedDeviceType
+Effaceable -> IONVMeEffaceableDevice -> AppleEffaceableBlockDevice -> AppleEffaceableStorage (lockers: getLocker /
+setLocker / effaceLocker). DT "namespaces" = (nsid, type, size): (1,1,0) (2,2,0x800) (3,3,0x20) (4,4,2) (5,5,2)
+(6,6,1) (7,8,0x100); types in enum order Root, Firmware, SysConfig, ControlBits, NVRAM, Effaceable, Calibration, …
+so ns 6 is Effaceable. Our NVMe model serves ns 2–7 as read-only zeros: effaceable is unformatted, no BAG1 locker.
+Next, in order (environment only):
+  1. NVMe: a writable, persisted backing store for ns 6 (and the others the kernel writes), in the overlay.
+  2. Decode AppleEffaceableStorage's on-media format (header, locker records) and author a formatted area with a
+     BAG1-style wipe locker — or let the kext format it if it does so on an empty area (check first).
+  3. Decode the AKS "load bag" sks op; the SEP model defines the bag it creates and must open it (real state).
+  4. Author /private/var/keybags/systembag.kb the way restore would (MKBKeyBagCreateSystem path), from 1–3.
+Local only: rootfs/dsc/dsc (the extracted shared cache, git-ignored with rootfs/).

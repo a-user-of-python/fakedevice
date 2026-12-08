@@ -11,11 +11,11 @@ underneath it.
 
 ![iOS](https://img.shields.io/badge/iOS-14.8%20(18H17)-000000?style=flat-square)
 ![Device](https://img.shields.io/badge/device-iPhone%2011%20%C2%B7%20t8030%20(A13)-1f6feb?style=flat-square)
-![Boot status](https://img.shields.io/badge/boot-root%20mounted%20%C2%B7%20launchd%20runs-brightgreen?style=flat-square)
+![Boot status](https://img.shields.io/badge/boot-launchd%20runs%20%C2%B7%20stops%20at%20MKB__INIT-yellow?style=flat-square)
 ![License](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey?style=flat-square)
 
 [**▶ Live website**](https://a-user-of-python.github.io/fakedevice/) ·
-[**Project state → HANDOFF-V3.md**](HANDOFF-V3.md)
+[**Project state → HANDOFF-V5.md**](HANDOFF-V5.md)
 
 </div>
 
@@ -37,18 +37,19 @@ which kernel is used and how it was obtained.
 
 ## Where the boot stands
 
-*Artifact-backed state as of 2026-12-07. Frontier numbers (fNNN, rNN)
+*Artifact-backed state as of 2026-12-08. Frontier numbers (fNNN, rNN)
 refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md).*
 
 | | |
 |---|---|
-| **Kernel boot** | **Done.** The kernel finishes its own initialization and hands over to launchd (the v1.3 kernel-boot gate, 2026-12-01) |
-| **Storage** | **Done.** The emulator stands in for the ANS2 storage processor. NVMe queues are served from the real 14.8 root filesystem image, wrapped in a synthesized GUID partition table (r11), so the kernel finds `disk0s1` exactly as on a device |
-| **Root filesystem** | **Mounts.** `BSD root: disk0s1s1`: APFS mounts the System volume (`AzulSecuritySky18H17.N104N841OS`). The browser lineage also mounted all 7 volumes (f566). The headless harness authors the 6 data volumes into a copy-on-write overlay (`tools/author_volumes.py`) |
-| **Writes persist** | **Proven.** A boot's writes land in a copy-on-write overlay, and a second boot adopts them (f559–f561) |
-| **launchd** | **Runs.** pid 1 execs the real `/sbin/launchd`, and the dyld shared cache now loads (r12) |
-| **Current work** | An emulator JIT cache-coherency bug: a code page refilled by storage DMA kept a stale compiled block, so launchd hits SIGILL. The first fix (r13) was not enough. The next lead (a VA-keyed JIT lookup with no PA check) is in the log. Behind it is the **SEP wall**: launchd's MKB_INIT needs the Secure Enclave to answer for real (HANDOFF-V3 Part A) |
-| **SpringBoard** | Not yet. After the SEP: system daemons, then display (disp0), GPU (sgx / gfx-asc) and touch models, then backboardd → SpringBoard |
+| **Kernel boot** | **Done.** The kernel finishes its own initialization and hands over to launchd |
+| **Storage** | **Done.** NVMe queues served from the real 14.8 root filesystem image inside a synthesized GPT, so the kernel finds `disk0s1` as on a device |
+| **Root filesystem** | **Mounts, all 7 volumes.** System (`AzulSecuritySky18H17.N104N841OS`) plus the 6 data volumes authored into a copy-on-write overlay (`tools/author_volumes.py`) |
+| **Writes persist** | **Proven.** A boot's writes land in the overlay and a second boot adopts them (f559–f561) |
+| **launchd** | **Runs.** pid 1 execs the real `/sbin/launchd`, the dyld shared cache loads, MSUEarlyBootTask runs, FIPSPOST_USER passes |
+| **Current frontier** | **MKB_INIT.** launchd cannot load the keybag and stops: `MKB_INIT: Can't load the keybag. tears in rain... Time to die`. The Secure Enclave model must answer AppleSEPKeyStore for real. Done so far: the SEP boots its firmware, the keystore (sks) codecs are decoded, negotiation succeeds (r41a) and the kernel's refkey is created with a real P-256 key (r43). Next: there is no system keybag yet. A restore would create it with a wipe key in the NVMe effaceable storage; that path is mapped in r44 |
+| **Shell** | **Built and staged, not yet running.** `krnl11-sh` ([`shell/`](shell/README.md)) is placed on the disk image with a launchd job and a trust-cache entry; it starts once launchd gets past MKB_INIT |
+| **SpringBoard** | Not yet. After the keybag: system daemons, then display, GPU and touch models, then backboardd → SpringBoard |
 
 **Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
 Processor. The emulator models the SEP's behavior: it has to answer the
@@ -57,8 +58,8 @@ mailbox and RTKit conversation, and keep key state that is real state
 planted or patched in the kernel to get around it.
 
 The complete, current state and the work plan live in
-[**HANDOFF-V3.md**](HANDOFF-V3.md). Earlier handoffs are kept for
-history: [`HANDOFF-V2.md`](HANDOFF-V2.md) and [`HANDOFF.md`](HANDOFF.md).
+[**HANDOFF-V5.md**](HANDOFF-V5.md). Earlier handoffs are kept for history
+(`HANDOFF.md`, `HANDOFF-V2.md` … `HANDOFF-V4.md`).
 
 ### What the emulated hardware covers
 
@@ -67,12 +68,13 @@ history: [`HANDOFF-V2.md`](HANDOFF-V2.md) and [`HANDOFF.md`](HANDOFF.md).
 | AIC | Interrupt controller: masks, pending, IPIs, timers |
 | PMGR | Power-state registers that read back what the kernel writes |
 | RTKit IOPs (ANS2, SIO, PMP, SMC, SEP) | Mailbox handshake: HELLO, EPMAP, power state, ping, plus per-app endpoints |
+| SEP (sepOS model) | Boots the firmware image from the Preboot volume; endpoint discovery; keystore (sks, EP 8) codecs with the SHA-256 header checksum; negotiate and refkey create answered (P-256 keypairs under the model's own device key) |
 | SMC | SRAM window, key reads answered "not found" |
 | NVMe (ANS2) | Admin and I/O queues, PRP lists, 7 namespaces, MDTS 1 MiB, read-only image + COW overlay, synthesized GPT |
 | AES | Command FIFO parser, FLAG completion interrupt, FIFO status (the IOAESAccelerator self-test passes) |
 | Everything else in the ADT | Logged register windows with pack-defined reset values |
 
-These models drive the headless Node harness. Porting the 2026-12-07 additions (AES, GPT, MDTS) into the website's in-page device layer is still pending.
+These models drive the headless Node harness and the website. The website also has a debug dashboard: CPU, MMU/TLB, trace ring, JIT hot blocks, NVMe, volumes and SEP state.
 
 ## How it works
 
@@ -107,9 +109,11 @@ fallback (and is how other iOS versions will be tried later).
 phone: inspect and patch memory and registers, set breakpoints,
 single-step, and type into its serial port.
 
-**A JIT** (block compiler to JS) runs the same kernel byte-identically:
-1.43× on the real boot, checked by differential and lockstep harnesses
-(`test_jit.cjs`, `lockstep.cjs`).
+**A JIT** (block compiler to JS) runs the same kernel byte-identically,
+checked by differential and lockstep harnesses (`test_jit.cjs`,
+`lockstep.cjs`). **A Rust/Wasm core** (`wasm/`, loaded by
+`build/wasm_machine.cjs`, `CORE=wasm`) is the fast path: a fresh boot
+to MKB_INIT takes about 90 seconds.
 
 ## Deliverables
 
@@ -130,8 +134,8 @@ SEP device model) is Part C1 of HANDOFF-V3.
 | 0 | Foundation — interpreter, boot chain, pack | ✅ Done |
 | 1 | Full kernel boot (to launchd) | ✅ Done |
 | 2 | Storage + root filesystem mounts | ✅ Done (mount and write mission closed f561) |
-| 3 | SEP (Secure Enclave) | 🔄 In progress — HANDOFF-V3 Part A |
-| 4 | Userspace — launchd, daemons, usable shell | 🔄 launchd runs and loads the shared cache; shell and toolset staged |
+| 3 | SEP (Secure Enclave) | 🔄 In progress — firmware boots, negotiate + refkey answered; system keybag next |
+| 4 | Userspace — launchd, daemons, usable shell | 🔄 launchd runs to MKB_INIT; krnl11-sh built and placed |
 | 5 | Bootable UI — display, GPU, touch models → SpringBoard | ⬜ The milestone |
 | 6 | An app running on it | ⬜ |
 | 7 | Productize — v1.3, Krnl11\* rename everywhere | ⬜ (website and repo rename pending) |
@@ -162,12 +166,17 @@ iPhone 11 kernels.
 - `tools/` — investigation tools. Python: `ipsw_entry.py` (range-download
   one IPSW entry), `udif_extract.py` (APFS partition out of a DMG),
   `apfs.py` / `apfs_cat.py` (container reader, file extractor),
-  `author_volumes.py` (authors the 6 data volumes into the overlay),
+  `author_volumes.py` (authors the 6 data volumes into the overlay;
+  `--krnl11-sh` also places the shell), `sys_insert.py` (adds a file to
+  the System volume's tree),
   `dis.py` / `xref.py` / `strref.py` (kernelcache disassembly,
   cross-references, string references). Node: `bp_regs`, `bp_mem`,
   `bp_args` (breakpoint probes), `snap_before` (snapshot just before a
   UART line appears), `probe_nvme`, `probe_undef`, `probe_fault_page`,
   `trace_fn`, `trace_thread`.
+- `shell/` — **krnl11-sh**, the device shell: source, build script,
+  trust-cache tool, launchd job, host tests. See `shell/README.md`.
+- `wasm/` — the Rust/Wasm emulator core.
 - `docs/` — the website (`index.html`) and its translator pack copy.
 - `kernelcache/` — `PROVENANCE.md` only. `kernelcache.raw` is
   git-ignored and never committed. `rootfs/` (the root image and
@@ -176,8 +185,8 @@ iPhone 11 kernels.
   the native Swift emulator core (the same sources compile into the app
   and into the SwiftPM package whose `fakedevice-check` harness
   acceptance-tests them headlessly). See `native/README.md`.
-- `HANDOFF-V3.md` — the current handoff: proven state, the Part A–D
-  work plan, and the hard rules.
+- `HANDOFF-V5.md` — the current handoff: proven state, the work plan,
+  and the hard rules.
 
 ## Building and running
 
@@ -210,6 +219,12 @@ Then:
 ```sh
 mkdir -p runs && cd runs
 JIT=1 node --max-old-space-size=12000 ../build/run.cjs b1 3000000000
+```
+
+Or the fast core with the shell placed (see `shell/README.md`):
+
+```sh
+CORE=wasm node tools/ksh_boot.cjs
 ```
 
 The JIT runs at roughly 3–6 M instructions/s. The root mount happens

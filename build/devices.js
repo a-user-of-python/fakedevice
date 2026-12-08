@@ -213,6 +213,25 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
 // exposes nub "sep-endpoint,<name>"), opcode 1 advertise_ep_ools (param = id, data bytes =
 // ool in min/max, out min/max pages). cfg.endpoints (pack data) lists what sepOS advertises.
 // SHA-256 (FIPS 180-4), synchronous, for the SEP model's keystore codec checksum (Node and the page alike).
+// P-256 (secp256r1), for the SEP model's refkeys (the kernel imports refkey "pub" as a compact P-256 key, 0x…9053888).
+const P256 = { p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn, n: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n,
+  b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+  gx: 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n, gy: 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n };
+function p256mul(k, X = P256.gx, Y = P256.gy) {   // affine double-and-add; returns [x, y] or null (infinity)
+  const p = P256.p, md = v => ((v % p) + p) % p;
+  const inv = v => { let r = 1n, b = md(v), e = p - 2n; while (e) { if (e & 1n) r = r * b % p; b = b * b % p; e >>= 1n; } return r; };
+  const add = (A, B) => {
+    if (!A) return B; if (!B) return A;
+    if (A[0] === B[0] && md(A[1] + B[1]) === 0n) return null;
+    const l = A[0] === B[0] ? md(3n * A[0] * A[0] - 3n) * inv(2n * A[1]) % p : md(B[1] - A[1]) * inv(B[0] - A[0]) % p;
+    const x = md(l * l - A[0] - B[0]); return [x, md(l * (A[0] - x) - A[1])];
+  };
+  let R = null, Q = [X, Y];
+  for (k = ((k % P256.n) + P256.n) % P256.n; k; k >>= 1n) { if (k & 1n) R = add(R, Q); Q = add(Q, Q); }
+  return R;
+}
+const be32 = v => { const o = new Uint8Array(32); for (let i = 31; i >= 0; i--) { o[i] = Number(v & 0xFFn); v >>= 8n; } return o; };
+const fromBE = b => b.reduce((n, x) => (n << 8n) | BigInt(x), 0n);
 function sha256(msg) {
   const K = new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
   const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
@@ -342,16 +361,56 @@ function sepOS(cfg, lg, m, pack) {
     const lo = BigInt(u32(b, 88)), hi = BigInt(u32(b, 92)), len = u32(b, 96);
     return { hdr, status, u64: lo | (hi << 32n), buf: b.slice(100, 100 + len) };
   }
+  // u64 === null: the reply has no u64 item — the refkey codec (0x…907ba00) replies [status][u32 len + data] only.
   function sksEncode(hdrIn, status, u64, buf) {   // reply stream, checksum recomputed over the reply's own items
-    buf = buf || new Uint8Array(0); const pad = (buf.length + 3) & ~3;
-    const out = new Uint8Array(4 + 80 + 4 + (status ? 0 : 8 + 4 + pad)), dv = new DataView(out.buffer);
+    buf = buf || new Uint8Array(0); const pad = (buf.length + 3) & ~3, u8 = u64 === null ? 0 : 8;
+    const out = new Uint8Array(4 + 80 + 4 + (status ? 0 : u8 + 4 + pad)), dv = new DataView(out.buffer);
     dv.setUint32(0, 0x50, true); out.set(hdrIn.subarray(0, 80), 4); dv.setUint32(84, status >>> 0, true);
-    if (!status) { dv.setBigUint64(88, BigInt.asUintN(64, BigInt(u64)), true); dv.setUint32(96, buf.length, true); out.set(buf, 100); }
+    if (!status) { if (u8) dv.setBigUint64(88, BigInt.asUintN(64, BigInt(u64)), true); dv.setUint32(88 + u8, buf.length, true); out.set(buf, 92 + u8); }
     const h = out.subarray(4, 84), ver = u32(h, 16);
     const msg = new Uint8Array(24 + (ver === 2 ? 40 : 32) + (out.length - 84));
     msg.set(h.subarray(16, 40), 0); msg.set(h.subarray(40, 40 + (ver === 2 ? 40 : 32)), 24); msg.set(out.subarray(84), 24 + (ver === 2 ? 40 : 32));
     h.set(sha256(msg).subarray(0, 16), 0);
     return out;
+  }
+  // ---- the keystore's own state: a model device key (ours, derived from a fixed label — never an Apple secret) ----
+  // Refkeys are created here and wrapped under it, so a refkey made in one boot opens in the next.
+  const te = s => new TextEncoder().encode(s), cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+  const DEVKEY = sha256(te('krnl11 sepOS model device key v1'));
+  let rkCounter = 0;
+  const kdf = (...parts) => sha256(cat(DEVKEY, ...parts));
+  function derLen(n) { return n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xFF]; }
+  function derTLV(tag, body) { return cat(new Uint8Array([tag, ...derLen(body.length)]), body); }
+  function derInt(v) { const b = []; do { b.unshift(v & 0xFF); v = Math.floor(v / 256); } while (v); if (b[0] & 0x80) b.unshift(0); return derTLV(0x02, new Uint8Array(b)); }
+  function derSet(pairs) {   // a DER "dictionary": SET OF SEQUENCE { UTF8String key, value }, sorted as DER requires
+    const els = pairs.map(([k, v]) => derTLV(0x30, cat(derTLV(0x0C, te(k)), v)));
+    els.sort((x, y) => { for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i]; return x.length - y.length; });
+    return derTLV(0x31, cat(...els));
+  }
+  function derDict(b) {      // inverse for requests: { key: number | string | Uint8Array } (null if malformed)
+    const rd = (o) => { const t = b[o]; let l = b[o + 1], h = 2; if (l & 0x80) { const n = l & 0x7F; l = 0; for (let i = 0; i < n; i++) l = l * 256 + b[o + 2 + i]; h = 2 + n; } return { t, s: o + h, e: o + h + l }; };
+    if (!b || b.length < 2 || b[0] !== 0x31) return null;
+    const top = rd(0), out = {}; let o = top.s;
+    while (o < top.e) {
+      const sq = rd(o); if (sq.t !== 0x30) return null;
+      const k = rd(sq.s), v = rd(k.e), key = new TextDecoder().decode(b.subarray(k.s, k.e)), raw = b.subarray(v.s, v.e);
+      out[key] = v.t === 0x02 ? raw.reduce((n, x) => n * 256 + x, 0) : v.t === 0x0C ? new TextDecoder().decode(raw) : raw.slice();
+      o = sq.e;
+    }
+    return out;
+  }
+  function refkeyCreate(bc, kt) {
+    const n = rkCounter++, id = kdf(te('rk'), new Uint8Array([n & 0xFF, n >> 8])).subarray(0, 16);
+    const key = kdf(te('key'), id), nonce = kdf(te('nonce'), id).subarray(0, 16), ks = kdf(te('wrap'), nonce);
+    const ct = key.map((x, i) => x ^ ks[i]), mac = kdf(te('mac'), nonce, ct).subarray(0, 16);
+    // The refkey's P-256 keypair: private scalar from the device key (it never leaves the model); "pub" is the x
+    // coordinate. Compact form: the scalar is negated when needed so the point's y is the smaller root (y <= p - y).
+    let d = fromBE(kdf(te('ec'), id)) % (P256.n - 1n) + 1n, Q = p256mul(d);
+    if (Q[1] > P256.p - Q[1]) { d = P256.n - d; Q = [Q[0], P256.p - Q[1]]; }
+    state.refkeys = (state.refkeys || 0) + 1;
+    // "rk" is the refkey's public half, itself a dictionary: get-pub (0x…9053888) looks up "pub" and "kt" inside it.
+    const pubHalf = derSet([['kt', derInt(kt)], ['kid', derTLV(0x04, id)], ['pub', derTLV(0x04, be32(Q[0]))]]);
+    return derSet([['bc', derInt(bc)], ['kt', derInt(kt)], ['rk', pubHalf], ['ed', derTLV(0x04, cat(nonce, ct, mac))]]);
   }
   function sks(op, param, data, tag, push) {
     const pa = oolPA(8, 'inAddr'); const words = [];
@@ -365,6 +424,18 @@ function sepOS(cfg, lg, m, pack) {
       L('sks-reply', op, 'status 0', 'version 1', rep.length);
       state.lastSks = 'op 1 negotiate -> version 1'; state.session.kind = 'sks v1';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
+    // op 3 (refkey, r43): item [u32 handle][u32 cmd][u32 len][DER {bc, kt, o}]; o = "oc" creates a refkey.
+    const raw = pa && reqLen ? rdBytes(pa, reqLen) : null;
+    if (op === 3 && raw && outPa && raw.length >= 108 && u32(raw, 84) === 0) {
+      const dlen = u32(raw, 104), dict = dlen <= raw.length - 108 ? derDict(raw.subarray(108, 108 + dlen)) : null;
+      if (dict && dict.o === 'oc') {
+        const rk = refkeyCreate(dict.bc ?? 0, dict.kt ?? 0);
+        const rep = sksEncode(raw.subarray(4, 84), 0, null, rk); wrBytes(outPa, rep);
+        L('sks-reply', op, 'status 0', 'refkey', rk.length);
+        state.lastSks = 'op 3 refkey create (bc ' + dict.bc + ', kt ' + dict.kt + ') -> ' + rk.length + '-byte refkey';
+        send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+      }
     }
     state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
     const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
@@ -780,3 +851,4 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
 }
 
 if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk };
+if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };
