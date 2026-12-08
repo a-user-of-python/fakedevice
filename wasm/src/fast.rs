@@ -178,15 +178,19 @@ impl Machine {
         self.exec_op(h, &x)
     }
 
-    /// Runs one fast-path record (never SLOW).
     #[inline(always)]
     fn exec_op<H: Host>(&mut self, h: &mut H, x: &D) -> Result<bool, Exc> {
+        if x.f & 1 != 0 { self.exec_op_w::<H, true>(h, x) } else { self.exec_op_w::<H, false>(h, x) }
+    }
+
+    /// Runs one fast-path record (never SLOW).
+    #[inline(always)]
+    fn exec_op_w<H: Host, const W64: bool>(&mut self, h: &mut H, x: &D) -> Result<bool, Exc> {
         self.icount += 1;
         let pc = self.pc;
         let next = pc.wrapping_add(4);
         let (rd, rn, rm) = (x.a as u32, x.b as u32, x.c as u32);
-        let sf = x.f & 1;
-        let bits: u32 = if sf != 0 { 64 } else { 32 };
+        let bits: u32 = if W64 { 64 } else { 32 };
         let wm = wmask(bits);
         match x.op {
             ADDI => { let a = self.get(rn, true) & wm; self.set(rd, a.wrapping_add(x.imm) & wm, true); }
@@ -375,24 +379,30 @@ impl Machine {
         // icount at which a timer FIQ could become due: stop before reaching it.
         let lim = if self.daif & 0x40 != 0 || self.fire_at_vt == f64::INFINITY { u64::MAX } else { self.fiq_icount_limit() };
         let irq_live = self.daif & 0x80 == 0;
-        let b = unsafe { &*b };
-        let len = (b.len as u64).min(budget) as usize;
+        let checks = lim != u64::MAX || irq_live;
+        let mut b = unsafe { &*b };
         let mut n = 0u64;
-        for j in 0..len {
-            let x = &b.ds[j];
-            if j > 0 && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
-            let pc = self.pc;
-            let w = unsafe { crate::load_n(b.ptr.add((pc & 0xFFF) as usize), 4) } as u32;
-            if w != x.insn { break; }
-            self.in_step = true;
-            let r = self.exec_op(h, x);
-            self.in_step = false;
-            n += 1;
-            match r {
-                Ok(_) => {}
-                Err(e) => { return Some((n, self.finish_pub(Err(e), pc))); }
+        self.in_step = true;
+        loop {
+            let len = (b.len as u64).min(budget - n) as usize;
+            let mut done = 0usize;
+            for j in 0..len {
+                let x = &b.ds[j];
+                if checks && j > 0 && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
+                let pc = self.pc;
+                let w = unsafe { crate::load_n(b.ptr.add((pc & 0xFFF) as usize), 4) } as u32;
+                if w != x.insn { break; }
+                let r = self.exec_op(h, x);
+                n += 1;
+                done += 1;
+                if let Err(e) = r { self.in_step = false; return Some((n, self.finish_pub(Err(e), pc))); }
             }
+            // Chain straight into the next block only when the run-loop checks it skips are
+            // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
+            if done < b.len as usize || checks || n >= budget || self.idle_pc == Some(self.pc) { break; }
+            match self.block_at() { Some(nb) => b = unsafe { &*nb }, None => break }
         }
+        self.in_step = false;
         Some((n, true))
     }
 
