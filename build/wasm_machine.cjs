@@ -126,6 +126,9 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     get idleSkip() { return Number(st(7)); },
     get vtime() { return this.icount + this.idleSkip; },
     get idleLoopSkips() { return Number(e.krnl_idle_loop_skips()); },
+    get mmuStats() { const g = i => Number(e.krnl_mmu_stat(i)); return { tlbHits: g(0), tlbMisses: g(1), walks: g(2), walkFaults: g(3), invalidations: g(4) }; },
+    lastPcs(n) { const k = Math.min(n === undefined ? 64 : n, 64), out = []; for (let i = 0; i < k; i++) { const v = BigInt.asUintN(64, e.krnl_pc_ring(i)); if (v) out.push(v); } return out.reverse(); },   // run-loop dispatch PCs: block entries + single steps
+    caps: { lastPcs: true, lastPcsGranularity: 'dispatch (block entry or single step)', snapshot: false, excTrace: false, execTrace: false },
     get ticksPerInsn() { return Number(st(11)); },
     setTicksPerInsn(n) { e.krnl_set_state(11, BigInt(n)); },
     setIdlePc(v) { if (v === null || v === undefined) e.krnl_set_idle_pc(0n, 0); else e.krnl_set_idle_pc(i64(v), 1); },

@@ -146,10 +146,17 @@ if (kernelPath && existsSync(kernelPath)) {
   /* Core-support placeholders (HANDOFF-DEBUG-CORE.md): with today's cores these APIs are absent,
    * so the panels must render their labelled blank placeholders. As each core API lands, flip the
    * matching check to assert the populated panel instead. */
-  ok(el('dbgram').innerHTML.includes('WAITING ON CORE'), 'RAM tab shows the TLB/page-walk placeholder (no machine.mmuStats yet)');
+  /* §1 landed on both engines: the fast engine counts translations on its translate() path. */
+  evl('dbgTab = "ram"; updateStatus();');
+  ok(el('dbgram').innerHTML.includes('TLB hits') && evl('machine.mmuStats.walks') > 0, 'RAM tab shows TLB/page-walk counters on the fast engine (walks=' + evl('machine.mmuStats.walks') + ')');
+  ok(evl('machine.caps && machine.caps.lastPcs') === true && evl('machine.lastPcs(4).length') > 0, 'fast engine exposes caps.lastPcs + a non-empty lastPcs ring');
   ok(el('dbgcpu').innerHTML.includes('WAITING ON CORE'), 'CPU tab shows the JIT hot-blocks placeholder (no machine.jitHot yet)');
-  ok(el('dbgstor').innerHTML.includes('WAITING ON CORE'), 'Storage tab shows lifetime-totals / volume placeholders (no nvme.totals / dev.volumes yet)');
-  ok(el('dbgiop').innerHTML.includes('WAITING ON CORE'), 'IOP tab shows the sepOS-state placeholder (no dev.sep.state yet)');
+  /* HANDOFF-DEBUG-CORE §3/§4/§5 landed (device models — both engines): populated panels, real counters. */
+  evl('dbgTab = "storage"; updateStatus();');
+  ok(!el('dbgstor').innerHTML.includes('WAITING ON CORE') && el('dbgstor').innerHTML.includes('Commands (lifetime)') && el('dbgstor').innerHTML.includes('Container'), 'Storage tab shows NVMe lifetime totals + device-view volumes (nvme.totals, dev.volumes)');
+  ok(evl('machine.dev.nvme.totals.total') > 0 && evl('machine.dev.nvme.totals.admin') > 0, 'nvme.totals counted commands at submission (total=' + evl('machine.dev.nvme.totals.total') + ')');
+  evl('dbgTab = "iop"; updateStatus();');
+  ok(!el('dbgiop').innerHTML.includes('WAITING ON CORE') && el('dbgiop').innerHTML.includes('sepOS booted'), 'IOP tab shows the sepOS state (dev.sep.state)');
   ok(el('snapcore').innerHTML.includes('WAITING ON CORE'), 'Snapshot card shows the fast-engine snapshot placeholder (no snapshot on the fast engine)');
   el('bdin').value = 'regs'; el('bdrun').click();
   ok(el('bdout').textContent.includes('X0'), 'backdoor regs command works post-boot');
@@ -164,7 +171,16 @@ el('selftest').click();
 for (let i = 0; i < 100 && !(evl('machine.icount') > 100); i++) await sleep(100);
 evl('dbgTab = "trace"; updateStatus();');
 ok(el('tracetext').textContent.includes('0x'), 'trace panel shows executed PCs with words (JS engine)');
-ok(el('exectrace').innerHTML.includes('WAITING ON CORE'), 'execution-time trace placeholder shown (no machine.lastTrace yet)');
+/* HANDOFF-DEBUG-CORE §6 landed (JS engine): the ring holds the words as executed, matching memory at those PCs. */
+ok(!el('exectrace').innerHTML.includes('WAITING ON CORE') && el('exectrace').innerHTML.includes('captured in the step loop'), 'execution-time trace panel populated (machine.lastTrace)');
+{ const tr = evl('machine.lastTrace(4)'); const good = tr.length > 0 && tr.every(e => { const b = evl('machine.peekQuiet(' + e.pc + 'n, 4)'); return ((b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0) === e.word; });
+  ok(good, 'lastTrace words equal the instruction words at those PCs (' + tr.length + ' entries)'); }
+/* §1 (JS engine): MMU counters exist; the self-test runs with the MMU off, so translation counters may be 0 here. */
+ok(typeof evl('machine.mmuStats') === 'object' && 'tlbHits' in evl('machine.mmuStats'), 'machine.mmuStats present on the JS engine');
+evl('dbgTab = "ram"; updateStatus();');
+ok(el('dbgram').innerHTML.includes('TLB hits'), 'RAM tab renders the MMU counters (JS engine)');
+/* §2 (JS engine): jitHot returns a sorted array */
+{ const h = evl('machine.jitHot(5)'); ok(Array.isArray(h) && h.every((e, i) => i === 0 || h[i - 1].execs >= e.execs), 'machine.jitHot(n) returns a sorted array (' + h.length + ' blocks)'); }
 ok(el('watchpts').innerHTML.includes('Watchpoint hits'), 'watchpoint hits section rendered in the trace tab');
 el('bpaddr').value = '0x800000000'; el('bpadd').click();
 ok(evl('machine.breakpoints.size') === 1, 'breakpoint set from the trace panel');

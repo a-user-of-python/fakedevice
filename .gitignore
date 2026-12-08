@@ -17,3 +17,6 @@ rootfs/
 runs/
 __pycache__/
 .codegraph/
+
+# codegraph: index the emulator core (build/ is skipped by default)
+!/build/

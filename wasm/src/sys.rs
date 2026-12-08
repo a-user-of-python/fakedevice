@@ -177,6 +177,7 @@ impl Machine {
     }
 
     pub(crate) fn flush_tlb(&mut self) {
+        self.mmu_stat[4] += 1;
         self.bump_mem_epoch();
         if !self.tlb_map.is_empty() || self.tlb_live { self.tlb_map.clear(); self.tlb_tag.fill(u64::MAX); self.tlb_live = false; }
     }
@@ -243,9 +244,9 @@ impl Machine {
     pub(crate) fn translate<H: Host>(&mut self, h: &mut H, va: u64) -> Result<Option<u64>, Exc> {
         let key = va >> 12;
         let slot = Self::tlb_slot(key);
-        let packed = if self.tlb_tag[slot] == key { self.tlb_val[slot] } else {
+        let packed = if self.tlb_tag[slot] == key { self.mmu_stat[0] += 1; self.tlb_val[slot] } else {
             match self.tlb_map.get(&key) {
-                Some(&p) => { self.tlb_tag[slot] = key; self.tlb_val[slot] = p; self.tlb_live = true; p }
+                Some(&p) => { self.mmu_stat[0] += 1; self.tlb_tag[slot] = key; self.tlb_val[slot] = p; self.tlb_live = true; p }
                 None => return self.translate_miss(h, va, key, slot),
             }
         };
@@ -257,7 +258,10 @@ impl Machine {
     #[inline(never)]
     fn translate_miss<H: Host>(&mut self, h: &mut H, va: u64, key: u64, slot: usize) -> Result<Option<u64>, Exc> {
         #[cfg(feature = "prof")] crate::prof::ev(8);
-        let Some(pa) = self.walk(h, va)? else { return Ok(None) };
+        self.mmu_stat[1] += 1; self.mmu_stat[2] += 1;
+        let w = self.walk(h, va);
+        if !matches!(w, Ok(Some(_))) { self.mmu_stat[3] += 1; }
+        let Some(pa) = w? else { return Ok(None) };
         let packed = (pa & !0xFFF) | self.last_walk_perm;
         self.tlb_map.insert(key, packed);
         self.tlb_tag[slot] = key;

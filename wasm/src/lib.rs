@@ -141,6 +141,10 @@ pub struct Machine {
     pub(crate) regions: Box<[fast::Region]>,
     pub(crate) blocks: Box<[fast::Blk]>,
     pub(crate) tlb_live: bool,
+    /// Debug counters (page API machine.mmuStats): TLB hits, misses, walks, walk faults, invalidations.
+    pub mmu_stat: [u64; 5],
+    /// Last PCs where the run loop dispatched: a block entry (fast path) or a single interpreted step.
+    pub pc_ring: [u64; 64], pub pc_ring_idx: usize,
 }
 
 const PCACHE: usize = 256;
@@ -224,7 +228,7 @@ impl Machine {
             idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
-            tlb_live: false,
+            tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
             vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
@@ -545,6 +549,7 @@ impl Machine {
                     self.idle_loop_skips += 1;
                 }
             }
+            self.pc_ring[self.pc_ring_idx] = self.pc; self.pc_ring_idx = (self.pc_ring_idx + 1) & 63;
             if self.daif & 0x80 != 0 || !self.irq_pin {
                 if let Some((k, go)) = self.run_block(h, max - n) {
                     if k > 0 { n += k; if !go { break; } continue; }

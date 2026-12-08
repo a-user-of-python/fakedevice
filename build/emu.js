@@ -327,6 +327,14 @@ function createMachine(onUart, onLog, opts = {}) {
     return walkFault(va, 3);
   }
   let tlbVa = -1, tlbPa = 0n;                 // 1-entry TLB cache on top of the Map
+  // Debug counters (HANDOFF-DEBUG-CORE §1): every translate() call is a TLB hit or a miss; a miss walks.
+  const mmuStats = { tlbHits: 0, tlbMisses: 0, walks: 0, walkFaults: 0, invalidations: 0 };
+  // Execution-time trace ring (HANDOFF-DEBUG-CORE §6). Interpreter: one entry per executed instruction, captured in
+  // stepBody after the fetch. JIT: one entry per BLOCK run (entry PC + the block's first word at compile time;
+  // kind 'block' marks the granularity). Off when machine.traceEnabled === false.
+  const TRACE_CAP = 256, trPc = new Array(TRACE_CAP).fill(0n), trW = new Uint32Array(TRACE_CAP), trIc = new Float64Array(TRACE_CAP), trK = new Uint8Array(TRACE_CAP);
+  let trIdx = 0, trN = 0, traceOn = true;
+  function traceRec(p, w, ic, k) { trPc[trIdx] = p; trW[trIdx] = w; trIc[trIdx] = ic; trK[trIdx] = k; trIdx = (trIdx + 1) % TRACE_CAP; if (trN < TRACE_CAP) trN++; }
   // Canonical form of a (possibly PAC-signed) pointer: bits above the VA size become copies
   // of bit 55, the VA size coming from TCR_EL1.T1SZ (upper range) or T0SZ (lower range).
   function pacStrip(p) {
@@ -336,22 +344,25 @@ function createMachine(onUart, onLog, opts = {}) {
     const mask = (1n << BigInt(64 - tsz)) - 1n;
     return upper ? ((p | ~mask) & M64) : (p & mask);
   }
-  function flushTlb() { tlb.clear(); tlbVa = -1; fetchPaBase = -1n; fetchPage = null; if (jitVa) jitVa.clear(); }
+  function flushTlb() { mmuStats.invalidations++; tlb.clear(); tlbVa = -1; fetchPaBase = -1n; fetchPage = null; if (jitVa) jitVa.clear(); }
   const PA48 = (1n << 48n) - 1n;                // TLB values: PA in [47:0], perms packed above (f523)
   function translate(va) {
     const key = Number(va >> 12n);              // numeric key (was a string: slow)
     if (key === tlbVa) {
+      mmuStats.tlbHits++;
       if (inStep && !quietWalk && packedDenied(tlbPa)) { permFault(va, Number((tlbPa >> 52n) & 7n)); return null; }
       return (tlbPa & PA48) + (va & 0xFFFn);
     }
     const hit = tlb.get(key);
     if (hit !== undefined) {
+      mmuStats.tlbHits++;
       tlbVa = key; tlbPa = hit;
       if (inStep && !quietWalk && packedDenied(hit)) { permFault(va, Number((hit >> 52n) & 7n)); return null; }
       return (hit & PA48) + (va & 0xFFFn);
     }
+    mmuStats.tlbMisses++; mmuStats.walks++;
     const pa = walkTables(va);
-    if (pa === null) return null;
+    if (pa === null) { mmuStats.walkFaults++; return null; }
     const base = pa & ~0xFFFn;
     const packed = base | lastWalkPerm;
     tlb.set(key, packed);
@@ -700,7 +711,7 @@ function createMachine(onUart, onLog, opts = {}) {
     if (n === 0) return null;
     const src = "const R=c.getReg,W=c.setReg,M=c.readMem,S=c.writeMem;\n" + lines.join("\n") + (ended ? "" : "\nc.pc=" + H(p) + ";") + "\nreturn " + n + ";";
     let fn; try { fn = new Function("c", src); } catch (e) { onLog("jit compile error at 0x" + startPc.toString(16) + ": " + e.message); return null; }
-    fn.n = n; fn.src = src; return fn;
+    fn.n = n; fn.src = src; fn.va = startPc; fn.execs = 0; { const pg = pageFor(startPa, false), o = Number(startPa & 0xFFFn); fn.w0 = pg ? (pg[o] | (pg[o + 1] << 8) | (pg[o + 2] << 16) | (pg[o + 3] << 24)) >>> 0 : 0; } return fn;
   }
   // One instruction -> JS statement(s). n = index within the block (instructions before it).
   // Returns null when not covered (the block ends before it).
@@ -830,6 +841,7 @@ function createMachine(onUart, onLog, opts = {}) {
     }
     if (!fn) { jitStats.fallbacks++; return 0; }
     const startIc = icount;
+    fn.execs++; if (traceOn) traceRec(pc, fn.w0, startIc, 1);
     J.k = 0; J.pc = pc; J.ic0 = startIc;
     inStep = true;
     try {
@@ -870,6 +882,7 @@ function createMachine(onUart, onLog, opts = {}) {
     const insn = forced !== undefined ? forced : fetchInsn();
     if (insn === null) return false;             // fetch faulted (translation) — stop here
     if (status === "trap") return false;
+    if (traceOn) traceRec(pc, insn >>> 0, icount, 0);
     icount++;
     const nextPc = pc + 4n;
     const rd = insn & 31, rn = (insn >> 5) & 31, rm = (insn >> 16) & 31;
@@ -2480,6 +2493,22 @@ function createMachine(onUart, onLog, opts = {}) {
     setTicksPerInsn(n) { tpi = BigInt(n); recomputeTimer(); },
     setJit(on) { jitOn = !!on; jitCache.clear(); jitPages.clear(); },
     get jitStats() { return jitStats; },
+    get mmuStats() { return mmuStats; },
+    get traceCapacity() { return TRACE_CAP; },
+    get traceEnabled() { return traceOn; },
+    set traceEnabled(b) { traceOn = b !== false; },
+    lastTrace(n) {                       // oldest first; kind "insn" (interpreter) or "block" (JIT block entry)
+      const m = Math.min(n === undefined ? TRACE_CAP : n, trN), out = [];
+      for (let i = m; i >= 1; i--) { const j = (trIdx - i + TRACE_CAP) % TRACE_CAP; out.push({ pc: trPc[j], word: trW[j], ic: trIc[j], kind: trK[j] ? "block" : "insn" }); }
+      return out;
+    },
+    jitHot(n) {                          // per compiled block: { pc, execs, insns }, most-run first
+      const all = [];
+      for (const slot of jitCache.values()) for (const f of slot) if (f.fn && f.fn.execs) all.push({ pc: f.va, execs: f.fn.execs, insns: f.fn.n });
+      all.sort((a, b) => b.execs - a.execs);
+      return all.slice(0, n === undefined ? 20 : n);
+    },
+    caps: { lastPcs: true, snapshot: true, excTrace: true, execTrace: true },
     jitCompileOne(word, at) { return jitInsn(word >>> 0, BigInt(at), 0); },
     jitRun, jitCache,
     get nzcv() { return (N << 3) | (Z << 2) | (C << 1) | V; },

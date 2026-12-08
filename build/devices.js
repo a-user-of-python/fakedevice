@@ -214,12 +214,19 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
 // ool in min/max, out min/max pages). cfg.endpoints (pack data) lists what sepOS advertises.
 function sepOS(cfg, lg, m, pack) {
   const st = { advertised: false, rom: { status: 1, img4: null } };
+  // The model's own state, for the page (HANDOFF-DEBUG-CORE §5). Only what this model actually knows: it has no keybag
+  // and answers sks with framing-only echo replies, so no session is claimed as established.
+  const state = { booted: false, romStatus: 1, endpoints: (cfg.endpoints || []).map(e => ({ id: e.id, name: e.name, state: 'down', requests: 0 })),
+    session: { established: false, kind: 'none' }, keybag: { status: 'no-bag' }, lastSks: '' };
+  const coreEvent = (k, t) => { try { if (typeof createMachine !== 'undefined' && createMachine.onEvent) createMachine.onEvent(k, t); } catch (e) {} };
   const mk = (ep, op, param, data, tag = 0) => (BigInt(data >>> 0) << 32n) | (BigInt(param & 0xFF) << 24n) | (BigInt(op & 0xFF) << 16n) | (BigInt(tag & 0xFF) << 8n) | BigInt(ep & 0xFF);
   const fourcc = n => { const t = (n + '    ').slice(0, 4); return ((t.charCodeAt(0) << 24) | (t.charCodeAt(1) << 16) | (t.charCodeAt(2) << 8) | t.charCodeAt(3)) >>> 0; };
   const L = (...e) => { lg.push(e); if (lg.length > 8192) lg.shift(); };
   const send = (push, ep, op, param, data, tag) => { L('i2a', ep, op, param, (data >>> 0).toString(16)); push(mk(ep, op, param, data, tag), 0); };
   function advertise(push) {
     if (st.advertised) return; st.advertised = true;
+    for (const e of state.endpoints) e.state = 'discovered';
+    coreEvent('sep', 'sepOS advertised ' + state.endpoints.length + ' endpoints');
     for (const e of cfg.endpoints || []) {
       send(push, 0xFD, 0, e.id, fourcc(e.name));
       const o = e.ools || [0, 0, 0, 0];
@@ -272,10 +279,10 @@ function sepOS(cfg, lg, m, pack) {
       const iova = BigInt(data >>> 0) << 12n, pa = m.sepfwRegion ? m.sepfwRegion.addr : iova, img = readImg4(pa);
       const v = img ? verifyImg4(img) : 'unreadable';
       L('rom-img4', 'iova 0x' + iova.toString(16), 'pa 0x' + pa.toString(16), img ? img.length : 0, v); st.rom.img4 = { pa, size: img ? img.length : 0, verdict: v };
-      if (v === 'ok' || v.startsWith('unverifiable')) { st.rom.status = 3; return reply(106); }
+      if (v === 'ok' || v.startsWith('unverifiable')) { st.rom.status = 3; state.romStatus = 3; coreEvent('sep', 'SEP ROM accepted IMG4 (' + v + ')'); return reply(106); }
       return reply(202);
     }
-    if (op === 5) { st.rom.status = 2; L('rom-tz0', param, data.toString(16)); return reply(105); }   // Tz0 configured
+    if (op === 5) { st.rom.status = 2; state.romStatus = 2; L('rom-tz0', param, data.toString(16)); return reply(105); }   // Tz0 configured
     if (op >= 3 && op <= 8) return reply(op + 100);
     L('rom-unknown-op', op);
   }
@@ -308,6 +315,8 @@ function sepOS(cfg, lg, m, pack) {
     const pa = oolPA(8, 'inAddr'); const words = [];
     if (pa) for (let i = 0n; i < 0x180n; i += 4n) words.push(m.readPhys(pa + i, 4).toString(16));
     L('sks', op, param, data.toString(16), tag, pa ? pa.toString(16) : '-', words.join(' '));
+    const ep = state.endpoints.find(x => x.id === 8); if (ep) { ep.requests++; if (ep.state !== 'active') { ep.state = 'active'; coreEvent('sep', 'first keystore (sks) request'); } }
+    state.session.kind = 'sks (framing-only echo replies)'; state.lastSks = 'op ' + op + ' tag ' + tag + ' echoed, no payload';
     const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }
   const fn = (msg, ep, push, pushLater) => {
@@ -320,10 +329,10 @@ function sepOS(cfg, lg, m, pack) {
     else if (e === 0xFE && op === 16) {
       // EP_BOOTSTRAP op 16: the AP hands sepOS its shared buffer (data = page). Once sepOS has it, it reports
       // "OS active" on the control endpoint: EP 0, untagged, opcode 21 (AppleSEPControl rx -> notifyOSActive).
-      st.shmbuf = data; if (st.rom.status === 3) { st.os = 'active'; send(push, 0, 21, 0, 0, 0); }
+      st.shmbuf = data; if (st.rom.status === 3) { st.os = 'active'; state.booted = true; coreEvent('sep', 'sepOS reports OS active'); send(push, 0, 21, 0, 0, 0); }
     }
   };
-  fn.onEnable = advertise; fn.st = st;
+  fn.onEnable = advertise; fn.st = st; fn.state = state;
   return fn;
 }
 
@@ -342,6 +351,9 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
   const st = { asqTail: 0, ioSq: {}, ioCq: {}, cq: {}, sqHead: {} };     // cq[id] = {base, size, tail, phase, head}
   let intMask = 0, pending = false;   // (re-derived on restore from the queues)
   let inflight = 0;                  // reads waiting on on-demand media: the guest is frozen meanwhile (blocked())
+  // Lifetime totals (HANDOFF-DEBUG-CORE §3), counted once per command at submission (a pending read's re-run is not
+  // a new command). Queue 0 = admin; IO opcodes 0x02 read, 0x01 write, 0x00 flush.
+  const totals = { total: 0, admin: 0, reads: 0, writes: 0, flushes: 0, other: 0, bytesRead: 0, bytesWritten: 0, byOpcode: {} };
   const line = () => aic.raise(irq, pending && !(intMask & 1) ? 1 : 0);   // H-INTMS: INTMS/INTMC gate the vector
   const pageSize = () => 1 << (12 + Number(((regs.get(0x14) || 0n) >> 7n) & 0xFn));
   const rd64 = a => m.readPhys(a, 8), wr = (a, v, n) => m.writePhys(a, v, n);
@@ -390,11 +402,19 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     cq.tail++; if (cq.tail >= cq.size) { cq.tail = 0; cq.phase ^= 1; }
     pending = true; line();
   }
-  function exec(sqid, entry) {
+  function exec(sqid, entry, again) {
     const opc = Number(m.readPhys(entry, 1)), cid = Number((m.readPhys(entry, 4) >> 16n) & 0xFFFFn);
     const nsid = Number(m.readPhys(entry + 4n, 4)), prp1 = rd64(entry + 24n), prp2 = rd64(entry + 32n);
     const cdw10 = Number(m.readPhys(entry + 40n, 4)), cdw11 = Number(m.readPhys(entry + 44n, 4)), cdw12 = Number(m.readPhys(entry + 48n, 4));
     L('cmd', sqid, opc.toString(16), cid, nsid, cdw10.toString(16), cdw11.toString(16));
+    if (!again) {
+      const k = opc.toString(16).padStart(2, '0'); totals.total++; totals.byOpcode[k] = (totals.byOpcode[k] || 0) + 1;
+      if (sqid === 0) totals.admin++;
+      else if (opc === 0x02) { totals.reads++; totals.bytesRead += ((cdw12 & 0xFFFF) + 1) << lbaShift; }
+      else if (opc === 0x01) { totals.writes++; totals.bytesWritten += ((cdw12 & 0xFFFF) + 1) << lbaShift; }
+      else if (opc === 0x00) totals.flushes++;
+      else totals.other++;
+    }
     const cqid = sqid === 0 ? 0 : (st.ioSq[sqid] || {}).cq || 1;
     let status = 0, result = 0;
     if (sqid === 0) {
@@ -418,7 +438,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
           if (!e || !e.pending) throw e;
           L('read-pending', String(slba), nlb); inflight++;
           if (m.hostStop) m.hostStop();   // freeze the guest now: no guest time may pass while the host read is in flight
-          e.pending.then(() => { inflight--; exec(sqid, entry); }, err => { inflight--; L('read-failed', String(err && err.message || err)); complete(cqid, sqid, cid, 0x2 << 8 | 0x81); });
+          e.pending.then(() => { inflight--; exec(sqid, entry, true); }, err => { inflight--; L('read-failed', String(err && err.message || err)); complete(cqid, sqid, cid, 0x2 << 8 | 0x81); });
           return;
         }
         dmaWrite(prp1, prp2, data);
@@ -435,7 +455,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     while (st.asqTail !== tail) { st.sqHead[0] = (st.asqTail + 1) % n; exec(0, asq + BigInt(st.asqTail * 64)); st.asqTail = (st.asqTail + 1) % n; }
   }
   const dev = {
-    name: "nvme", base, size, log, regs, st,
+    name: "nvme", base, size, log, regs, st, totals,
     blocked() { return inflight > 0; },
     read(off, sz) {
       off = Number(off); let v;
@@ -609,13 +629,24 @@ function makeGptDisk(inner, gpt, lbaShift = 12) {
   for (let i = 0; i < entBlocks; i++) { meta.set(2 + i, ents.subarray(i * bs, (i + 1) * bs)); meta.set(last - entBlocks + i, ents.subarray(i * bs, (i + 1) * bs)); }
   meta.set(last, hdr(last, 1, last - entBlocks));
   const stats = inner.stats;
+  // Device view of the media (HANDOFF-DEBUG-CORE §4): the GPT is synthesized here, so its partition table is device
+  // truth. One entry per GPT partition plus the GPT's own blocks. APFS volumes inside the container share its LBA
+  // range, so they cannot be told apart at this layer and are not listed.
+  const vols = [
+    { name: gpt.name || 'Container', role: 'GPT partition (APFS container)', sizeBytes: inner.blocks * bs, reads: 0, writes: 0, lastAccessIc: 0, lo: first, hi: first + inner.blocks },
+    { name: 'GPT', role: 'protective MBR + GPT header/entries', sizeBytes: meta.size * bs, reads: 0, writes: 0, lastAccessIc: 0, lo: -1, hi: -1 },
+  ];
+  const touch = (f, n, w, self) => { const ic = self.icNow ? self.icNow() : 0; let inPart = false, inMeta = false;
+    for (let i = 0; i < n; i++) { const b = f + i; if (b >= first && b < first + inner.blocks) inPart = true; else inMeta = true; }
+    if (inPart) { vols[0][w ? 'writes' : 'reads']++; vols[0].lastAccessIc = ic; }
+    if (inMeta) { vols[1][w ? 'writes' : 'reads']++; vols[1].lastAccessIc = ic; } };
   return Object.assign(Object.create(inner), {
-    blocks, stats,
-    read(lba, n) { const out = new Uint8Array(n * bs); const f = Number(lba);
+    blocks, stats, volumes: vols, icNow: null,
+    read(lba, n) { touch(Number(lba), n, false, this); const out = new Uint8Array(n * bs); const f = Number(lba);
       for (let i = 0; i < n; i++) { const b = f + i; if (meta.has(b)) out.set(meta.get(b), i * bs);
         else if (b >= first && b < first + inner.blocks) { let j = 1; while (i + j < n && f + i + j < first + inner.blocks && !meta.has(f + i + j)) j++; out.set(inner.read(b - first, j), i * bs); i += j - 1; } }
       return out; },
-    write(lba, data) { const f = Number(lba); for (let i = 0; i * bs < data.length; i++) { const b = f + i, blk = data.slice(i * bs, (i + 1) * bs);
+    write(lba, data) { const f = Number(lba); touch(f, Math.ceil(data.length / bs), true, this); for (let i = 0; i * bs < data.length; i++) { const b = f + i, blk = data.slice(i * bs, (i + 1) * bs);
       if (b >= first && b < first + inner.blocks) inner.write(b - first, blk); else meta.set(b, blk); } },
   });
 }
@@ -644,6 +675,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
     out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;
+    if (o.onApp && o.onApp.state) out[key].state = o.onApp.state;
     m.addDevice(out[key]); claimed.add(cfg.node + '#0');
   }
   if (pack.smcModel && pack.smcModel.sram) { out.smcSram = makeSram('smc-sram', BigInt(pack.smcModel.sram.base), BigInt(pack.smcModel.sram.size)); m.addDevice(out.smcSram); }
@@ -658,6 +690,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     if (opts.overlay && require('fs').existsSync(opts.overlay)) disk.loadOverlay(opts.overlay);
     out.disk = disk;
     const media = nm.gpt ? makeGptDisk(disk, nm.gpt) : disk;
+    if (media.volumes) { media.icNow = () => Number(m.icount); out.volumes = media.volumes; }
     out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: media.blocks || nm.blocks, read: media.read.bind(media), write: nm.cow ? media.write.bind(media) : null }));
     m.addDevice(out.nvme); claimed.add(nm.node + '#' + w);
   }

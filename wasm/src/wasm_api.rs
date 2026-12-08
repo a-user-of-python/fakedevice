@@ -107,3 +107,5 @@ pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
     let mm = m(); let _ = mm.write_mem(&mut JsHost, addr, val, size); mm.pending = None;
 }
 #[no_mangle] pub extern "C" fn krnl_idle_loop_skips() -> u64 { m().idle_loop_skips }
+#[no_mangle] pub extern "C" fn krnl_mmu_stat(i: u32) -> u64 { m().mmu_stat.get(i as usize).copied().unwrap_or(0) }
+#[no_mangle] pub extern "C" fn krnl_pc_ring(i: u32) -> u64 { let mm = m(); mm.pc_ring[(mm.pc_ring_idx + 64 - 1 - (i as usize & 63)) & 63] }
