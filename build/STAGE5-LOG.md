@@ -920,3 +920,22 @@ Verdict r47: confirmed. Console: "[effaceable:INIT] found current generation, 1,
 gone). MKB_INIT unchanged: systembag.kb missing -> "tears in rain". The BAG1 key/IV are kept in runs/bag1.key
 (git-ignored) for authoring the keybag. Next: MKB payload AES (KBLoadLoadKeyBagFile 0x1953d5180 / loadWipeIDInfo),
 the AKS load-bag sks op, then systembag.kb.
+## r48 — first systembag.kb (hypothesis)
+From MobileKeyBag strings: _MKBWIPEID names the effaceable locker ("Can't load wipe info for ID:%08x") -> 'BAG1';
+_MKBIV must equal the locker IV; payload is CCCryptor-decrypted then must hold KeyBagKeys. tools/author_keybag.py
+writes that (AES-256-CBC PKCS7, inner binary plist {KeyBagKeys, KeyBagVersion}); KeyBagKeys is a 16-byte
+placeholder this run. author_volumes.py --systembag places it at /private/var/keybags/systembag.kb.
+Prediction: the "Could not open" lines go; MKB gets past decryption and fails later — at AKS load-bag (an sks op the
+SEP model doesn't know, or an AKS error code). If instead "Wipe Info ID is wrong"/"mismatch"/"Unable to decrypt":
+the locker data layout or crypto guess is wrong.
+## r48 verdicts
+(a) First run: "Wipe Info ID is wrong: 826753346" (0x31474142) — the BAG1 locker data starts with u32 LE 0x42414731,
+    not ASCII "BAG1". Fixed in author_effaceable.py.
+(b) Second run: file validates, AES-256-CBC/PKCS7 payload decrypts, inner plist parses; KeyBagKeys (placeholder) reaches
+    the SEP model as sks op 5 = AppleSEPKeyStore sel 6 (load bag): [hdr][status][u64 0xef839718a39f09df][u32 len][bag].
+    Kernel: "operation failed (sel: 6 ret: e00002bc)"; MKB: "Kernel doesn't like this keybag:0xe00002bc".
+    So the file format above is right (wipe ID 'BAG1', IV = locker IV, payload {KeyBagKeys, KeyBagVersion}).
+(c) The model now verifies the bag (DER {v, uuid, mac}, mac under the model device key; author_keybag.py --model)
+    and replies status 0, u64 = handle. Model accepts ("bag handle 0") but the kernel still returns e00002bc: the
+    reply's expected layout/content differs. Next: tools/kb_trace.cjs (single-step after the op-5 reply, find where
+    e00002bc is produced).

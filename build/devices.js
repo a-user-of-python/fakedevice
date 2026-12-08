@@ -437,6 +437,19 @@ function sepOS(cfg, lg, m, pack) {
         send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
       }
     }
+    // op 5 (load bag, kernel AppleSEPKeyStore sel 6, r48): item [u64 client][u32 len][bag]. The bag is one this model
+    // made (tools/author_keybag.py --bag: DER {v, uuid, mac}, mac = kdf("bag", uuid)[0:16]); anything else is refused
+    // with kIOReturnBadArgument, as before. Accepted -> reply u64 = the loaded bag's handle.
+    if (op === 5 && req && !req.status && outPa) {
+      const d = derDict(req.buf), mac = d && d.uuid instanceof Uint8Array ? kdf(te('bag'), d.uuid).subarray(0, 16) : null;
+      const ok = !!(mac && d.v === 1 && d.mac instanceof Uint8Array && d.mac.length === 16 && d.mac.every((x, i) => x === mac[i]));
+      state.bags = state.bags || [];
+      const handle = ok ? (state.bags.push({ uuid: Buffer.from(d.uuid).toString('hex') }), state.bags.length - 1) : -1;
+      const rep = ok ? sksEncode(req.hdr, 0, BigInt(handle), null) : sksEncode(req.hdr, 0xe00002bc, null, null); wrBytes(outPa, rep);
+      L('sks-reply', op, ok ? 'status 0 bag handle ' + handle : 'status e00002bc (not a bag this model made)', rep.length);
+      state.lastSks = 'op 5 load bag -> ' + (ok ? 'handle ' + handle : 'refused');
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
     state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
     const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }
