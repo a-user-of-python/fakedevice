@@ -5,8 +5,20 @@ const page = new URL('../docs/index.html', import.meta.url);
 const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
 if (src.some(s => s.includes('</script'))) throw new Error('script body contains </script');
 const core = src.map(s => s.endsWith('\n') ? s : s + '\n').join('');
+// The fast engine: Rust/WASM core (wasm/) + its JS host (wasm_machine.cjs), wrapped in its own scope (its createMachine
+// would clash with emu.js's) and given the engine bytes inline instead of reading them from disk.
+const wasmBytes = readFileSync(new URL('../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm', import.meta.url));
+let host = readFileSync(new URL('./wasm_machine.cjs', import.meta.url), 'utf8')
+  .replace('const fs = require("fs"), path = require("path");', '')
+  .replace(/const WASM = process\.env\.KRNL_WASM[^\n]*\n/, '')
+  .replace('new WebAssembly.Module(fs.readFileSync(WASM))', 'new WebAssembly.Module(KRNL_WASM_BYTES)')
+  .replace("if (process.env.KJIT === '1')", 'if (false)');
+for (const bad of ['process.', 'fs.', 'require(']) if (host.replace(/\/\/[^\n]*/g, '').includes(bad)) throw new Error('wasm host still uses ' + bad);
+const fast = 'var WasmCore = (function () {\n  var module = { exports: {} };\n  var KRNL_WASM_BYTES = Uint8Array.from(atob("' +
+  wasmBytes.toString('base64') + '"), function (c) { return c.charCodeAt(0); });\n' + host + '\n  return module.exports;\n})();\n';
+const coreAll = core + fast;
 let h = readFileSync(page, 'utf8');
 const i = h.indexOf('<script>') + 8, j = h.indexOf('</script>', i);
-h = h.slice(0, i) + '\n' + core + h.slice(j);
+h = h.slice(0, i) + '\n' + coreAll + h.slice(j);
 writeFileSync(page, h);
-console.log('docs/index.html core updated:', core.length, 'chars');
+console.log('docs/index.html core updated:', coreAll.length, 'chars (fast engine', wasmBytes.length, 'bytes)');
