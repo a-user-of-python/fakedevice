@@ -256,6 +256,7 @@ impl Machine {
     }
     #[inline(never)]
     fn translate_miss<H: Host>(&mut self, h: &mut H, va: u64, key: u64, slot: usize) -> Result<Option<u64>, Exc> {
+        #[cfg(feature = "prof")] crate::prof::ev(8);
         let Some(pa) = self.walk(h, va)? else { return Ok(None) };
         let packed = (pa & !0xFFF) | self.last_walk_perm;
         self.tlb_map.insert(key, packed);

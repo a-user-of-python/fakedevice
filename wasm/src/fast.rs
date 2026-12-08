@@ -26,6 +26,11 @@ const NOP: u8 = 29; const ADR: u8 = 30; const ADRP: u8 = 31;
 // (DAIF, EL, MMU, timer, idle): every word outside the system groups (op0 0/10/11).
 const SAFE: u8 = 32;
 const RETPAC: u8 = 33; const BRPAC: u8 = 34; const BLRPAC: u8 = 35;
+// HCALL: runs one of exec_r's arms (lib.rs h_*) directly; `e` selects it.
+const HCALL: u8 = 36;
+const H_BFM: u8 = 0; const H_EXTR: u8 = 1; const H_LDST: u8 = 2; const H_ADDX: u8 = 3; const H_CCMP: u8 = 4;
+const H_PACSTRIP: u8 = 5; const H_DP1: u8 = 6; const H_DP2: u8 = 7; const H_MULL: u8 = 8;
+fn hc(e: u8, insn: u32) -> D { let mut x = d(HCALL, insn); x.e = e; x }
 
 #[inline(always)]
 fn slot(insn: u32) -> usize { ((insn ^ (insn >> 15)) as usize) & (DCACHE - 1) }
@@ -106,6 +111,8 @@ fn decode_raw(insn: u32) -> D {
                     _ => d(SLOW, insn),
                 };
             }
+            0x26 => return hc(H_BFM, insn),
+            0x27 => return hc(H_EXTR, insn),
             _ => return d(SLOW, insn),
         }
     }
@@ -158,6 +165,7 @@ fn decode_raw(insn: u32) -> D {
             return x;
         }
         let unsigned_off = insn & 0x3B00_0000 == 0x3900_0000;
+        if insn & 0x3B20_0C00 == 0x3820_0800 { return hc(H_LDST, insn); }   // register offset
         if unsigned_off || (insn & 0x3B00_0000 == 0x3800_0000 && (insn >> 21) & 1 == 0) {
             let size = (insn >> 30) & 3;
             let opc = (insn >> 22) & 3;
@@ -205,6 +213,12 @@ fn decode_raw(insn: u32) -> D {
             x.e = ((insn >> 12) & 0xF) as u8; x.imm = (op | (op2 << 1)) as u64;
             return x;
         }
+        if insn & 0x1FE0_0000 == 0x0B20_0000 { return hc(H_ADDX, insn); }
+        if insn & 0x3FE0_0000 == 0x3A40_0000 { return hc(H_CCMP, insn); }
+        if insn & 0xFFFF_0000 == 0xDAC1_0000 { return hc(H_PACSTRIP, insn); }
+        if insn & 0x5FE0_0000 == 0x5AC0_0000 { return hc(H_DP1, insn); }
+        if insn & 0x1FE0_0000 == 0x1AC0_0000 && (insn >> 30) & 1 == 0 && insn & 0xFFE0_FC00 != 0x9AC0_3000 { return hc(H_DP2, insn); }
+        if insn >> 31 == 1 && matches!(insn & 0x1FE0_0000, 0x1B20_0000 | 0x1B40_0000 | 0x1BA0_0000 | 0x1BC0_0000) { return hc(H_MULL, insn); }
         if insn & 0x1FE0_0000 == 0x1B00_0000 {
             let mut x = d(MADD, insn);
             x.e = ((insn >> 10) & 31) as u8; x.imm = ((insn >> 15) & 1) as u64;
@@ -307,6 +321,11 @@ impl Machine {
             BR => { self.pc = self.r[rn as usize]; return Ok(true); }
             BLR => { let t = self.r[rn as usize]; self.r[30] = next; self.pc = t; return Ok(true); }
             RETPAC => { self.pc = self.pac_strip(self.r[30]); return Ok(true); }
+            HCALL => return match x.e {
+                H_BFM => self.h_bfm(h, x.insn), H_EXTR => self.h_extr(h, x.insn), H_LDST => self.h_ldst(h, x.insn),
+                H_ADDX => self.h_addx(h, x.insn), H_CCMP => self.h_ccmp(h, x.insn), H_PACSTRIP => self.h_pacstrip(h, x.insn),
+                H_DP1 => self.h_dp1(h, x.insn), H_DP2 => self.h_dp2(h, x.insn), _ => self.h_mull(h, x.insn),
+            },
             BRPAC => { self.pc = self.pac_strip(self.r[rn as usize]); return Ok(true); }
             BLRPAC => { let t = self.pac_strip(self.r[rn as usize]); self.r[30] = next; self.pc = t; return Ok(true); }
             LDST => {
@@ -376,8 +395,8 @@ impl Machine {
 // cache (VA page tag + mem_epoch) plus the idle PC it was built under.
 // Before each record runs, its word is re-read from the host page and compared, so a
 // rewritten instruction simply ends the block and takes the normal step path.
-pub(crate) const BLKN: usize = 4096;
-pub(crate) const BLKMAX: usize = 32;
+pub(crate) const BLKN: usize = 16384;
+pub(crate) const BLKMAX: usize = 16;
 
 pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub len: u32, pub ptr: *mut u8, pub ds: [D; BLKMAX] }
 impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, len: 0, ptr: std::ptr::null_mut(), ds: [D_EMPTY; BLKMAX] } } }
@@ -402,6 +421,7 @@ impl Machine {
     }
     #[inline(never)]
     fn build_block(&mut self, s: usize, tag: u64) -> Option<*const Blk> {
+        #[cfg(feature = "prof")] crate::prof::ev(1);
         let pc = self.pc;
         if pc & 3 != 0 { return None; }
         let ptr = self.fetch_ptr(pc)?;                      // page must already be in the fetch cache
@@ -427,10 +447,12 @@ impl Machine {
     #[inline(always)]
     pub(crate) fn run_block<H: Host>(&mut self, h: &mut H, budget: u64) -> Option<(u64, bool)> {
         let b = self.block_at()?;
+        #[cfg(feature = "prof")] crate::prof::ev(0);
         // icount at which a timer FIQ could become due: stop before reaching it.
         let lim = if self.daif & 0x40 != 0 || self.fire_at_vt == f64::INFINITY { u64::MAX } else { self.fiq_icount_limit() };
         let irq_live = self.daif & 0x80 == 0;
         let checks = lim != u64::MAX || irq_live;
+        #[cfg(feature = "prof")] if checks { crate::prof::ev(6); }
         let mut b = unsafe { &*b };
         let mut n = 0u64;
         self.in_step = true;
@@ -464,7 +486,7 @@ impl Machine {
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
             if done != b.len as usize || checks || n >= budget || self.idle_pc == Some(self.pc) { break; }
-            match self.block_at() { Some(nb) => b = unsafe { &*nb }, None => break }
+            match self.block_at() { Some(nb) => { #[cfg(feature = "prof")] crate::prof::ev(0); b = unsafe { &*nb } }, None => break }
         }
         self.in_step = false;
         Some((n, true))

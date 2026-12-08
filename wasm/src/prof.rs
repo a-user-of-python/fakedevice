@@ -15,6 +15,12 @@ pub fn hit(path: usize, insn: u32) {
         }
     }
 }
+/// Event counters: 0 block entries, 1 block builds, 2 read-cache misses, 3 write-cache misses,
+/// 4 fetch-cache misses, 5 run-loop steps (no block), 6 block runs with checks on, 7 MMIO accesses,
+/// 8 TLB walks.
+pub static mut EV: [u64; 16] = [0; 16];
+#[inline(always)] pub fn ev(i: usize) { unsafe { EV[i] += 1; } }
+#[no_mangle] pub extern "C" fn krnl_prof_ev(i: u32) -> u64 { unsafe { EV[i as usize] } }
 #[no_mangle] pub extern "C" fn krnl_prof_path(i: u32) -> u64 { unsafe { PATH[i as usize] } }
 #[no_mangle] pub extern "C" fn krnl_prof_hist(i: u32) -> u64 { unsafe { HIST[i as usize] } }
 #[no_mangle] pub extern "C" fn krnl_prof_word(i: u32) -> u64 { unsafe { ((WORDS[i as usize].0 as u64) << 32) | (WORDS[i as usize].1 & 0xFFFF_FFFF) } }
