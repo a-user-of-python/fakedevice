@@ -25,3 +25,10 @@ if (process.env.DUMP) for (const spec of process.env.DUMP.split(',')) {
 }
 console.log('\nuart tail:', uart.split('\n').slice(-3).join(' | '));
 module.exports = { m };
+// BT=1: walk the x29 frame chain (PAC bits stripped) and print return addresses.
+if (process.env.BT) {
+  const rd = va => { const pa = BigInt.asUintN(64, BigInt(e.krnl_debug_va2pa(va))); return pa === (1n << 64n) - 1n ? null : BigInt.asUintN(64, BigInt(e.krnl_read_phys(pa, 8))); };
+  let fp = BigInt.asUintN(64, BigInt(e.krnl_get_x(29))); const bt = [];
+  for (let i = 0; i < 24 && fp; i++) { const nfp = rd(fp), lr = rd(fp + 8n); if (nfp === null || lr === null) break; bt.push((lr | 0xFFFFFF8000000000n).toString(16)); fp = nfp; }
+  console.log('bt', bt.join(' '));
+}
