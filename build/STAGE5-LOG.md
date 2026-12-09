@@ -1277,3 +1277,25 @@ Score 0x…9323470 needs gen, cfg@12, cfg@32 non-zero, then matches {gen, rev, c
 (CHOSEN: one fragment unit per core as on M1), ID_CLUSTERS[19:12] = 1 (1 cluster). Other fields stay 0 (no basis).
 Hypothesis: with iopModel.windowResets['sgx#1'] holding those values the score is non-zero, probe returns the
 driver, start() 0x…92fdb40 runs and reaches AGXUATMux::create 0x…9316608 and IOUAT 0x…8164714.
+## speed (stage 5 perf agent): profile + interpreter fast path
+Measured on a frozen worktree at 35bb07e (so device-model commits landing meanwhile do not move the numbers), speed.cjs 1.2e9,
+interpreter, UART hash 77f4115f0a72 unchanged by every core change below. The host is shared and noisy (+-10% run to run).
+- Profile (prof feature, 1.2e9): 91.4% of instructions run in interpreter blocks, 8.5% slow decoder (SIMD scalar 5e0/4ea
+  ~3.3%, LDR q 0.8%, MSR/MRS ~1%), 0.1% single step. 260M block entries (avg 4.6 insns/block), 6.4M block builds,
+  2.9M read-cache misses, 1.4M TLB walks, only 59k MMIO reads. node --cpu-prof: 70% Machine::run (blocks, inlined),
+  advsimd+simdx 10%, exec_r 4%, build_block 3.4%, page_slow 1.6%; JS host (MMIO, devices) under 1%. Host calls and
+  sysreg lookups are not the bottleneck on this boot; per-record dispatch is.
+- Late-boot segments (9e8..1.2e9, 30-45 MIPS) are EL0 userland, not a spin loop (a run(9973) sample loop misled: it
+  always returned at the same kernel PC).
+- Change (998c0fb): plain records (ALU, branches) skip the per-record run-loop checks; icount limit becomes a length clamp
+  per block, full checks only after memory/SAFE/HCALL records. Native bench (wasm/examples/bench) 96.6 -> 151.7 MIPS
+  (220 in a quiet moment); kernel boot within noise (frozen tree: 46.0 -> 46.8 cpu MIPS; current tree 62.6 -> 62.9).
+  krnl11# reached at 3.846e9.
+- Tried and dropped (no gain within noise): BLKN 16384 -> 65536 (block builds 3.0M -> 1.3M, same speed); a self-loop
+  block shortcut; a spin fast-forward (exact icount skip of fixed-point pure loops: hash-neutral but never fired on
+  this boot).
+- Page JIT (KJIT=1) on the same boot: 15-19 cpu MIPS vs 38-41 interpreter. 3300-6200 page compiles, 4-13 s of module
+  compile + instantiate (~2 ms a page, 50-100 MB of wasm). Raising the threshold (2048/4096) or the region table
+  (65536) cuts compiles to ~3300 but stays far below the interpreter. Decision: stays opt-in, not default in the page.
+  The JIT's UART hash also differs from the interpreter's at 1.2e9 (15057 vs 15066 chars): needs a lockstep check.
+- docs/index.html runs the core on the main thread (no Worker); not changed here.

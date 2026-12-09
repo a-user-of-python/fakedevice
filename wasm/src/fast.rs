@@ -399,15 +399,11 @@ impl Machine {
 // Pages blocks are built from are code pages: writes to them bypass the write cache and
 // bump code_epoch (see Machine::note_write), which retires every block; a block checks the
 // epoch after each record that may store, so a rewritten instruction is never run stale.
-/// Spin fast-forward cycle state (see run_block).
-#[derive(Clone, Copy)]
-pub(crate) struct Spin { pub pc: u64, pub prev: u64, pub ic: u64, pub side: u64, pub idle: u64, pub tries: u32, pub stale: u32, pub r: [u64; 34], pub f: [u8; 4] }
-pub(crate) const SPIN_NONE: Spin = Spin { pc: u64::MAX, prev: u64::MAX, ic: 0, side: 0, idle: 0, tries: 0, stale: 0, r: [0; 34], f: [0; 4] };
 pub(crate) const BLKN: usize = 16384;
 pub(crate) const BLKMAX: usize = 16;
 
-pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub cep: u32, pub len: u32, pub ptr: *mut u8, pub pure: bool, pub ds: [D; BLKMAX] }
-impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, cep: 0, len: 0, ptr: std::ptr::null_mut(), pure: false, ds: [D_EMPTY; BLKMAX] } } }
+pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub cep: u32, pub len: u32, pub ptr: *mut u8, pub ds: [D; BLKMAX] }
+impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, cep: 0, len: 0, ptr: std::ptr::null_mut(), ds: [D_EMPTY; BLKMAX] } } }
 
 #[inline(always)]
 fn bslot(pc: u64) -> usize { ((pc >> 2) ^ (pc >> 14)) as usize & (BLKN - 1) }
@@ -458,8 +454,6 @@ impl Machine {
             if is_branch(x.op) { break; }
             a = a.wrapping_add(4);
         }
-        // Pure: only plain records and loads (no stores, system words or helpers).
-        b.pure = b.ds[..b.len as usize].iter().all(|x| is_plain(x.op) || x.op == LDP || (x.op == LDST && x.e != 0));
         self.blocks[s] = b;
         self.mark_code_page(ptr);
         if self.blocks[s].len == 0 { None } else { Some(unsafe { self.blocks.as_mut_ptr().add(s) }) }
@@ -477,13 +471,6 @@ impl Machine {
         #[cfg(feature = "prof")] if checks { crate::prof::ev(6); }
         let mut n = 0u64;
         self.in_step = true;
-        // Spin fast-forward: a cycle of pure blocks (e.g. polling a RAM word) that comes back to its head
-        // with every register and flag unchanged and no slow memory access is a fixed point: each further
-        // iteration is identical until something outside the loop acts, which only happens at a run-loop
-        // check (timer limit, IRQ, budget). Whole iterations are skipped by adding their instruction count,
-        // landing in exactly the state stepping them would reach.
-        // The cycle state lives in Machine::spin so a loop through the idle PC (which returns to the run loop
-        // each pass) is caught too; the run loop's own checks are part of the cycle and the idle skip is compared.
         loop {
             // Compiled page (jit.rs) first: runs as far as it can; k == 0 means it could not even start.
             // Only when no page covers the PC is an interpreter block looked up (or built).
@@ -515,28 +502,6 @@ impl Machine {
             let Some(bp) = self.block_at() else { break };
             #[cfg(feature = "prof")] crate::prof::ev(0);
             let b = unsafe { &*bp };
-            if !b.pure { self.spin.pc = u64::MAX; }
-            else if b.pc == self.spin.pc {
-                let sp = &mut self.spin;
-                let f = [self.n, self.z, self.c, self.v];
-                #[cfg(feature = "prof")] unsafe { crate::prof::EV[14] += 1; }
-                if self.side_n == sp.side && self.idle_skip == sp.idle && self.r == sp.r && f == sp.f && self.icount > sp.ic {
-                    let p = self.icount - sp.ic;
-                    let room = (budget - n).min(if lim == u64::MAX { u64::MAX } else { lim.saturating_sub(self.icount) });
-                    let k = room / p;
-                    if k > 0 { #[cfg(feature = "prof")] unsafe { crate::prof::EV[13] += k * p; } self.icount += k * p; n += k * p; }
-                    self.spin_snap(b.pc);
-                    if n >= budget { break; }
-                }
-                // A loop with an inner loop reaches its head in several states per cycle: keep the snapshot for
-                // a few arrivals before taking a new one.
-                else if self.spin.tries >= 8 { self.spin_snap(b.pc); } else { self.spin.tries += 1; self.spin.stale = 0; }
-            } else if b.pc <= self.spin.prev {
-                // Another loop head (an inner loop, or code that left the old loop): move there only once the
-                // current head has not been reached for a while.
-                if self.spin.pc == u64::MAX || self.spin.stale >= 64 { self.spin_snap(b.pc); } else { self.spin.stale += 1; }
-            }
-            self.spin.prev = b.pc;
             let mut len = (b.len as u64).min(budget - n) as usize;
             // Plain records (ALU, branches) run no host code: they move icount by exactly one and cannot
             // change the IRQ pin, status, DAIF or code epoch. So the per-record run-loop checks reduce to
@@ -586,11 +551,6 @@ impl Machine {
         }
         self.in_step = false;
         if n == 0 { None } else { Some((n, true)) }
-    }
-
-    #[inline(never)]
-    fn spin_snap(&mut self, pc: u64) {
-        self.spin = Spin { pc, prev: self.spin.prev, ic: self.icount, side: self.side_n, idle: self.idle_skip, tries: 0, stale: 0, r: self.r, f: [self.n, self.z, self.c, self.v] };
     }
 
     /// Smallest icount c with (c + idle_skip) as f64 >= fire_at_vt (exactly as vt() compares).
