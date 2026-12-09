@@ -1257,3 +1257,8 @@ r89 full boot (GFX_START=1 GFX_MBOX=1, 4e9): the AP never touches gfx-asc (0 A2I
 still blocked before RTBuddy starts (r78/r84), so the kernel's AGXFirmwareKextG12RTBuddy never reads the HELLO waiting
 in I2A (AIC 411 stays raised). This boot panicked at pc 0x81012a4 far 0x98 (the IOMFB null map of r87), not
 GPU-related. Next: the kernel-side handshake can only be verified once AGX start reaches RTBuddy.
+r90 result: confirmed. No PMP panic; IODelay(10) returns (bp 0x…93117a0 at ic 0.7544e9), ProbeConfig::map completes
+(0x…93246d4). Timer/FIQ/WFI model needed no change. New blocker (GPU model, not timer): AGXAcceleratorG12P::probe
+then fails -- its score vfunc 0x…9323470 gets an all-zero GPU config struct from vfunc +2768 (first word 0 ->
+score 0), so probe returns NULL and start() (0x…92fdb40) / AGXUATMux::create never run. Ordinary boot (volumes-kb)
+still reaches krnl11#.
