@@ -10,7 +10,8 @@
 //   2. holds the core in reset until the AP writes RUN (bit 4) to gfx-asc CPU_CONTROL (+0x44); the core then
 //      starts at the LC_UNIXTHREAD pc translated to its physical load address, EL1, MMU off, x0 = bootArg;
 //   3. time-slices it with the AP: after each AP run() the coprocessor gets ratio * (AP instructions run).
-// Nothing here answers the RTKit mailbox for the firmware: the scripted model (pack.gfxModel) still does.
+// With pack.gfxCoproc.realMailbox (or GFX_MBOX=1) the gfx-asc mailbox is a real FIFO pair between the AP and the
+// firmware (wireMailbox below); otherwise the scripted model (pack.gfxModel) still answers the AP.
 // The firmware is Apple's and is read only from the local, git-ignored path; absent file = no coprocessor.
 const fs = require('fs'), path = require('path');
 
@@ -99,6 +100,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   const trace = { mmio: [], firstPcs: [], exc: [], wfis: 0 };
   const g = { fw, running: false, started: 0, icount: 0, status: 'reset', cpuControl: 0n, trace, slices: 0 };
   const MAXLOG = 4096;
+  g.hw = require('./agx_hw.js').attachAgxHw(m, pack, log);           // the GPU hardware the firmware drives
   m.coproc.onMmio = (rw, addr, size, val, d) => {
     if (trace.mmio.length < MAXLOG) trace.mmio.push([rw, addr, size, val, g.icount, d ? d.name : null]);
   };
@@ -145,8 +147,78 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     g.step(Math.floor(ran * ratio));
     return st;
   };
+  if (cfg.realMailbox || process.env.GFX_MBOX === '1') g.mbox = wireMailbox(m, asc, pack, g, opts.aic, log);
   if (opts.gfxStartNow || process.env.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
   return g;
+}
+
+// Real ASC mailbox between the AP and the firmware (pack.gfxCoproc.realMailbox, or GFX_MBOX=1), replacing the scripted
+// gfxModel transport. Two hardware FIFOs, each seen from both sides (AP at asc+0x8000, IOP at +0x4000 in the firmware's
+// own map, cfg.iopMboxBase): A2I (ctrl +0x108, push +0x800/+0x808, pop +0x810/+0x818) and I2A (ctrl +0x10c, push
+// +0x820/+0x828, pop +0x830/+0x838). The firmware's driver reads these offsets from its own tables (literal pools at
+// image va 0x45458/0x461b0). A push happens on the write of the high word, a pop on the read of the high word.
+// Ctrl bits as m1n1 hw/asc.py R_MBOX_CTRL: FIFOCNT 23:20, OVERFLOW 18, EMPTY 17, FULL 16, ENABLE 0 (r/w).
+// AP side: I2A not empty raises the gfx-asc mailbox IRQ (pack gfxModel.mailboxIrq). IOP side: mask set +0x100,
+// mask clear +0x104 (the firmware clears 0x10 at init, sets 0x11/0x1100 around critical sections); bit 4 = A2I not
+// empty, bit 12 = I2A empty (the send path unmasks 0x1000 while its outbox is full). Masked at reset.
+// CPU_STATUS (+0x48, m1n1): RUNNING 0, STOPPED 1, IRQ_NOT_PEND 2, FIQ_NOT_PEND 3, IDLE 5.
+function wireMailbox(m, asc, pack, g, aic, log) {
+  const cfg = pack.gfxCoproc, gm = pack.gfxModel || {}, DEPTH = 4;
+  const A2I_CTRL = gm.a2iCtrl ?? 0x8110, I2A_CTRL = gm.i2aCtrl ?? 0x8114, irq = gm.mailboxIrq;
+  const mk = () => ({ q: [], lo: 0n, en: 0n, ovf: false });
+  const a2i = mk(), i2a = mk(); let mask = 0xFFFFFFFFn;
+  const st = { log: [], a2iCount: 0, i2aCount: 0 };
+  const L = (...e) => { st.log.push(e); if (st.log.length > 4096) st.log.splice(0, 2048); };
+  const ctrl = f => BigInt(Math.min(f.q.length, 15)) << 20n | (f.ovf ? 1n << 18n : 0n) | (f.q.length ? 0n : 1n << 17n) | (f.q.length >= DEPTH ? 1n << 16n : 0n) | f.en;
+  const update = () => {
+    if (aic && irq !== undefined) aic.raise(irq, i2a.q.length ? 1 : 0);
+    const pend = (a2i.q.length && !(mask & 0x10n)) || (!i2a.q.length && !(mask & 0x1000n));
+    m.setCoprocIrq(!!pend);
+  };
+  const push = (f, hi, who) => { if (f.q.length >= DEPTH) { f.ovf = true; L(who, 'overflow'); return; } f.q.push([f.lo, hi]); L(who, f.lo.toString(16), hi.toString(16)); update(); };
+  const pop = (f, rec) => { const e = f.q[0]; if (!e) return [0n, 0n]; if (rec) { f.q.shift(); update(); } return e; };
+  // AP side (replaces the scripted model's registers on these offsets; the rest of the window stays as it was).
+  aic && irq !== undefined && aic.raise(irq, 0);
+  asc.q.length = 0;                                                    // drop the scripted model's HELLO
+  const apRead = asc.read.bind(asc), apWrite = asc.write.bind(asc);
+  asc.read = (off, sz) => {
+    const o = Number(off);
+    if (o === A2I_CTRL) return ctrl(a2i);
+    if (o === I2A_CTRL) return ctrl(i2a);
+    if (o === 0x8830) return pop(i2a, false)[0];
+    if (o === 0x8838) { const n = BigInt(Math.min(i2a.q.length, 15)); const e = pop(i2a, true); if (n) st.i2aCount++; return e[1] | (n << 52n); }
+    if (o === 0x48) return g.running ? 0x1n | 0x8n | (m.coproc.irqPin ? 0n : 0x4n) : 0x2n | 0xCn;
+    return apRead(off, sz);
+  };
+  asc.write = (off, val, sz) => {
+    const o = Number(off); val = BigInt(val);
+    if (o === A2I_CTRL) { a2i.en = val & 1n; return; }
+    if (o === I2A_CTRL) { i2a.en = val & 1n; return; }
+    if (o === 0x8800) { a2i.lo = val; return; }
+    if (o === 0x8808) { st.a2iCount++; push(a2i, val, 'a2i'); return; }
+    return apWrite(off, val, sz);
+  };
+  asc.pending = () => false;
+  // IOP side, in the firmware's own address space.
+  const base = BigInt(cfg.iopMboxBase || '0x206404000');
+  m.coproc.devices.push({ name: 'gfx-asc-iop-mbox', base, size: 0x1000n,
+    read(off) {
+      const o = Number(off);
+      if (o === 0x100 || o === 0x104) return mask;
+      if (o === 0x108) return ctrl(a2i);
+      if (o === 0x10c) return ctrl(i2a);
+      if (o === 0x810) return pop(a2i, false)[0];
+      if (o === 0x818) return pop(a2i, true)[1];
+      return 0n;
+    },
+    write(off, val) {
+      const o = Number(off); val = BigInt(val);
+      if (o === 0x100) { mask |= val; update(); } else if (o === 0x104) { mask &= ~val; update(); }
+      else if (o === 0x108) a2i.en = val & 1n; else if (o === 0x10c) i2a.en = val & 1n;
+      else if (o === 0x820) i2a.lo = val; else if (o === 0x828) push(i2a, val, 'i2a');
+    } });
+  log('gfx coproc: real ASC mailbox wired (AP ctrl 0x' + A2I_CTRL.toString(16) + '/0x' + I2A_CTRL.toString(16) + ', IOP at 0x' + base.toString(16) + ')');
+  return Object.assign(st, { a2i, i2a, getMask: () => mask });
 }
 
 module.exports = { attachGfxCoproc, loadGfxFirmware, parseRkosftab, parseMachO64 };

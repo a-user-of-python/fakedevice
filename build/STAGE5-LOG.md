@@ -1170,3 +1170,25 @@ trigger is a user action/daemon not yet reproduced here, so the change is verifi
 Hypothesis: IOMFB power_up_ctrl_cpu -> pmgr BIRQ -> ApplePMP 0x90959e4 sends a type-2 command and waits for a
 reply (cmd+1, slot/id echoed, non-zero status). Nothing replied, the call failed, IOMFB then used a null map
 (far 0x98). Prediction: with replies the panic at pc 0x81012a4 is gone and the boot reaches the shell prompt.
+
+## r88: real gfx-asc mailbox (GFX_MBOX=1 / pack gfxCoproc.realMailbox)
+Finding: with a forced start the firmware's inbox poll (0x37784) reads ctrl 0x206404108 and treats bit 17 (EMPTY) clear
+as "message present", so against the unmodelled window it drains endless zero messages. Its driver tables (literals at
+image va 0x45458, 0x461b0) give two FIFOs: ctrl 0x108 / push 0x800 / pop 0x810 and ctrl 0x10c / push 0x820 / pop 0x830,
+IRQ mask set/clear at 0x100/0x104 (bit 4 inbox not empty, bit 12 outbox empty). The AP side is the same pair at +0x8000.
+Hypothesis: a FIFO pair with m1n1 R_MBOX_CTRL bits, seen from both sides, is the whole transport.
+Prediction (GFX_ONLY): the firmware stops draining, pushes an RTKit HELLO (type 1, ep 0) to I2A and idles in WFI.
+Prediction (full boot, GFX_START=1): AGXFirmwareKextG12RTBuddy receives that HELLO, answers HELLO_REPLY (type 2) and
+the firmware sends EPMAP (type 8).
+
+## r88 — AGX hardware model (build/agx_hw.js)
+Finding: the GFX firmware alone (GFX_START=1 GFX_ONLY) touches four blocks: gfx-asc control (0x206400000), its
+coprocessor-side mailbox (+0x4000), an ADT-less GPU-local block at 0x206000000 (+0x51838, +0x120008/10, +0x150000),
+and nothing in sgx (0x204000000/0x204d00000) or PMGR yet. It spun draining the mailbox: A2I ctrl (+0x4108) read 0,
+code tests bit 17 (EMPTY, m1n1 asc.py R_MBOX_CTRL).
+Hypotheses: +0xa00/+0xa80 are AIC-style MASK_SET/MASK_CLR (0x80 apart, like the AP AIC 0x4100/0x4180); EMPTY is
+set when no message is queued; G12 ID_VERSION gen byte = 3 (extrapolated from asahi G13 = 4, not yet read).
+Model: agx_hw.js (storage + set/clear mask + ID block) and an EMPTY mailbox stand-in that yields to any device the
+mailbox code registers. Result: firmware sends RTKit HELLO 0x0010_0000_000b_000b (ep 0, v11) and idles in WFI.
+Prediction: once the mailbox is wired to the AP's gfx-asc, HELLO_ACK -> EPMAP and the first sgx reads appear.
+Plan: build/AGX-HW.md.

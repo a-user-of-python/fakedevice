@@ -1,0 +1,128 @@
+"use strict";
+// AGX (G12P, A13 / t8030) GPU hardware model, as seen from the GFX ASC firmware running on the emulated
+// coprocessor (build/coproc.js). The firmware's MMIO goes to m.coproc.devices (its own address space); this module
+// registers devices there for the blocks the firmware touches and keeps a per-block access census.
+//
+// Address map (physical, firmware's view = SoC physical; from the N104 ADT, arm-io ranges child 0 -> 0x200000000):
+//   0x204000000 +0x100000  sgx reg[0]   GPU core control (asahi regs.rs: FAULT_INFO @ +0x17030)
+//   0x204d00000 +0x20000   sgx reg[1]   GPU ID block (asahi: ID_VERSION @ sgx+0xd04000, CORE_MASK @ sgx+0xd01500)
+//   0x206000000 +0x400000  gfx-local    NOT in the ADT; the firmware touches +0x51838, +0x120008/10, +0x150000.
+//                                       On M1 this range is the start of 'sgx' (0x206000000); on A13 sgx moved to
+//                                       0x204000000, so this is the GPU subsystem's coprocessor-side control block.
+//   0x206400000 +0x4000    gfx-asc reg[0] ASC control, coprocessor side: CPU control/status, a mini interrupt
+//                                       controller (AIC-style MASK_SET +0xa00.. / MASK_CLR +0xa80..), timer regs +0xc00..
+//   0x206404000 +0x4000    ASC mailbox, coprocessor side (A2I ctrl +0x108, A2I msg +0x810/+0x818; bits as m1n1
+//                                       asc.py R_MBOX_CTRL: EMPTY 17, FULL 16). Owned by the coproc mailbox code; this
+//                                       module only supplies an EMPTY-FIFO stand-in if nothing else claims the page.
+// Semantics are hardware behaviour (reset values, set/clear registers, status that follows control), never firmware
+// patches. Unknown registers are plain read/write storage with reset value 0 and are counted in the census.
+// Hypotheses and A13-vs-M1 differences: build/AGX-HW.md, build/STAGE5-LOG.md (r88).
+
+const hex = v => '0x' + BigInt(v).toString(16);
+
+class Block {
+  constructor(name, base, size) {
+    this.name = name; this.base = BigInt(base); this.size = BigInt(size);
+    this.regs = new Map(); this.census = new Map();   // off -> {r, w, last}
+  }
+  note(rw, off, val) {
+    let c = this.census.get(off); if (!c) this.census.set(off, c = { r: 0, w: 0, last: 0n });
+    c[rw]++; c.last = val;
+  }
+  get(off) { return this.regs.get(off) || 0n; }
+  set(off, v) { this.regs.set(off, BigInt.asUintN(64, BigInt(v))); }
+  rd(off) { return this.get(off); }                 // overridden per block
+  wr(off, v) { this.set(off, v); }
+  read(off, size) { const v = this.rd(Number(off), size); this.note('r', Number(off), v); return v; }
+  write(off, val, size) { this.note('w', Number(off), val); this.wr(Number(off), BigInt(val), size); }
+}
+
+// ASC control, coprocessor side. +0x40/+0x400/+0x80c: configuration written once at startup (plain storage).
+// +0xa00..+0xa0c MASK_SET[4], +0xa80..+0xa8c MASK_CLR[4]: like the AP's AIC (MASK_SET 0x4100 / MASK_CLR 0x4180, 0x80
+// apart); the firmware masks all 128 sources then unmasks bits 5..8 of word 3. Reads of either return the mask.
+// Reset: all sources masked (the firmware writes the set side first, so the reset value is not observable yet).
+// +0xc00/+0xc04/+0xc18: timer/IRQ-routing config; plain storage.
+class AscLocal extends Block {
+  constructor(base) { super('gfx-asc', base, 0x4000); this.mask = [0xffffffffn, 0xffffffffn, 0xffffffffn, 0xffffffffn]; }
+  rd(off) {
+    if (off >= 0xa00 && off < 0xa10) return this.mask[(off - 0xa00) >> 2];
+    if (off >= 0xa80 && off < 0xa90) return this.mask[(off - 0xa80) >> 2];
+    return this.get(off);
+  }
+  wr(off, v) {
+    v &= 0xffffffffn;
+    if (off >= 0xa00 && off < 0xa10) { const i = (off - 0xa00) >> 2; this.mask[i] |= v; return; }
+    if (off >= 0xa80 && off < 0xa90) { const i = (off - 0xa80) >> 2; this.mask[i] &= ~v; return; }
+    this.set(off, v);
+  }
+  unmasked(irq) { return !((this.mask[irq >> 5] >> BigInt(irq & 31)) & 1n); }
+}
+
+// Mailbox stand-in: an A2I FIFO with nothing in it (EMPTY set) and an I2A FIFO that is never full. Messages the
+// firmware sends (I2A message at +0x820 data / +0x828 endpoint, ctrl +0x10c; the coprocessor-side mirror of the AP's
+// OUTBOX at +0x8830/+0x8838) are recorded, not answered. Observed first send: 0x0010_0000_000b_000b on ep 0 = RTKit
+// HELLO (type 1, versions 11..11) -- the firmware's init finished and it is waiting for the AP's HELLO_ACK.
+class MboxEmpty extends Block {
+  constructor(base) { super('gfx-asc-mbox(stand-in)', base, 0x4000); this.sent = []; }
+  rd(off) {
+    if (off === 0x108 || off === 0x10c || off === 0x110 || off === 0x114) return this.get(off) | (1n << 17n);
+    return this.get(off);
+  }
+  wr(off, v) {
+    if (off === 0x828) { this.set(off, v); this.sent.push([this.get(0x820), v]); return; }
+    this.set(off, v);
+  }
+}
+
+// sgx ID block (reg[1], = sgx+0xd00000 on M1). ID_VERSION [31:24] gen (G13 = 4, so G12 = 3 by extrapolation,
+// HYPOTHESIS), [23:16] variant (P = 1), [15:8] revision (B1 = 0x11 CHOSEN). A13: 4 cores in 1 cluster (Apple spec).
+class SgxId extends Block {
+  constructor(base) {
+    super('sgx-id', base, 0x20000);
+    this.set(0x4000, 0x03011100n);               // ID_VERSION
+    this.set(0x4010, 4n);                        // ID_COUNTS_1: cores per cluster
+    this.set(0x4014, 1n << 16n);                 // ID_COUNTS_2: GP count 1 (HYPOTHESIS)
+    this.set(0x401c, 1n << 12n);                 // ID_CLUSTERS: 1
+    this.set(0x1500, 0xfn);                      // CORE_MASK_0: cores 0..3 present
+  }
+}
+
+// sgx reg[0]: GPU core control. FAULT_INFO (+0x17030) reads 0 (no fault) until a UAT fault model exists.
+class Sgx extends Block { constructor(base) { super('sgx', base, 0x100000); } }
+
+// GPU-local block 0x206000000. +0x150000: 64-bit control written as read-modify-write (bit 44 observed);
+// +0x120008/+0x120010 and +0x51838: read once at startup (ID/fuse-like). Plain storage until the firmware shows
+// a dependency (a poll) on one of them.
+class GfxLocal extends Block { constructor(base) { super('gfx-local', base, 0x400000); } }
+
+function attachAgxHw(m, pack, log = () => {}) {
+  const cfg = (pack && pack.agxHw) || {};
+  const B = n => BigInt(cfg[n] || 0);
+  const blocks = [
+    new AscLocal(B('ascBase') || 0x206400000n),
+    new GfxLocal(B('gfxLocalBase') || 0x206000000n),
+    new Sgx(B('sgxBase') || 0x204000000n),
+    new SgxId(B('sgxIdBase') || 0x204d00000n),
+  ];
+  const mbox = new MboxEmpty((B('ascBase') || 0x206400000n) + 0x4000n);
+  for (const b of blocks) m.coproc.devices.push(b);
+  // The mailbox page belongs to the coproc mailbox code; the stand-in goes last so any device registered for it
+  // earlier wins, and is skipped entirely if one already covers it.
+  if (!m.coproc.devices.some(d => mbox.base >= d.base && mbox.base < d.base + d.size)) { m.coproc.devices.push(mbox); blocks.push(mbox); }
+  const hw = {
+    blocks,
+    census() {
+      const out = [];
+      for (const b of blocks) {
+        if (!b.census.size) continue;
+        out.push(b.name + ' @' + hex(b.base) + ':');
+        for (const [off, c] of [...b.census].sort((a, b) => a[0] - b[0])) out.push('  +' + off.toString(16).padStart(6, '0') + ' r' + c.r + ' w' + c.w + ' last ' + hex(c.last));
+      }
+      return out.join('\n');
+    },
+  };
+  log('agx hw: ' + blocks.map(b => b.name + '@' + hex(b.base)).join(' '));
+  return hw;
+}
+
+module.exports = { attachAgxHw, Block, AscLocal, MboxEmpty, SgxId };

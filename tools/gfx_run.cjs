@@ -41,6 +41,8 @@ console.log('MMIO accesses (' + tr.mmio.length + ' logged):');
 for (const a of tr.mmio.slice(0, 80)) console.log(' ', a[0], hex(a[1]), 'sz', a[2], 'val', hex(a[3]), 'gpu ic', a[4]);
 const uniq = new Map(); for (const a of tr.mmio) uniq.set(a[0] + hex(a[1]), (uniq.get(a[0] + hex(a[1])) || 0) + 1);
 console.log('distinct MMIO:', [...uniq].map(e => e.join('x')).join(' '));
+if (g.hw) { console.log('---- AGX hw census (build/agx_hw.js) ----\n' + g.hw.census()); const mb = g.hw.blocks.find(b => b.sent); if (mb) console.log('firmware->AP messages (stand-in mailbox):', mb.sent.map(([d, e]) => 'ep ' + hex(e) + ' ' + hex(d)).join(', '));
+  console.log('unclaimed MMIO:', [...m.coproc.mmioLog].map(e => e.join('x')).join(' ')); }
 m.runCoproc(0, c => {
   console.log('GPU last dispatch PCs: ' + c.lastPcs(64).map(p => hex(p)).join(' '));
   console.log('GPU regs: ' + Array.from({ length: 31 }, (_, i) => 'x' + i + '=' + hex(c.regs[i])).join(' '));
