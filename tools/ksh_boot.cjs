@@ -27,7 +27,7 @@ const save = () => { fs.mkdirSync(path.dirname(OUT), { recursive: true }); fs.wr
 if (!until(/krnl11# /, cap)) {
   save();
   const tail = uart.split('\n').slice(-6).join('\n');
-  console.log('no prompt by ic ' + m.icount + (/tears in rain/.test(uart) ? ' (boot stopped at MKB_INIT: the keybag frontier)' : '') + '\n--- console tail ---\n' + tail);
+  console.log('no prompt by ic ' + m.icount + ' status ' + m.status + ' ' + (m.trapInfo || '') + (/tears in rain/.test(uart) ? ' (boot stopped at MKB_INIT: the keybag frontier)' : '') + '\n--- console tail ---\n' + tail);
   process.exit(1);
 }
 console.log('PROMPT at ic ' + m.icount);

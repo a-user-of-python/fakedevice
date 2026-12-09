@@ -988,3 +988,19 @@ adding them must not change the "found current generation, 1" path; the BAG1 key
 Change: author_effaceable.py writes BAG1, Dkey (wrapped under the SEP model's device-bound key), EMF!, DONE; all keys
 persist in the git-ignored key file. Generation bumps on save are the kext's own writes to the writable ns6 media.
 Prediction: same console up to MKB_INIT as r52.
+## r54 — which fault kills launchd
+r53 trace (all EL0 aborts 2.95e9 → panic): every abort is a level-3 translation fault (ESR 0x92000007 read /
+0x92000047 write) on dyld/shared-cache/linkedit pages, each from a different pc = ordinary demand paging; the earlier
+"unresolved" list was threads still blocked in page-in at panic time, not crashes. None identifies launchd.
+Hypothesis: launchd's fatal abort is distinguishable only by address space. Filter EL0→EL1 entries on launchd's
+TTBR0 (recorded at the first EL0 entry of the boot) and keep the last 300 (svcs with x16, aborts with FAR).
+Prediction: the tail ends in an abort that repeats at one pc (unresolvable) or a permission fault (DFSC 0x0d/0x0f).
+## r54 verdict — found; r55
+The shared cache is slid by 0xa5fc000 (found from the proc_info stub `mov x16,#336; svc #0x80` in libsystem_kernel);
+earlier image lookups had used unslid addresses. launchd's last abort, unslid: libsystem_platform+0x51e4
+(OSAtomicDequeue: `ldr x6,[x2,x1]`, head x2 = 0x4580) called from libxpc+0x11cfc on an xpc object queue at +224.
+OSAtomicEnqueue/Dequeue update {head, generation} with CASP/CASPA/CASPL. Both cores decoded CASP (bit31=0, bit23=0,
+bit21=1, Rt2=11111) as LDXP/STXP with size from bits 31:30 = 01 (2-byte elements) — so the "swap" wrote 2-byte halves
+and never compared: the queue head became garbage. An emulator bug (environment), not kernel state.
+Change r55: CASP implemented in wasm/src/lib.rs and build/emu.js (pair compare, store on match, old pair -> Rs,Rs+1).
+Prediction: no "initproc exited" panic; launchd proceeds past "Cache sent to launchd" to later daemons / the shell.

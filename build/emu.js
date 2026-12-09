@@ -2237,6 +2237,15 @@ function createMachine(onUart, onLog, opts = {}) {
       // True layout (capstone-calibrated): with bit 23 set, kind 1 = CAS,
       // kind 3 = CASA (bit 15 = release for both), kind 0 + bit 15 +
       // Rs/Rt2 = 11111 = STLR, kind 2 + bit 15 + Rs/Rt2 = 11111 = LDAR.
+      if ((insn >>> 31) === 0 && bit23 === 0 && ((insn >> 21) & 1) === 1 && rt2 === 31) {   // CASP family (r54)
+        if ((rs & 1) || (rd & 1)) return undef(insn);
+        const eb = ((insn >>> 30) & 1) ? 8 : 4, em = (1n << BigInt(eb * 8)) - 1n, a2 = addr + BigInt(eb);
+        const e1 = getReg(rs, false) & em, e2 = getReg(rs + 1, false) & em;
+        const o1 = readMem(addr, eb) & em, o2 = readMem(a2, eb) & em;
+        if (o1 === e1 && o2 === e2) { writeMem(addr, getReg(rd, false) & em, eb); writeMem(a2, getReg(rd + 1, false) & em, eb); }
+        setReg(rs, o1, false); setReg(rs + 1, o2, false);
+        pc = nextPc; return true;
+      }
       if (bit23 === 1 && (kind === 1 || kind === 3)) {                           // CAS / CASL / CASA / CASAL
         if (rt2 !== 31) return undef(insn);
         // ARM semantics: compare [Rn] against Rs; on match store Rt;

@@ -865,6 +865,24 @@ impl Machine {
             let kind = (insn >> 21) & 3;
             let bit23 = (insn >> 23) & 1;
             let o3 = (insn >> 15) & 1;
+            // CASP / CASPA / CASPL / CASPAL: bit 31 = 0, bit 23 = 0, bit 21 = 1, Rt2 = 11111; bit 30 = 64-bit pair.
+            // (Exclusive pairs LDXP/STXP have bit 31 = 1.) Was decoded as LDXP/STXP, which corrupted
+            // OSAtomicDequeue's {head, gen} pair and killed launchd (STAGE5-LOG r54).
+            if insn >> 31 == 0 && bit23 == 0 && (insn >> 21) & 1 == 1 && rt2 == 31 {
+                if rs & 1 == 1 || rd & 1 == 1 { return self.undef(insn); }
+                let eb = if (insn >> 30) & 1 == 1 { 8u32 } else { 4 };
+                let em = wmask_bytes(eb);
+                let (e1, e2) = (self.get(rs, false) & em, self.get(rs + 1, false) & em);
+                let o1 = self.read_mem(h, addr, eb)? & em;
+                let o2 = self.read_mem(h, addr.wrapping_add(eb as u64), eb)? & em;
+                if o1 == e1 && o2 == e2 {
+                    let (n1, n2) = (self.get(rd, false) & em, self.get(rd + 1, false) & em);
+                    self.write_mem(h, addr, n1, eb)?;
+                    self.write_mem(h, addr.wrapping_add(eb as u64), n2, eb)?;
+                }
+                self.set(rs, o1, false); self.set(rs + 1, o2, false);
+                self.pc = next; return Ok(true);
+            }
             if bit23 == 1 && (kind == 1 || kind == 3) {
                 if rt2 != 31 { return self.undef(insn); }
                 let expected = self.get(rs, false) & m;
