@@ -151,3 +151,6 @@ N104AP device tree and appended under the root, like `filesystemsMirror`. Curren
 - Native cores: load the JSON, take every value from it. If a value the core
   needs is not in the pack, that is a schema bug — extend the schema (and
   bump `packVersion` if the change is not purely additive), never hardcode.
+
+## iBootFilledProps
+`iBootFilledProps['arm-io']`: values iBoot writes into arm-io at boot. Each entry replaces the arm-io `extraProps` property of the same name (a placeholder in the real ADT) or is added if absent, and carries a `why` that marks it CHOSEN. Today: `clock-frequencies` (121 clocks, ids 0x100..0x178, all 0 except disp0's 0x160/0x161) and `clock-frequencies-nclk` (kind 0 for each), which AppleARMIO needs to resolve clock ids at or above 0x100.
