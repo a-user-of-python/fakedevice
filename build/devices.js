@@ -883,8 +883,8 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   const claimed = new Set();                      // "node#idx" windows owned by a model
   if (pack.aic) { out.aic = makeAIC(m, armIoBase + BigInt(pack.aic.regOffset), BigInt(pack.aic.regSize), pack.aic.numIrqs || 896, log); m.addDevice(out.aic); }
   const resets = (pack.iopModel || {}).windowResets || {};
-  // RTKit IOPs played by the emulator: ANS (iopModel), SIO, PMP, SMC, SEP — same transport.
-  const iops = [['iop', pack.iopModel], ['sio', pack.sioModel], ['pmp', pack.pmpModel], ['smc', pack.smcModel], ['sep', pack.sepModel]];
+  // RTKit IOPs played by the emulator: ANS (iopModel), SIO, PMP, SMC, SEP, GFX — same transport.
+  const iops = [['iop', pack.iopModel], ['sio', pack.sioModel], ['pmp', pack.pmpModel], ['smc', pack.smcModel], ['sep', pack.sepModel], ['gfx', pack.gfxModel]];
   for (const [key, cfg] of iops) {
     if (!cfg || !out.aic) continue;
     const r = nodeRegs(pack, cfg.node, armIoBase); if (!r) continue;

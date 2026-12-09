@@ -3726,6 +3726,381 @@
           "children": []
         }
       ]
+    },
+    {
+      "name": "sgx",
+      "props": [
+        {
+          "name": "gpu-ppm-filter-time-constant-ms",
+          "hex": "64000000"
+        },
+        {
+          "name": "gpu-avg-power-ki-only",
+          "hex": "20d21841"
+        },
+        {
+          "name": "gpu-avg-power-target-filter-tc",
+          "hex": "3f000000"
+        },
+        {
+          "name": "procedural-antialiasing",
+          "hex": ""
+        },
+        {
+          "name": "gpu-pwr-calc-coeff1",
+          "hex": "a9d81143"
+        },
+        {
+          "name": "gpu-perf-proportional-gain2",
+          "hex": "d053db40"
+        },
+        {
+          "name": "gpu-perf-filter-drop-threshold",
+          "hex": "00000000"
+        },
+        {
+          "name": "gpu-pwr-perf-scale2",
+          "hex": "052fa73f"
+        },
+        {
+          "name": "clock-ids",
+          "hex": "3b010000"
+        },
+        {
+          "name": "gpu-fast-die0-integral-gain",
+          "hex": "00004843"
+        },
+        {
+          "name": "gpu-perf-integral-gain",
+          "hex": "71a9fc3f"
+        },
+        {
+          "name": "gpu-power-zone-filter-tc-1",
+          "hex": "a60e0000"
+        },
+        {
+          "name": "opengl-standard",
+          "hex": "00030000"
+        },
+        {
+          "name": "gpu-fast-die0-proportional-gain",
+          "hex": "0000a040"
+        },
+        {
+          "name": "has-kf",
+          "hex": "01000000"
+        },
+        {
+          "name": "power-gates",
+          "hex": "d0000000d2000000"
+        },
+        {
+          "name": "reg",
+          "hex": "000000040000000000001000000000000000d004000000000000020000000000"
+        },
+        {
+          "name": "gpu-perf-filter-time-constant",
+          "hex": "05000000"
+        },
+        {
+          "name": "gpu-pwr-integral-gain",
+          "hex": "8695a53c"
+        },
+        {
+          "name": "metal-standard",
+          "hex": "00010000"
+        },
+        {
+          "name": "gpu-pwr-calc-coeff2",
+          "hex": "4dd97940"
+        },
+        {
+          "name": "gpu-pwr-integral-min-clamp",
+          "hex": "00000000"
+        },
+        {
+          "name": "gpu-pwr-perf-scale3",
+          "hex": "b419dd3f"
+        },
+        {
+          "name": "gpu-perf-proportional-gain",
+          "hex": "d253db40"
+        },
+        {
+          "name": "gpu-ppm-ki",
+          "hex": "00009641"
+        },
+        {
+          "name": "gpu-fast-die0-target",
+          "hex": "64000000"
+        },
+        {
+          "name": "meta-sw-interrupt",
+          "hex": "3040103b02000000b040103b0200000000000010"
+        },
+        {
+          "name": "name",
+          "hex": "73677800"
+        },
+        {
+          "name": "perf-states",
+          "hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "name": "gpu-avg-power-input-filter-tc",
+          "hex": "3f000000"
+        },
+        {
+          "name": "gfx-qos",
+          "hex": "0100000001000000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "ae000000"
+        },
+        {
+          "name": "gpu-pwr-calc-static",
+          "hex": "960c0f43"
+        },
+        {
+          "name": "clock-gates",
+          "hex": "d0000000d2000000"
+        },
+        {
+          "name": "compatible",
+          "hex": "6770752c743830333000"
+        },
+        {
+          "name": "gpu-pwr-perf-scale0",
+          "hex": "00000000"
+        },
+        {
+          "name": "gpu-avg-power-kp",
+          "hex": "88634d40"
+        },
+        {
+          "name": "function-mcc_dataset",
+          "hex": "240000005344244d"
+        },
+        {
+          "name": "gpu-device-max-power",
+          "hex": "28140000"
+        },
+        {
+          "name": "gpu-power-sample-period",
+          "hex": "10000000"
+        },
+        {
+          "name": "gpu-perf-integral-gain2",
+          "hex": "21214a3e"
+        },
+        {
+          "name": "gpu-pwr-perf-scale4",
+          "hex": "08910a40"
+        },
+        {
+          "name": "gpu-power-zone-target-0",
+          "hex": "a8610000"
+        },
+        {
+          "name": "gpu-pwr-proportional-gain",
+          "hex": "db0fa940"
+        },
+        {
+          "name": "gpu-power-zone-target-1",
+          "hex": "a8610000"
+        },
+        {
+          "name": "gpu-power-zone-target-offset-0",
+          "hex": "64000000"
+        },
+        {
+          "name": "gpu-power-zone-target-offset-1",
+          "hex": "64000000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "8d0100008e0100008f010000900100009c0100009e010000"
+        },
+        {
+          "name": "perf-state-count",
+          "hex": "00000000"
+        },
+        {
+          "name": "gpu-perf-filter-time-constant2",
+          "hex": "32000000"
+        },
+        {
+          "name": "gpu-pwr-calc-coeff0",
+          "hex": "a17cd640"
+        },
+        {
+          "name": "gpu-perf-integral-min-clamp",
+          "hex": "00000000"
+        },
+        {
+          "name": "gpu-pwr-min-duty-cycle",
+          "hex": "28000000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "04000000",
+          "remappedFrom": 26
+        },
+        {
+          "name": "gpu-num-perf-states",
+          "hex": "02000000"
+        },
+        {
+          "name": "gpu-power-zone-filter-tc-0",
+          "hex": "db1a0000"
+        },
+        {
+          "name": "device_type",
+          "hex": "73677800"
+        },
+        {
+          "name": "gpu-fast-die0-alarm-threshold",
+          "hex": "64000000"
+        },
+        {
+          "name": "gpu-pwr-perf-scale1",
+          "hex": "0000803f"
+        },
+        {
+          "name": "gpu-pwr-filter-time-constant",
+          "hex": "39010000"
+        },
+        {
+          "name": "gpu-fast-die0-sensor-mask",
+          "hex": "0c000000"
+        },
+        {
+          "name": "gpu-avg-power-min-duty-cycle",
+          "hex": "28000000"
+        },
+        {
+          "name": "gpu-ppm-kp",
+          "hex": "c3f5a840"
+        },
+        {
+          "name": "gpu-perf-tgt-utilization",
+          "hex": "5f000000"
+        }
+      ],
+      "children": []
+    },
+    {
+      "name": "gfx-asc",
+      "props": [
+        {
+          "name": "compatible",
+          "hex": "696f702c617363777261702d763200"
+        },
+        {
+          "name": "iommu-parent",
+          "hex": "b1000000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "04000000",
+          "remappedFrom": 26
+        },
+        {
+          "name": "interrupts",
+          "hex": "99010000980100009b0100009a010000"
+        },
+        {
+          "name": "clock-gates",
+          "hex": "d1000000"
+        },
+        {
+          "name": "clock-ids",
+          "hex": "3b010000"
+        },
+        {
+          "name": "reg",
+          "hex": "0000400600000000000002000000000000000506000000000800000000000000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "af000000"
+        },
+        {
+          "name": "iop-version",
+          "hex": "01000000"
+        },
+        {
+          "name": "device_type",
+          "hex": "6766782d61736300"
+        },
+        {
+          "name": "power-gates",
+          "hex": "d1000000"
+        },
+        {
+          "name": "role",
+          "hex": "47465800"
+        },
+        {
+          "name": "name",
+          "hex": "6766782d61736300"
+        }
+      ],
+      "children": [
+        {
+          "name": "iop-gfx-nub",
+          "props": [
+            {
+              "name": "AAPL,phandle",
+              "hex": "b0000000"
+            },
+            {
+              "name": "compatible",
+              "hex": "696f702d6e75622c727462756464792d763200"
+            },
+            {
+              "name": "firmware-name",
+              "hex": "47465800"
+            },
+            {
+              "name": "coredump-enable",
+              "hex": "40000000"
+            },
+            {
+              "name": "no-firmware-service",
+              "hex": ""
+            },
+            {
+              "name": "name",
+              "hex": "696f702d6766782d6e756200"
+            },
+            {
+              "name": "power-managed",
+              "hex": "7472756500"
+            }
+          ],
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "mapper-gfx-asc",
+      "props": [
+        {
+          "name": "compatible",
+          "hex": "696f6d6d752d6d61707065722c67667800"
+        },
+        {
+          "name": "name",
+          "hex": "6d61707065722d6766782d61736300"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "b1000000"
+        }
+      ],
+      "children": []
     }
   ],
   "iopRegions": [
@@ -5038,5 +5413,15 @@
         "why": "CHOSEN (iBoot-added): one clock kind per clock-frequencies entry (AppleARMIO requires equal length and kind <= 3); kind 0 for all."
       }
     ]
+  },
+  "gfxModel": {
+    "note": "The GFX (GPU firmware) IOP is played by the emulator (no firmware), same ascwrap-v2 mailbox as ANS/PMP. mailboxIrq = gfx-asc interrupts[2] = AIC 411 (the ANS/PMP pattern). Only the RTKit management handshake is modelled; the GPU firmware's application protocol (endpoint 0x20) is logged, not answered.",
+    "node": "gfx-asc",
+    "mailboxIrq": 411,
+    "appEps": [
+      32
+    ],
+    "a2iCtrl": 33032,
+    "i2aCtrl": 33036
   }
 }
