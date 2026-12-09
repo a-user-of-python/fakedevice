@@ -49,7 +49,7 @@ refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md)
 | **launchd** | **Runs.** pid 1 execs the real `/sbin/launchd`, the dyld shared cache loads, MSUEarlyBootTask runs, FIPSPOST_USER passes |
 | **Keybag + effaceable** | **Working.** Effaceable storage holds BAG1 / Dkey / EMF! lockers; `systembag.kb` opens in the SEP model; MKB_INIT completes (r47–r53) |
 | **launchd boot** | **Continues the system boot.** CASP fixed in both cores (launchd's SIGSEGV, r54–r55), BRK delivered to EL1 (r56), SEP tag 25 answered (r57); "Early boot complete. Continuing system boot." and launchd spawns the system daemons |
-| **Shell** | **Spawned, not yet at a prompt.** The job is now in launchd's signed job cache (re-signed, cdhash in our trust cache, r58) and launchd spawns `/private/var/krnl11/bin/sh` repeatedly, but it exits before its first syscall; under investigation. Usage: [`shell/USAGE.md`](shell/USAGE.md) |
+| **Shell** | **Works.** `krnl11#` prompt on the console at ~3.3e9 instructions; real iOS tools run (`/bin/df`, `/usr/bin/vm_stat`, …). Open: `ps` shows no rows, `mount` hangs (r60). Usage: [`shell/USAGE.md`](shell/USAGE.md) |
 | **SpringBoard** | Not yet. After the keybag: system daemons, then display, GPU and touch models, then backboardd → SpringBoard |
 
 **Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
@@ -141,8 +141,8 @@ Stages in the order the boot depends on them. Each one unblocks the next.
 | 4 | SEP keystore: firmware boots, sks codecs, negotiate, refkey (P-256) | ✅ Done (r41a–r43) |
 | 5 | **System keybag**: effaceable lockers, `systembag.kb`, the SEP's load-bag / special-bag ops | ✅ Done (r45–r53); class keys / user bags still to model |
 | 6 | launchd init completes: LaunchDaemons load, system daemons start | 🔄 Daemons spawning (r55–r58) |
-| 7 | **Shell**: `krnl11#` prompt on the console, the acceptance transcript, real tools | 🔄 **Current frontier**: launchd spawns it, it exits before its first syscall |
-| 8 | Bootable UI: display, GPU, touch models → backboardd → SpringBoard | ⬜ |
+| 7 | **Shell**: `krnl11#` prompt on the console, the acceptance transcript, real tools | ✅ Prompt + real tools (r60); `ps`/`mount` follow-ups |
+| 8 | Bootable UI: display, GPU, touch models → backboardd → SpringBoard | 🔄 **Next frontier** |
 | 9 | An app running on it | ⬜ |
 | 10 | Productize: website + iPad app releases, Krnl11\* rename everywhere | ⬜ |
 

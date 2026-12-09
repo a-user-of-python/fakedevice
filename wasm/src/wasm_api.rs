@@ -121,3 +121,5 @@ pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
 /// Stop (status wfi, svc_hit set) at EL0 svcs with x16 = n, before the kernel runs them (EL1 entry, user TTBR0 live).
 #[no_mangle] pub extern "C" fn krnl_svc_break(n: u64) { m().svc_on = true; m().svc_break.push(n); }
 #[no_mangle] pub extern "C" fn krnl_svc_hit() -> u32 { let mm = m(); let h = mm.svc_hit; mm.svc_hit = false; h as u32 }
+/// Restrict the svc/abort trace to one kernel thread (TPIDR_EL1 value; 0 = all). Clears the ring.
+#[no_mangle] pub extern "C" fn krnl_svc_thread(t: u64) { let mm = m(); mm.svc_thread = t; mm.svc_ring.clear(); mm.svc_idx = 0; }

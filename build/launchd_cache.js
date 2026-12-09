@@ -167,7 +167,7 @@
   const LAYOUT_18H17 = { plistBlock: 2025293, plistBlocks: 260, sigBlock: 2025557, sigBlocks: 4 };
   // The krnl11-sh job (shell/com.krnl11.sh.plist, the same keys): stdio on the console, root, kept alive.
   const KRNL11_SH = { path: '/System/Library/LaunchDaemons/com.krnl11.sh.plist', job: new Map([
-    ['Label', 'com.krnl11.sh'], ['ProgramArguments', ['/private/var/krnl11/bin/sh']],
+    ['Label', 'com.krnl11.sh'], ['ProgramArguments', ['/usr/libexec/ksh']],
     ['EnvironmentVariables', new Map([['PATH', '/usr/bin:/bin:/usr/sbin:/sbin:/usr/libexec:/private/var/krnl11/bin'], ['HOME', '/var/root'], ['TERM', 'vt100']])],
     ['StandardInPath', '/dev/console'], ['StandardOutPath', '/dev/console'], ['StandardErrorPath', '/dev/console'],
     ['RunAtLoad', true], ['KeepAlive', true], ['UserName', 'root'], ['POSIXSpawnType', 'Interactive']]) };

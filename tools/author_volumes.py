@@ -312,6 +312,9 @@ if KSH:
     plist = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'shell', 'com.krnl11.sh.plist'), 'rb').read()
     ino, pa = SysTree(d, SYSVOL_PADDR).add_file('System/Library/LaunchDaemons', 'com.krnl11.sh.plist', plist, alloc_contig)
     print(f'System: /System/Library/LaunchDaemons/com.krnl11.sh.plist inode {ino:#x} @ {pa:#x}')
+    # The launchd job execs the System-volume copy: exec from the Data volume is refused with EPERM (STAGE5-LOG r60).
+    ino, pa = SysTree(d, SYSVOL_PADDR).add_file('usr/libexec', 'ksh', open(KSH, 'rb').read(), alloc_contig, mode=0o100755)
+    print(f'System: /usr/libexec/ksh inode {ino:#x} @ {pa:#x}')
 # Preboot: <boot-manifest-hash>/usr/standalone/firmware is bind-mounted over /usr/standalone/firmware by mount-phase-1.
 # The hash is the one the fake iBoot publishes in /chosen/boot-manifest-hash (pack deviceTree.bootManifestHashHex).
 import json as _json

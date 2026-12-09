@@ -1030,3 +1030,11 @@ space shows exactly one event, an EL0 instruction-abort translation fault (ESR 0
 nothing — no syscall, no abort_with_payload. Hypothesis for r60: that page-in fails (code-signing page validation of
 the shell's or dyld's page, or a Data-volume read) and the kernel kills the process before it executes.
 Next: identify the image at 0x1047fb79c (dyld or krnl11-sh) and the kill path (cs_invalid / vm_fault error).
+## r60 — exec from the Data volume is refused; the shell runs from System — MET
+Spawner thread traced by TPIDR_EL1 (krnl_svc_thread): xpcproxy's posix_spawn(SETEXEC) of
+/private/var/krnl11/bin/sh returns EPERM (x0 = 1, C set), then xpcproxy exit(78) and launchd respawns it.
+Change: author_volumes.py also places the shell at /usr/libexec/ksh on the System volume (sys_insert; the
+usr/libexec leaf has room for a 3-char name) and the job execs that path (launchd_cache.js, com.krnl11.sh.plist).
+Result: "krnl11-sh: root shell on the console", `krnl11# ` at ic 3.30e9. Acceptance transcript (runs/r60-uart.txt):
+`type`, /bin/df (all 7 volumes + both bind mounts), /usr/bin/vm_stat run as real iOS binaries.
+Open: /bin/ps prints only its header (no process rows); /sbin/mount did not return within 2e9 instructions.

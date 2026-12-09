@@ -128,7 +128,7 @@ impl Machine {
         };
         self.sysregs.insert(ESR, (ec << 26) | (1 << 25) | iss);
         self.sysregs.insert(FAR, if rec.undef { 0 } else { rec.va });
-        if self.svc_on && from_el0 && elr < 0x1_8000_0000 {           // debug trace: main-image EL0 aborts (x16 slot = !ESR)
+        if self.svc_on && from_el0 && (self.svc_thread == 0 || self.sr(k(3, 0, 13, 0, 4)) == self.svc_thread) {           // debug trace: main-image EL0 aborts (x16 slot = !ESR)
             if self.svc_ring.len() < 65536 { self.svc_ring.push([0; 6]); }
             let n = self.svc_ring.len(); let i = self.svc_idx % n;
             self.svc_ring[i] = [self.icount, self.sr(TTBR0), !((ec << 26) | iss), if rec.undef { 0 } else { rec.va }, elr, 0xABAB];
@@ -156,7 +156,7 @@ impl Machine {
         true
     }
     fn deliver_svc(&mut self, imm: u32, ret: u64) -> bool {
-        if self.svc_on && self.cur_el == 0 {
+        if self.svc_on && self.cur_el == 0 && (self.svc_thread == 0 || self.sr(k(3, 0, 13, 0, 4)) == self.svc_thread) {
             if self.svc_ring.len() < 65536 { self.svc_ring.push([0; 6]); }
             let n = self.svc_ring.len(); let i = self.svc_idx % n;
             self.svc_ring[i] = [self.icount, self.sr(TTBR0), self.r[16], self.r[0], self.r[1], self.r[2]];

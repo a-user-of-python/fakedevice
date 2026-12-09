@@ -66,5 +66,6 @@ trust cache, next to the untouched IPSW module (`opts.extraTrustCache` in `build
 
 Built and host-verified. launchd on a release iOS reads jobs only from its signed cache, so the job is added to
 `/System/Library/xpc/launchd.plist` (re-signed; `tools/author_launchd_cache.cjs`, the page does the same in the
-browser) and the cache's cdhash joins `out/krnl11.tc` (`build_tc.py --cdhash=`). launchd now spawns the shell, but
-it exits before its first syscall (STAGE5-LOG r58); that is the open item.
+browser) and the cache's cdhash joins `out/krnl11.tc` (`build_tc.py --cdhash=`). The kernel refuses exec from the Data
+volume (EPERM), so the job runs the System-volume copy `/usr/libexec/ksh`. **It works:** `krnl11# ` on the console and
+real iOS tools run (STAGE5-LOG r60). Open: `/bin/ps` lists no rows, `/sbin/mount` hangs.
