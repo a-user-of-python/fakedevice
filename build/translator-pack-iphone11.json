@@ -5505,5 +5505,11 @@
       "PplB": "carve+0x204000"
     },
     "midr": "0x611F0150"
+  },
+  "mccModel": {
+    "note": "AppleT8030MemCacheController::_mccWaitForWaysPwrOn writes the target way count to mcc reg#1 +0x1c00 and polls +0x1c04 until data ways (bits 14:10) and tag ways (bits 9:5) equal it. The model powers ways on at once.",
+    "window": "mcc#1",
+    "wayTarget": "0x1c00",
+    "wayStatus": "0x1c04"
   }
 }

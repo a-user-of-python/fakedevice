@@ -945,6 +945,12 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     regs.forEach(([a, s], i) => {
       const key = n.name + '#' + i; if (claimed.has(key)) return;
       const d = makeLogged(key, a, s, resets[key], ((pack.iopModel || {}).windowSelfClear || {})[key]); out[key] = d; m.addDevice(d);
+      const mc = pack.mccModel;
+      if (mc && key === mc.window) {   // MCC way power: status reports the target way count as reached (data 14:10, tag 9:5)
+        const T = Number(mc.wayTarget), St = Number(mc.wayStatus), rd = d.read.bind(d), wr = d.write.bind(d); let tgt = 0;
+        d.write = (o, v, sz) => { if (Number(o) === T) tgt = Number(BigInt(v) & 0x1Fn); return wr(o, v, sz); };
+        d.read = (o, sz) => { const v = rd(o, sz); return Number(o) === St ? (BigInt(v) & ~0x7FE0n) | BigInt((tgt << 10) | (tgt << 5)) : v; };
+      }
     });
   }
   // Devices with replies in flight: run in short slices and tick them (core-agnostic; no effect when none is pending).

@@ -1148,3 +1148,8 @@ Finding: with arm-io/mcc mirrored, AppleT8030MemCacheController loads (3 registe
 function-mcc_ctrl lookup (waits on resource IOFunctionParent<phandle>) never returns; MCC start reads the
 /pram node (16-byte reg, iBoot-filled), which our ADT lacked. Added /pram with CHOSEN reg 0x912000000/0x4000.
 Prediction: MCC start finishes and publishes Mem$, PMGR reaches initPMP (0x87e9244), AGX passes 0x93116e4.
+
+## r86 — MCC way-power status model
+r85 result: MCC start now runs and spins in _mccWaitForWaysPwrOn: writes 0x10 to mcc#1+0x1c00, polls +0x1c04
+(749k reads) for data ways 14:10 / tag ways 9:5 == target. Model: status reflects the target at once (pack mccModel).
+Prediction: MCC start finishes, PMGR reaches initPMP (0x87e9244), AGX passes power-on (0x93116e4); boot still reaches the prompt.
