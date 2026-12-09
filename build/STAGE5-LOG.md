@@ -1023,3 +1023,18 @@ Change: tools/author_launchd_cache.cjs (build/launchd_cache.js, shared with the 
 both CodeDirectories (scheme verified: recomputing the stock hashes reproduces the stock slots), and the new cdhash
 joins our own trust-cache module (shell/build_tc.py --cdhash=). Apple's files are edited only in the local overlay.
 Prediction: "cdhash 63953ab5… is trusted", then launchd spawns /private/var/krnl11/bin/sh and `krnl11# ` appears.
+## r58 verdict — job loads; r59 the spawned shell dies at its first page-in
+"cdhash … is trusted" for the re-signed cache, and launchd's xpcproxy spawns /private/var/krnl11/bin/sh every
+~60M instructions (KeepAlive respawn). Trace (wasm svc/abort ring, krnl_svc_break): after the spawn the new address
+space shows exactly one event, an EL0 instruction-abort translation fault (ESR 0x80000007) at 0x1047fb79c, then
+nothing — no syscall, no abort_with_payload. Hypothesis for r60: that page-in fails (code-signing page validation of
+the shell's or dyld's page, or a Data-volume read) and the kernel kills the process before it executes.
+Next: identify the image at 0x1047fb79c (dyld or krnl11-sh) and the kill path (cs_invalid / vm_fault error).
+## r60 — exec from the Data volume is refused; the shell runs from System — MET
+Spawner thread traced by TPIDR_EL1 (krnl_svc_thread): xpcproxy's posix_spawn(SETEXEC) of
+/private/var/krnl11/bin/sh returns EPERM (x0 = 1, C set), then xpcproxy exit(78) and launchd respawns it.
+Change: author_volumes.py also places the shell at /usr/libexec/ksh on the System volume (sys_insert; the
+usr/libexec leaf has room for a 3-char name) and the job execs that path (launchd_cache.js, com.krnl11.sh.plist).
+Result: "krnl11-sh: root shell on the console", `krnl11# ` at ic 3.30e9. Acceptance transcript (runs/r60-uart.txt):
+`type`, /bin/df (all 7 volumes + both bind mounts), /usr/bin/vm_stat run as real iOS binaries.
+Open: /bin/ps prints only its header (no process rows); /sbin/mount did not return within 2e9 instructions.

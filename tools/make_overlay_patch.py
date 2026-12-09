@@ -19,7 +19,8 @@ recs = []; t1 = 0
 for o in range(0, len(ov) - 8 - BS + 1, 8 + BS):
     lba = struct.unpack_from('<Q', ov, o)[0]; blk = ov[o+8:o+8+BS]
     if blk in img4blk: recs.append(struct.pack('<QBI', lba, 1, img4blk[blk])); t1 += 1; continue
-    f.seek(lba * BS); base = f.read(BS).ljust(BS, b'\0')
+    if lba >= 2**44: base = bytes(BS)   # other NVMe namespaces: no image base
+    else: f.seek(lba * BS); base = f.read(BS).ljust(BS, b'\0')
     rngs = []; i = 0
     while i < BS:
         if blk[i] == base[i]: i += 1; continue

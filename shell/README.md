@@ -41,6 +41,18 @@ python3 tools/author_volumes.py rootfs/rootfs-18H17.img rootfs/volumes-ksh.overl
 ```
 
 ```bash
+python3 tools/author_effaceable.py rootfs/volumes-ksh.overlay --bag1-key-out runs/bag1.key
+```
+
+```bash
+node tools/author_launchd_cache.cjs rootfs/rootfs-18H17.img rootfs/volumes-ksh.overlay runs/launchd-cache.cdhash
+```
+
+```bash
+(cd shell && python3 build_tc.py out/krnl11.tc out/krnl11-sh --cdhash=../runs/launchd-cache.cdhash)
+```
+
+```bash
 CORE=wasm node tools/ksh_boot.cjs
 ```
 
@@ -52,5 +64,8 @@ trust cache, next to the untouched IPSW module (`opts.extraTrustCache` in `build
 
 ## Status
 
-Built and host-verified; placement record-verified. On the device it cannot run yet: boot stops at MKB_INIT (the
-keybag frontier, `build/STAGE5-LOG.md` r41/r42), before launchd loads LaunchDaemons.
+Built and host-verified. launchd on a release iOS reads jobs only from its signed cache, so the job is added to
+`/System/Library/xpc/launchd.plist` (re-signed; `tools/author_launchd_cache.cjs`, the page does the same in the
+browser) and the cache's cdhash joins `out/krnl11.tc` (`build_tc.py --cdhash=`). The kernel refuses exec from the Data
+volume (EPERM), so the job runs the System-volume copy `/usr/libexec/ksh`. **It works:** `krnl11# ` on the console and
+real iOS tools run (STAGE5-LOG r60). Open: `/bin/ps` lists no rows, `/sbin/mount` hangs.
