@@ -1135,3 +1135,10 @@ is blocked on the PMP power gate), so the GPU core stays in reset and the boot r
   pre-change core 39.8, UART hash identical (77f4115f0a72). Next: the AP never starts the GPU (AGX start is blocked on the
   PMP power gate, r78); once it does, the GPU core's MMIO (ASC regs, the IOP-side mailbox at ASC+0x4000) must be wired
   to the gfx-asc mailbox in place of the scripted gfxModel.
+
+## r84 — mcc node (PMGR start blocks on function-mcc_ctrl)
+Finding: ApplePMGR::start (0x87e87bc) reaches 0x87e91fc then looks up pmgr function-mcc_ctrl ('Mem$' on arm-io/mcc);
+the mcc node was not mirrored, so PMGR never calls initPMP (vtable+0x5b8) and the GPU power gate (pwrG 0xd0,
+_enableDeviceGated commandSleep) is never woken. Fix: mirror arm-io/mcc verbatim (mkmirror --nodes ...,mcc).
+Prediction: an MCC driver starts, PMGR initPMP runs, AGX start passes 0x93116e4 and IOUAT logs the missing
+gfx-shared-region-base property (or a new MCC register stall appears).
