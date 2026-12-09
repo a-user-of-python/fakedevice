@@ -1212,3 +1212,17 @@ IOUAT (RTBuddy(GFX) start at 0.76e9). Verification runs drop disp0 from the ADT 
 r89 GFX_ONLY result: confirmed. The firmware reads EMPTY, unmasks, pushes HELLO 0x0010_0000_000b_000b (ep 0) into I2A
 (AP-side ctrl 0x810c reads count 1) and sits in WFI. The IOP-side device is first in the coprocessor map so it
 shadows the agx_hw.js EMPTY stand-in.
+
+## r88 (IOUAT) result: properties in place; AGX never reaches IOUAT (blocked earlier, two separate issues)
+Pack: sgx gfx-shared-region-base / ttbat-phys-addr-base / gfx-handoff-base and the three GUAT pmap-io-ranges entries
+are in (committed in 63f5672). Boot with them reaches launchd (disp0 renamed, scratch only), no regression.
+Not verified: IOUAT is never entered. (1) Normal boot: the IOMFB panic at ic 0.83e9 (r87/r89, open).
+(2) With disp0 renamed: AGXAcceleratorG12P::probe (0x…9324628) -> ProbeConfig::map (0x…93109c0) -> 4th step
+0x…9311674 calls IODelay(10) at 0x…9311798 (10 us; delay_for_interval 0x…7a953bc takes the assert_wait_deadline +
+thread_block path because the spin threshold [cpu+168] is 0). The IOConfigThread (thread 0xffffffe19a21a930 in this
+boot) never runs again: its wait timer (thread+0x450 deadline 0xb3db6974 = ic ~0.754e9 x tpi 4, func 0x…7ac363c)
+stays armed while the clock passes it (ic 0.9e9 / 1.2e9 / 1.5e9: thread struct unchanged, ProbeConfig+16 still 0,
+0x…93117a0 never executed). So the probe never returns, start() and AGXUATMux::create (0x…9316608 -> IOUAT
+create 0x…8166004) never run. Next: why that thread's wait timer never fires (timer queue of another CPU? lost
+CNTV deadline?) -- a scheduler/timer issue, not a GPU one.
+Also noted: wbp breakpoints at pure return sites (e.g. 0x…93246c4) look unreliable; prefer branch targets.
