@@ -76,6 +76,9 @@ node tools/r94_boot.cjs   # MAX=6e9 default; stops on panic or krnl11#; writes r
 Then: if r94 passes (no "Timed out waiting", no panic, the crashlog request is answered), record r94 in STAGE5-LOG and decide on the `tickDiv` default. Otherwise start workstream 1 (SMP).
 
 ## Unverified
+- NEW (2026-12-09, reported by the JIT agent, unverified by me): a normal boot with ksh_boot.cjs and the kb overlay reaches krnl11#, then panics with "UAT PPL: Invalid microPPL magic". Suspect: the IOUAT iBoot props and GUAT pmap-io-ranges added in r91/r92 (the handoff page at 0x91200c000 starts zeroed; the PPL may expect iBoot-written magic). Check this FIRST, because it affects the default boot.
+- JIT (commit 5a29804): lockstep-equal with the interpreter to 1.3e9. Per-page generations stopped a recompile storm (14 → 52 MIPS), but it is still slower than the interpreter (about 70). Opt-in with KJIT=1. The trace rewrite (workstream 3) is not started.
+- r94 (TPI=1 TPD=4) was very slow: 17 UART characters by 3e8 instructions. Progress is in runs/r94.progress.txt (git-ignored, lost with the container).
 - The r94 outcome.
 - The JIT UART divergence.
 - The SEP keystore selector-101 fix (commit 2fa1575): the trigger was never reproduced.
