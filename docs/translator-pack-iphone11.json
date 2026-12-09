@@ -4497,7 +4497,7 @@
     }
   },
   "nvmeModel": {
-    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true \u2014 writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 \u2014 the field was dropped from this pack copy).",
+    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true — writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 — the field was dropped from this pack copy).",
     "node": "ans",
     "window": 3,
     "irq": 422,
@@ -5442,6 +5442,29 @@
           "children": []
         }
       ]
+    },
+    {
+      "name": "pram",
+      "note": "CHOSEN reg (iBoot-filled; the template has 16 zero bytes): 0x912000000/0x4000, a DRAM page above memSize and after the gfxCoproc carveout (0x910000000+0x2000000). AppleT8030MemCacheController::start reads this node (expects a 16-byte reg) for its panic-save memory; PMGR start waits on the MCC function (function-mcc_ctrl) before initPMP.",
+      "props": [
+        {
+          "name": "AAPL,phandle",
+          "hex": "17000000"
+        },
+        {
+          "name": "device_type",
+          "hex": "7072616d00"
+        },
+        {
+          "name": "name",
+          "hex": "7072616d00"
+        },
+        {
+          "name": "reg",
+          "hex": "00000012090000000040000000000000"
+        }
+      ],
+      "children": []
     }
   ],
   "iBootFilledProps": {

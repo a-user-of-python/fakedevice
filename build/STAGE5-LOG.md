@@ -1142,3 +1142,9 @@ the mcc node was not mirrored, so PMGR never calls initPMP (vtable+0x5b8) and th
 _enableDeviceGated commandSleep) is never woken. Fix: mirror arm-io/mcc verbatim (mkmirror --nodes ...,mcc).
 Prediction: an MCC driver starts, PMGR initPMP runs, AGX start passes 0x93116e4 and IOUAT logs the missing
 gfx-shared-region-base property (or a new MCC register stall appears).
+
+## r85 — /pram node (MCC start)
+Finding: with arm-io/mcc mirrored, AppleT8030MemCacheController loads (3 register reads) but PMGR's
+function-mcc_ctrl lookup (waits on resource IOFunctionParent<phandle>) never returns; MCC start reads the
+/pram node (16-byte reg, iBoot-filled), which our ADT lacked. Added /pram with CHOSEN reg 0x912000000/0x4000.
+Prediction: MCC start finishes and publishes Mem$, PMGR reaches initPMP (0x87e9244), AGX passes 0x93116e4.
