@@ -222,6 +222,16 @@ function pmpApp(cfg, lg) {
     lg.push(['a2i', msg.toString(16), Number(e)]);
     const type = (msg >> 52n) & 0xFn, sub = (msg >> 48n) & 0xFn;
     if (e === ep && type === 0n && sub === 1n) { push(2n << 48n, ep); lg.push(['i2a', (2n << 48n).toString(16), Number(ep)]); }
+    // type 2 = command (ApplePMP 0x9095ab4): bits 51:44 cmd, 43:40 slot, 39:32 id, 31:16 / 15:0 args.
+    // The kernel accepts a reply whose cmd field is cmd+1 with slot and id echoed, low 16 bits non-zero
+    // (status), and for cmd 10 bits 31:16 non-zero too (0x9095b70..0x9095be0). Args are echoed, status 1.
+    if (type === 2n) {
+      const cmd = (msg >> 44n) & 0xFFn;
+      let r = (msg & ~(0xFFn << 44n)) | (((cmd + 1n) & 0xFFn) << 44n);
+      if ((r & 0xFFFFn) === 0n) r |= 1n;
+      if (cmd === 10n && ((r >> 16n) & 0xFFFFn) === 0n) r |= 1n << 16n;
+      push(r, e); lg.push(['i2a', r.toString(16), Number(e)]);
+    }
   };
   let sent = false;
   fn.onApPwr = (push, pushLater) => { if (sent) return; sent = true; pushLater(ready, ep, cfg.readyDelay ?? 2000000); lg.push(['i2a-later', ready.toString(16), Number(ep)]); };

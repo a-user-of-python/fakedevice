@@ -1165,3 +1165,8 @@ Hypothesis: answering [status 0][u32 len][32-byte model signature] ends the fail
 Prediction: the next boot that hits selector 101 logs "sks-reply 63 status 0 absinthe 32" and no sel 101 error.
 Result so far: fresh boots (kb overlay) to 1e10 and 2e10 never call selector 101 (no print at 0x…9069510); the
 trigger is a user action/daemon not yet reproduced here, so the change is verified only for syntax and boot regressions.
+
+## r87: PMP type-2 command replies
+Hypothesis: IOMFB power_up_ctrl_cpu -> pmgr BIRQ -> ApplePMP 0x90959e4 sends a type-2 command and waits for a
+reply (cmd+1, slot/id echoed, non-zero status). Nothing replied, the call failed, IOMFB then used a null map
+(far 0x98). Prediction: with replies the panic at pc 0x81012a4 is gone and the boot reaches the shell prompt.
