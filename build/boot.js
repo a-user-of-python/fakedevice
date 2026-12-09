@@ -388,7 +388,7 @@ function buildADT(pack = BUILTIN_PACK, tcAddr = 0n, tcSize = 0n, sepfw = null) {
 }
 
 // ---- boot_args (arm64, revision 2) ----
-function buildBootArgs(m, bootArgsAddr, adtAddr, adtLen, topOfKernelData, pack = BUILTIN_PACK) {
+function buildBootArgs(m, bootArgsAddr, adtAddr, adtLen, topOfKernelData, pack = BUILTIN_PACK, opts = {}) {
   const L = pack.bootArgs.layout;            // field offsets (boot.h rev 2), from the pack
   // f483: when the static trust cache is handed over, the boot_args
   // linear-map anchor sits at the BASE of the EXTRADATA gap below the
@@ -421,7 +421,15 @@ function buildBootArgs(m, bootArgsAddr, adtAddr, adtLen, topOfKernelData, pack =
   w64(L.physBase, physBase);                 // physBase
   w64(L.memSize, BigInt(pack.memory.memSize));  // memSize
   w64(L.topOfKernelData, topOfKernelData);   // topOfKernelData
-  // Video (at L.video, 48 bytes): all zero = no framebuffer, serial console only
+  // Video (at L.video, 48 bytes; Boot_Video: baseAddr, display, rowBytes, width, height, depth).
+  // All zero = no framebuffer (serial only). With a framebuffer, iBoot hands the kernel a
+  // linear 32-bpp panel carved out above the RAM the kernel manages (memSize), as iBoot does.
+  const fb = opts && opts.framebuffer;
+  if (fb) {
+    w64(L.video + 0, BigInt(fb.base)); w64(L.video + 8, BigInt(fb.display ?? 0));   // v_display 0: text console (the kernel draws); 1: graphics (iBoot's logo stays)
+    w64(L.video + 16, BigInt(fb.width * 4));
+    w64(L.video + 24, BigInt(fb.width)); w64(L.video + 32, BigInt(fb.height)); w64(L.video + 40, BigInt(32 | (1 << 16)));
+  }
   w32(L.machineType, pack.bootArgs.machineType);  // machineType
   // deviceTreeP is a void* in boot_args (boot.h): the kernel stores it raw
   // into PE_state.deviceTreeHead / DTRootNode and dereferences it as a VA,
@@ -546,7 +554,7 @@ function stageIBoot(m, bytes, parsed, log, pack = BUILTIN_PACK, opts = {}) {
   let topOfKernelData = align(adtAddr + BigInt(adt.length));
   if (opts._dataEnd && opts._dataEnd > topOfKernelData) topOfKernelData = opts._dataEnd;
   m.loadBytes(adtAddr, adt);
-  buildBootArgs(m, bootArgsAddr, adtAddr, adt.length, topOfKernelData, pack);
+  buildBootArgs(m, bootArgsAddr, adtAddr, adt.length, topOfKernelData, pack, opts);
   const entryPhys = physBase + (entry - virtBase);
   m.regs[0] = bootArgsAddr;                  // X0 = boot_args, as iBoot leaves it
   m.pc = entryPhys;
@@ -557,6 +565,8 @@ function stageIBoot(m, bytes, parsed, log, pack = BUILTIN_PACK, opts = {}) {
   log("iBoot: jumping to kernel — entry virt 0x" + entry.toString(16) + " -> phys 0x" + entryPhys.toString(16) + ", X0 = boot_args");
   return { entryPhys, bootArgsAddr, adtAddr };
 }
+// iPhone 11 (N104) panel: 828x1792, 32 bpp, carved out at 0x9_0000_0000 just above the kernel's memSize.
+const FRAMEBUFFER_N104 = { base: 0x900000000, width: 828, height: 1792 };
 function bootKernel(m, bytes, log, pack = BUILTIN_PACK, opts = {}) {
   // H-CLOCK: the generic-timer rate is a pack constant (pack.timing.ticksPerInsn).
   // Set it before any stage runs — the kernel reads CNTVCT from the first instructions.
@@ -567,4 +577,4 @@ function bootKernel(m, bytes, log, pack = BUILTIN_PACK, opts = {}) {
   return stageIBoot(m, bytes, parsed, log, pack, opts);
 }
 
-if (typeof module !== "undefined") module.exports = { parseMachO, buildADT, buildBootArgs, bootKernel, stageBootROM, stageLLB, stageIBoot, KC_PHYS_BASE, KC_VIRT_BASE, BUILTIN_PACK };
+if (typeof module !== "undefined") module.exports = { parseMachO, buildADT, buildBootArgs, bootKernel, stageBootROM, stageLLB, stageIBoot, KC_PHYS_BASE, KC_VIRT_BASE, BUILTIN_PACK, FRAMEBUFFER_N104 };

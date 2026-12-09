@@ -104,6 +104,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   return {
     core: "wasm", exports: e,
     loadBytes, readMem, writeMem, readPhys, writePhys, sysregs, regs,
+    readBlock(addr, len) { const p = e.krnl_dump(i64(addr), len); return new Uint8Array(e.memory.buffer, p, len); },   // RAM view, valid until the next core call
     peekQuiet(addr, len) {                       // backdoor reads that never disturb the CPU state
       const out = new Uint8Array(len), s = e.krnl_status();
       for (let i = 0; i < len; i++) out[i] = Number(readMem(addr + BigInt(i), 1));

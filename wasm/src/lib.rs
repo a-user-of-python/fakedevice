@@ -338,6 +338,15 @@ impl Machine {
         h.mmio_write(addr, val, size)
     }
 
+    /// Copies RAM [addr, addr+out.len()) into `out` (unbacked pages read as zero). For the framebuffer view.
+    pub fn read_block(&mut self, addr: u64, out: &mut [u8]) {
+        let mut i = 0usize;
+        while i < out.len() {
+            let a = addr + i as u64; let off = (a & 0xFFF) as usize; let n = (4096 - off).min(out.len() - i);
+            match if Self::is_ram(a) { self.page(a, false) } else { None } { Some(p) => out[i..i + n].copy_from_slice(&p[off..off + n]), None => out[i..i + n].fill(0) }
+            i += n;
+        }
+    }
     pub fn read_phys<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> u64 {
         if !Self::is_ram(addr) { return self.mmio_read(h, addr, size); }
         let off = (addr & 0xFFF) as usize;

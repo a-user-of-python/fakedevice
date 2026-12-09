@@ -80,6 +80,8 @@ pub extern "C" fn krnl_sysreg_keys() -> u32 {
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
+/// Fills BUF with `len` bytes of RAM from `addr` and returns its pointer (read with krnl_buf_ptr / memory).
+#[no_mangle] pub extern "C" fn krnl_dump(addr: u64, len: u32) -> *const u8 { unsafe { BUF.clear(); BUF.resize(len as usize, 0); let mut b = std::mem::take(&mut BUF); m().read_block(addr, &mut b); BUF = b; BUF.as_ptr() } }
 #[no_mangle] pub extern "C" fn krnl_flush_tlb() { m().flush_tlb() }
 /// Scalar machine state by index (0 cur_el, 1 spsel, 2 sp_alt, 3 daif, 4 mmu_on, 5 in_gl,
 /// 6 irq_pin, 7 idle_skip, 8 exc_count, 9 async_count, 10 gxf_enters, 11 tpi, 12 icount).

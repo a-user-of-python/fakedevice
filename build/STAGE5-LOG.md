@@ -1039,3 +1039,14 @@ Result: "krnl11-sh: root shell on the console", `krnl11# ` at ic 3.30e9. Accepta
 `type`, /bin/df (all 7 volumes + both bind mounts), /usr/bin/vm_stat run as real iOS binaries.
 Open: /bin/ps prints only its header (no process rows); /sbin/mount did not return within 2e9 instructions.
 ## r61: ps -A hang bisect. Hypothesis: ps hangs reading its own proc args (KERN_PROCARGS2) for the running pid; predict 'ps -p 1' completes, 'ps -A -o pid' hangs only if args read hangs.
+## r62: framebuffer handover. Hypothesis: with boot_args.Video = 828x1792x32 at PA 0x9_0000_0000 (display=1), the kernel's video console (PE_init_platform -> initialize_screen) draws into it under -v: predict non-black pixels (verbose text or boot logo) within ~1e9 instructions, and boot reaches the krnl11# prompt unchanged.
+## r63: no serial=3. Hypothesis: serial=3 routes console ops to serial only; with BOOTARGS='-v debug=0xa' the verbose console draws text into the framebuffer: predict lit>0 by 8e8.
+## r64: v_display=0. PE_init picks kPETextMode when v_display==0 (fffffff008190974). Predict the kernel console text is drawn into the framebuffer (lit>0) by 8e8, with serial=3 kept.
+## r65: text console with BOOTARGS='-v debug=0xa' (no serial=3). r64 drew only the cursor; predict kernel log text rendered on the framebuffer.
+## r66: shell on the screen. Predict with no serial=3 the krnl11# prompt is drawn on the framebuffer by ~3.6e9, and a line typed on UART RX (ps) is echoed and run (PE_poll_input still reads the UART).
+- r62: v_display=1 -> kPEGraphicsMode, kernel never touched the framebuffer (graphics mode leaves iBoot's logo, which nobody drew).
+- r63: no serial=3, still v_display=1: nothing drawn, UART silent.
+- r64: v_display=0 -> PE_initialize_console(kPETextMode) (fffffff008190974): the kernel clears the screen and draws its text cursor; text stays on serial (serial=3).
+- r65: v_display=0, no serial=3: CONFIRMED. The kernel draws its verbose log on the framebuffer (docs/screen-verbose.png).
+- r66: screen console + typed '/bin/ps': at 4.8e9 the boot is still in launchd MKB_INIT. Per-line glyph drawing and scrolling slow the boot, so no prompt yet. Serial stays the default console.
+- r61 (ps -A bisect): the run produced no output twice; still open.

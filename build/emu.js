@@ -104,7 +104,9 @@ function createMachine(onUart, onLog, opts = {}) {
     const k = "0x" + addr.toString(16);
     mmioLog.set(k, (mmioLog.get(k) || 0) + 1);
   }
+  const watchReadPAs = [], watchReadLog = [];   // read watch (diagnostic): {lo, hi} -> {pc, lr, pa, size}
   function readPhys(addr, size) {
+    if (watchReadPAs.length !== 0) for (const w of watchReadPAs) if (addr < w.hi && addr + BigInt(size) > w.lo && watchReadLog.length < 512) watchReadLog.push({ pc: curInsnPc, lr: x[30], pa: addr, size });
     if (!isRam(addr)) return mmioRead(addr, size);
     const off = Number(addr & 0xFFFn);
     if (off + size <= 4096) {                       // fast path: within one page
@@ -2565,6 +2567,7 @@ function createMachine(onUart, onLog, opts = {}) {
     readWatchVAs, readWatchLog,
     addWatch(lo, hi) { watchVAs.push({ lo, hi }); },
     addWatchPA(lo, hi) { watchPAs.push({ lo, hi }); },
+    addReadWatchPA(lo, hi) { watchReadPAs.push({ lo, hi }); }, watchReadLog,
     addReadWatch(lo, hi) { readWatchVAs.push({ lo, hi }); },
     addBreakpoint(addr) { breakpoints.add((addr & M64).toString(16)); },
     clearBreakpoints() { breakpoints.clear(); },
