@@ -170,37 +170,32 @@ function wireMailbox(m, asc, pack, g, aic, log) {
   const st = { log: [], a2iCount: 0, i2aCount: 0 };
   const L = (...e) => { st.log.push(e); if (st.log.length > 4096) st.log.splice(0, 2048); };
   const ctrl = f => BigInt(Math.min(f.q.length, 15)) << 20n | (f.ovf ? 1n << 18n : 0n) | (f.q.length ? 0n : 1n << 17n) | (f.q.length >= DEPTH ? 1n << 16n : 0n) | f.en;
-  // IOP-side sources, one per mailbox-mask nibble k (mask bit 4k): 0 A2I empty, 1 A2I not empty, 2 I2A empty,
-  // 3 I2A not empty; they reach the core through the ASC's local AIC (build/agx_hw.js 'gfx-asc' block, mask set/clr
-  // +0xa00/+0xa80) as HW irq (cfg.iopMboxIrq + k). Its event register +0x81c (AIC v1 layout, the firmware decodes
-  // type 18:16 = 1 HW, number 9:0 <= 127 at image va 0x370d0) returns the first pending unmasked source and masks it;
-  // the firmware unmasks it again through +0xa80 after handling (0x37178).
-  const irqMap = (process.env.GFX_MBIRQ || cfg.iopMboxIrqs || '101,102,103,104').split(',').map(Number);
-  const ascLocal = g.hw && g.hw.blocks.find(b => b.name === 'gfx-asc');
-  // Edge-latched: a source latches when its condition becomes true (or is unmasked while true) and the latch is
-  // cleared when the AIC event read hands it out. A level source would re-enter at once: the firmware's handler for
-  // the inbox (r89) only reads the ctrl register and signals its mailbox thread (0x32ba4), never masks or drains.
-  const cond = k => [!a2i.q.length, a2i.q.length > 0, !i2a.q.length, i2a.q.length > 0][k] && !((mask >> BigInt(4 * k)) & 1n);
-  const latch = [false, false, false, false], prev = [false, false, false, false];
-  const sample = () => { for (let k = 0; k < 4; k++) { const c = !!cond(k); if (c && !prev[k]) latch[k] = true; prev[k] = c; } };
-  const level = k => latch[k];
-  const aicOn = n => !ascLocal || ascLocal.unmasked(n);
-  const nextEvent = () => { for (let k = 0; k < 4; k++) if (irqMap[k] >= 0 && level(k) && aicOn(irqMap[k])) return irqMap[k]; return -1; };
+  // IOP-side interrupt: the ASC's local interrupt controller (build/agx_hw.js 'gfx-asc' block) reports mailbox events
+  // through its event register +0x81c as type 4 (bits 18:16; the firmware's dispatcher at image va 0x36dbc treats
+  // type 4 apart from HW irqs, type 1, and does not unmask it through +0xa80). Number n selects the source, each with a
+  // bit in the mailbox mask (set +0x100 / clear +0x104); found by delivering each n with the firmware waiting (r89):
+  //   n 0: A2I not empty, mask bit 4  (the firmware drains the inbox, then clears mask 0x10 again)
+  //   n 1: A2I empty,     mask bit 0  (unexpected for it: it sets mask 0x1)
+  //   n 2: I2A not full,  mask bit 12 (its send path clears 0x1000 while the outbox is full)
+  //   n 3: I2A empty,     mask bit 8  (unexpected: it sets mask 0x100)
+  // Reading the event masks the source it returns (as the AP's AIC does), so a level source cannot re-enter before
+  // the firmware has run its handler; the firmware unmasks it when done.
+  const SRC = [[0x10n, () => a2i.q.length > 0], [0x1n, () => !a2i.q.length], [0x1000n, () => i2a.q.length < DEPTH], [0x100n, () => !i2a.q.length]];
+  const nextEvent = () => { for (let n = 0; n < 4; n++) if (!(mask & SRC[n][0]) && SRC[n][1]()) return n; return -1; };
   const update = () => {
-    sample();
     if (aic && irq !== undefined) aic.raise(irq, i2a.q.length ? 1 : 0);
     m.setCoprocIrq(nextEvent() >= 0);
   };
+  const ascLocal = g.hw && g.hw.blocks.find(b => b.name === 'gfx-asc');
   if (ascLocal) {
-    const rd = ascLocal.rd.bind(ascLocal), wr = ascLocal.wr.bind(ascLocal);
+    const rd = ascLocal.rd.bind(ascLocal);
     ascLocal.rd = (off, sz) => {
       if (off !== 0x81c) return rd(off, sz);
-      const n = nextEvent(); if (n < 0) return 0n;
-      ascLocal.mask[n >> 5] |= 1n << BigInt(n & 31); latch[irqMap.indexOf(n)] = false; update(); L('iop-irq', n);
-      return (1n << 16n) | BigInt(n);
+      const n = nextEvent(); if (n < 0) return rd(off, sz);
+      mask |= SRC[n][0]; update(); L('iop-event', n);
+      return (4n << 16n) | BigInt(n);
     };
-    ascLocal.wr = (off, v, sz) => { wr(off, v, sz); if (off >= 0xa00 && off < 0xa90) update(); };
-  }
+  } else log('gfx coproc: no gfx-asc local block; the firmware gets no mailbox interrupts');
   const push = (f, hi, who) => { if (f.q.length >= DEPTH) { f.ovf = true; L(who, 'overflow'); return; } f.q.push([f.lo, hi]); L(who, f.lo.toString(16), hi.toString(16)); update(); };
   const pop = (f, rec) => { const e = f.q[0]; if (!e) return [0n, 0n]; if (rec) { f.q.shift(); update(); } return e; };
   // AP side (replaces the scripted model's registers on these offsets; the rest of the window stays as it was).

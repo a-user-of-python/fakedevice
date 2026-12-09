@@ -1213,6 +1213,14 @@ r89 GFX_ONLY result: confirmed. The firmware reads EMPTY, unmasks, pushes HELLO 
 (AP-side ctrl 0x810c reads count 1) and sits in WFI. The IOP-side device is first in the coprocessor map so it
 shadows the agx_hw.js EMPTY stand-in.
 
+## r89: PMP shared-buffer descriptor tables
+r87 did not fix the panic: IOMFB's bw_req BIRQ -> ApplePMGR 0x880cc40 -> ApplePMP cmd 16 -> PMP cmd 10 (0x90951bc).
+0x90959e4 rejects it before sending: index 0 is not below the counts [196]/[216], which ApplePMP 0x9094b40 counts from
+name tables in the INIT_MEMORY buffer at +0x4000 that the firmware fills. On failure 0x880cdc4 releases the two
+IODeviceMemory outs but leaves the pointers in IOMFB's out slots -> use-after-free -> null vtable at 0x81012a4.
+Model now writes one CHOSEN-labelled group and entry at INIT_MEMORY (via dart-pmp). Prediction: cmd 10 goes out
+(type 2 on ep 32), the r87 reply satisfies it, no panic at 0x81012a4.
+
 ## r88 (IOUAT) result: properties in place; AGX never reaches IOUAT (blocked earlier, two separate issues)
 Pack: sgx gfx-shared-region-base / ttbat-phys-addr-base / gfx-handoff-base and the three GUAT pmap-io-ranges entries
 are in (committed in 63f5672). Boot with them reaches launchd (disp0 renamed, scratch only), no regression.

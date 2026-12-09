@@ -4613,7 +4613,21 @@
       "ep": 32,
       "readyWord": 0,
       "readyDelay": 2000000,
-      "note": "ApplePMP bring-up words played by the model: READY (type 0 sub 0, config word 0) on endpoint 32 once the AP sets its power state; INIT_MEMORY (sub 1) is answered with INIT_MEMORY_ACK (sub 2). Endpoint and config word are chosen (no firmware to copy); see pmpApp in devices.js."
+      "note": "ApplePMP bring-up words played by the model: READY (type 0 sub 0, config word 0) on endpoint 32 once the AP sets its power state; INIT_MEMORY (sub 1) is answered with INIT_MEMORY_ACK (sub 2). Endpoint and config word are chosen (no firmware to copy); see pmpApp in devices.js.",
+      "tables": {
+        "groups": [
+          {
+            "name": "pmp0",
+            "subs": [
+              "bw0"
+            ]
+          }
+        ],
+        "entries": [
+          "pmp-ep0"
+        ],
+        "note": "CHOSEN model labels (not Apple data). ApplePMP counts non-empty names in the shared-buffer tables at +0x4000 (4x44-byte groups, then 32x24-byte entries at +0xb0) and bounds command indexes by those counts (0x9094b40, 0x90959e4). One of each lets index-0 commands (e.g. IOMFB bw_req BIRQ -> cmd 10) go out."
+      }
     }
   },
   "smcModel": {

@@ -216,12 +216,12 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
 // bit 11 flag), sub 1 INIT_MEMORY (AP -> IOP; bits 47:0 = buffer IOVA), sub 2 INIT_MEMORY_ACK (IOP -> AP; requires
 // the READY state). ApplePMP publishes its pmp_control function only after the ack, and PMGR's power-gate path
 // (function-pmp_control) sleeps until then. The model sends READY once the AP has set its power state.
-function pmpApp(cfg, lg) {
+function pmpApp(cfg, lg, m) {
   const ep = BigInt(cfg.ep ?? 0x20), ready = BigInt(cfg.readyWord ?? 0);
   const fn = (msg, e, push) => {
     lg.push(['a2i', msg.toString(16), Number(e)]);
     const type = (msg >> 52n) & 0xFn, sub = (msg >> 48n) & 0xFn;
-    if (e === ep && type === 0n && sub === 1n) { push(2n << 48n, ep); lg.push(['i2a', (2n << 48n).toString(16), Number(ep)]); }
+    if (e === ep && type === 0n && sub === 1n) { writeTables(msg & 0xFFFFFFFFFFFFn); push(2n << 48n, ep); lg.push(['i2a', (2n << 48n).toString(16), Number(ep)]); }
     // type 2 = command (ApplePMP 0x9095ab4): bits 51:44 cmd, 43:40 slot, 39:32 id, 31:16 / 15:0 args.
     // The kernel accepts a reply whose cmd field is cmd+1 with slot and id echoed, low 16 bits non-zero
     // (status), and for cmd 10 bits 31:16 non-zero too (0x9095b70..0x9095be0). Args are echoed, status 1.
@@ -233,6 +233,28 @@ function pmpApp(cfg, lg) {
       push(r, e); lg.push(['i2a', r.toString(16), Number(e)]);
     }
   };
+  // ApplePMP (0x9094b40) reads two descriptor tables the firmware leaves in the shared buffer at +0x4000:
+  // 4 x 44-byte entries (name at +0, three 12-byte sub-entries at +8) then 32 x 24-byte entries at +0xb0.
+  // A non-empty name counts the entry; commands address entry indexes (0x9095a10/0x9095a24 bounds), so with
+  // none every command fails. Names come from the pack (cfg.tables, CHOSEN labels, not Apple data).
+  function writeTables(iova) {
+    const t = cfg.tables; if (!t || !m) return;
+    const pa = dartPA(iova + 0x4000n); if (pa === null) { lg.push(['tables-no-dart', iova.toString(16)]); return; }
+    const put = (a, str, max) => { for (let i = 0; i < max; i++) m.writePhys(a + BigInt(i), BigInt(i < str.length ? str.charCodeAt(i) : 0), 1); };
+    (t.groups || []).slice(0, 4).forEach((g, i) => { const b = pa + BigInt(i * 44); put(b, g.name, 8); (g.subs || []).slice(0, 3).forEach((n, j) => put(b + 8n + BigInt(j * 12), n, 12)); });
+    (t.entries || []).slice(0, 32).forEach((n, i) => put(pa + 0xb0n + BigInt(i * 24), n, 24));
+    lg.push(['tables', pa.toString(16)]);
+  }
+  // dart-pmp (t8020 layout): SID 0 TTBR at +0x200, or +0 as in the SEP model; (PA >> 12) | valid bit 31.
+  function dartPA(iova) {
+    const d = m.dev && (m.dev['dart-pmp#0']); if (!d) return null;
+    let ttbr = BigInt(d.regs.get(0x200) || 0n); if (!(ttbr & 0x80000000n)) ttbr = BigInt(d.regs.get(0) || 0n);
+    if (!(ttbr & 0x80000000n)) return null;
+    const l1 = (ttbr & 0x7ffffffn) << 12n;
+    const e1 = m.readPhys(l1 + ((iova >> 25n) & 0x7ffn) * 8n, 8); if (!(e1 & 1n)) return null;
+    const e2 = m.readPhys((e1 & 0xFFFFFFC000n) + ((iova >> 14n) & 0x7ffn) * 8n, 8); if (!(e2 & 1n)) return null;
+    return (e2 & 0xFFFFFFC000n) | (iova & 0x3fffn);
+  }
   let sent = false;
   fn.onApPwr = (push, pushLater) => { if (sent) return; sent = true; pushLater(ready, ep, cfg.readyDelay ?? 2000000); lg.push(['i2a-later', ready.toString(16), Number(ep)]); };
   return fn;
@@ -933,7 +955,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const o = Object.assign({}, cfg);
     if (key === 'sio' && cfg.asio) o.onApp = sioApp();
     if (key === 'sep' && cfg.os) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepOS(cfg.os, lg, m, pack); o.onEnable = o.onApp.onEnable; o.appLog = lg; }
-    if (key === 'pmp' && cfg.pmpApp) { const lg = []; const a = pmpApp(cfg.pmpApp, lg); o.onApp = a; o.onApPwr = a.onApPwr; o.appLog = lg; }
+    if (key === 'pmp' && cfg.pmpApp) { const lg = []; const a = pmpApp(cfg.pmpApp, lg, m); o.onApp = a; o.onApPwr = a.onApPwr; o.appLog = lg; }
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
     out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;
