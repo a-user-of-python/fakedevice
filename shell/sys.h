@@ -7,7 +7,8 @@ typedef unsigned long size_t; typedef long ssize_t; typedef long intptr_t;
 #if defined(__APPLE__) || defined(KSH_DARWIN)
 enum { SYS_exit = 1, SYS_fork = 2, SYS_read = 3, SYS_write = 4, SYS_open = 5, SYS_close = 6, SYS_wait4 = 7,
        SYS_chdir = 12, SYS_getpid = 20, SYS_kill = 37, SYS_pipe = 42, SYS_ioctl = 54, SYS_execve = 59,
-       SYS_dup2 = 90, SYS_fcntl = 92, SYS_sigaction = 46, SYS_getdirentries64 = 344, SYS_access = 33, SYS_stat64 = 338 };
+       SYS_dup2 = 90, SYS_fcntl = 92, SYS_sigaction = 46, SYS_getdirentries64 = 344, SYS_access = 33, SYS_stat64 = 338, SYS_setsid = 147 };
+#define TTY_SCTTY 0x20007461UL   /* TIOCSCTTY */
 enum { O_RDONLY = 0, O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_APPEND = 8, O_DIRECTORY = 0x100000 };
 enum { F_GETPATH = 50, SIG_INT = 2, SIG_QUIT = 3 };
 #define TTY_GET 0x40487413   /* TIOCGETA */
@@ -33,7 +34,8 @@ static long sys_readdir(int fd, char *buf, size_t n) { long base = 0; return sc(
 #else  /* Linux x86-64, host tests */
 enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_stat64 = 4, SYS_access = 21, SYS_pipe = 22,
        SYS_dup2 = 33, SYS_getpid = 39, SYS_fork = 57, SYS_execve = 59, SYS_exit = 60, SYS_wait4 = 61, SYS_kill = 62,
-       SYS_fcntl = 72, SYS_chdir = 80, SYS_getcwd_ = 79, SYS_ioctl = 16, SYS_rt_sigaction = 13, SYS_getdents64 = 217 };
+       SYS_fcntl = 72, SYS_chdir = 80, SYS_getcwd_ = 79, SYS_ioctl = 16, SYS_rt_sigaction = 13, SYS_getdents64 = 217, SYS_setsid = 112 };
+#define TTY_SCTTY 0x540EUL       /* TIOCSCTTY */
 enum { O_RDONLY = 0, O_WRONLY = 1, O_CREAT = 0x40, O_TRUNC = 0x200, O_APPEND = 0x400, O_DIRECTORY = 0x10000 };
 enum { SIG_INT = 2, SIG_QUIT = 3 };
 #define TTY_GET 0x5401       /* TCGETS */

@@ -15,12 +15,13 @@ const OUT = process.env.UARTOUT || path.join(root, 'runs/ksh-transcript.txt');
 const cap = Number(process.argv[2] || 6e9);
 const ACCEPT = [
   'type df ps vm_stat mount ls echo',
-  '/bin/df', '/bin/ps', '/usr/bin/vm_stat', '/sbin/mount',
+  '/bin/df', '/bin/ps', '/bin/ps -A', '/usr/bin/vm_stat', '/sbin/mount',
   'ls /nonexistent; echo exit=$?',
   '/bin/ps -Z; echo exit=$?',
   '/bin/ps | cat',
   'echo krnl11 > /private/var/krnl11/persist.txt; cat /private/var/krnl11/persist.txt',
 ];
+if (process.env.KSH_CMDS) ACCEPT.splice(0, ACCEPT.length, ...process.env.KSH_CMDS.split(';;'));   // custom command set
 const alive = () => m.status === 'ready' || m.__hostStopped || m.status === 'wfi';
 const until = (re, limit) => { while (m.icount < limit && !re.test(uart) && alive()) m.run(2e6); return re.test(uart); };
 const save = () => { fs.mkdirSync(path.dirname(OUT), { recursive: true }); fs.writeFileSync(OUT, uart); };
@@ -35,6 +36,6 @@ for (const cmd of ACCEPT) {
   const mark = (uart.match(/krnl11# /g) || []).length;
   m.queueUartRx(cmd + '\r');
   const re = new RegExp('(krnl11# [\\s\\S]*){' + (mark + 1) + '}');
-  if (!until(re, m.icount + 2e9)) { console.log('no prompt after: ' + cmd); break; }
+  if (!until(re, m.icount + 5e9)) { console.log('no prompt after: ' + cmd); break; }
 }
 save(); console.log(uart.slice(uart.indexOf('krnl11# '))); console.log('transcript -> ' + OUT);
