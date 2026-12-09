@@ -142,6 +142,8 @@ pub struct Machine {
     pub(crate) code_epoch: u32,
     /// Block JIT (wasm only; set through state 15). Freed function-table slots are reused.
     pub jit_on: bool,
+    /// Set by a compiled page's interpreter fallback (jit_safe): 1 stop the run, 2 return to the run loop.
+    pub(crate) jit_exit: u8,
     pub(crate) jit_free: Vec<u32>,
     pub(crate) regions: Box<[fast::Region]>,
     pub(crate) blocks: Box<[fast::Blk]>,
@@ -238,7 +240,7 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }

@@ -46,6 +46,7 @@ fn d(op: u8, insn: u32) -> D { D { op, a: (insn & 31) as u8, b: ((insn >> 5) & 3
 /// Decodes the forms the fast path handles; anything else is SLOW. Only words that neither
 /// sys_insn nor simd claim are given a fast op (bit 26 clear for loads/stores, no 0xD5xx).
 pub(crate) fn decode_pub(insn: u32) -> D { decode(insn) }
+pub(crate) fn sext9(v: u32) -> u64 { (((v as i64) << 55) >> 55) as u64 }
 
 fn decode(insn: u32) -> D {
     let x = slots(decode_raw(insn));
@@ -460,20 +461,17 @@ impl Machine {
     /// Returns (instructions executed, keep running).
     #[inline(always)]
     pub(crate) fn run_block<H: Host>(&mut self, h: &mut H, budget: u64) -> Option<(u64, bool)> {
-        let b = self.block_at()?;
-        #[cfg(feature = "prof")] crate::prof::ev(0);
         // icount at which a timer FIQ could become due: stop before reaching it.
         let lim = if self.daif & 0x40 != 0 || self.fire_at_vt == f64::INFINITY { u64::MAX } else { self.fiq_icount_limit() };
         let irq_live = self.daif & 0x80 == 0;
         let checks = lim != u64::MAX || irq_live;
         let (daif0, fat0) = (self.daif, self.fire_at_vt.to_bits());
         #[cfg(feature = "prof")] if checks { crate::prof::ev(6); }
-        let mut bp: *mut Blk = b;
-        let mut b = unsafe { &*bp };
         let mut n = 0u64;
         self.in_step = true;
         loop {
-            // Compiled page (jit.rs): runs as far as it can; k == 0 means it could not even start.
+            // Compiled page (jit.rs) first: runs as far as it can; k == 0 means it could not even start.
+            // Only when no page covers the PC is an interpreter block looked up (or built).
             if self.jit_on && !(irq_live && self.irq_pin) {
                 let jb = (budget - n).min(lim.saturating_sub(self.icount)).min(u32::MAX as u64) as u32;
                 if jb > 0 {
@@ -482,15 +480,26 @@ impl Machine {
                         let k = crate::jit::call(f, self as *mut Machine, jb) as u64;
                         #[cfg(feature = "prof")] unsafe { crate::prof::EV[11] += k; }
                         if k == 0 { self.region_missed(); }
+                        if self.jit_exit != 0 {
+                            let keep = self.jit_exit == 2; self.jit_exit = 0; self.in_step = false;
+                            return Some((n + k, keep));
+                        }
                         if k > 0 {
                             n += k;
                             if n >= budget || self.idle_pc == Some(self.pc) { break; }
-                            if checks && (self.icount >= lim || (irq_live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0) { break; }
-                            match self.block_at() { Some(nb) => { bp = nb; b = unsafe { &*bp }; continue; } None => break }
+                            // A page runs system words (MSR DAIF, timer writes) through jit_safe; the interpreter
+                            // always returns to the run loop after one, so stop chaining whenever DAIF or the timer
+                            // changed, checks or not.
+                            if self.daif != daif0 || self.fire_at_vt.to_bits() != fat0 { break; }
+                            if checks && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
+                            continue;
                         }
                     }
                 }
             }
+            let Some(bp) = self.block_at() else { break };
+            #[cfg(feature = "prof")] crate::prof::ev(0);
+            let b = unsafe { &*bp };
             let len = (b.len as u64).min(budget - n) as usize;
             let mut done = 0usize;
             for j in 0..len {
@@ -525,10 +534,9 @@ impl Machine {
             // (either would change irq_live / lim, which are computed once per run_block).
             if checks && (self.icount >= lim || (irq_live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0) { break; }
             if checks { self.pc_ring[self.pc_ring_idx] = self.pc; self.pc_ring_idx = (self.pc_ring_idx + 1) & 63; }
-            match self.block_at() { Some(nb) => { #[cfg(feature = "prof")] crate::prof::ev(0); bp = nb; b = unsafe { &*bp } }, None => break }
         }
         self.in_step = false;
-        Some((n, true))
+        if n == 0 { None } else { Some((n, true)) }
     }
 
     /// Smallest icount c with (c + idle_skip) as f64 >= fire_at_vt (exactly as vt() compares).
@@ -583,7 +591,7 @@ pub(crate) fn jit_kind(x: &D) -> JitOp {
     }
 }
 /// Block entries into a page before the page is compiled.
-pub(crate) const JIT_THRESHOLD: u32 = 64;
+pub(crate) const JIT_THRESHOLD: u32 = 512;
 pub(crate) const RN: usize = 8192;
 /// A compiled code page. Keyed by the page's fetch tag, the host page it was compiled from (so a
 /// remapped VA never runs stale code; TLB flushes alone do not retire it), the code epoch and the
@@ -593,6 +601,25 @@ pub(crate) struct Region { tag: u64, host: usize, cep: u32, idle: Option<u64>, h
 pub(crate) const REGION_EMPTY: Region = Region { tag: u64::MAX, host: 0, cep: 0, idle: None, hits: 0, func: 0, misses: 0, gen: 0 };
 
 impl Machine {
+    /// A compiled page's fallback for a word it does not emit natively: runs it in the interpreter
+    /// (exactly as run_block runs a SAFE record; the page has stored the PC and flushed icount).
+    /// Returns 1 if the page may go on with the next word: it fell through, nothing the run loop or
+    /// run_block would act on changed (status, DAIF, timer, IRQ pin, memory or code epoch).
+    /// Otherwise 0: the page leaves with pc = self.pc, and jit_exit says whether run_block must return.
+    pub(crate) fn jit_safe<H: Host>(&mut self, h: &mut H, insn: u32) -> u32 {
+        let pc = self.pc;
+        let (daif0, fat0, ep0, cep0) = (self.daif, self.fire_at_vt.to_bits(), self.mem_epoch, self.code_epoch);
+        match self.exec_r(h, insn) {
+            Ok(true) => {}
+            Ok(false) => { self.jit_exit = 1; return 0; }
+            Err(e) => { self.jit_exit = if self.finish_pub(Err(e), pc) { 2 } else { 1 }; return 0; }
+        }
+        if self.status != crate::Status::Ready { self.jit_exit = 2; return 0; }
+        if self.pc != pc.wrapping_add(4) { self.jit_exit = 2; return 0; }
+        if self.daif != daif0 || self.fire_at_vt.to_bits() != fat0 || self.mem_epoch != ep0 || self.code_epoch != cep0
+            || (self.irq_pin && self.daif & 0x80 == 0) { return 0; }
+        1
+    }
     /// The compiled page for the current PC, compiling it once it is hot.
     #[inline(always)]
     fn region_for<H: Host>(&mut self, h: &mut H) -> Option<u32> {
@@ -639,6 +666,16 @@ impl Machine {
         }
         pcs.sort_unstable(); pcs.dedup();
         if pcs.is_empty() { return None; }
+        // A block stops before a SLOW word (system instructions), so those are never listed; the page
+        // runs them through jit_safe, so list each one that directly follows a listed word.
+        let mut extra = Vec::new();
+        for &p in pcs.iter() {
+            let q = p.wrapping_add(4);
+            if q & !0xFFF != page || pcs.binary_search(&q).is_ok() || Some(q) == self.idle_pc { continue; }
+            let w = unsafe { crate::load_n((host as *const u8).add((q & 0xFFF) as usize), 4) } as u32;
+            if decode(w).op == SLOW { extra.push(q); }
+        }
+        if !extra.is_empty() { pcs.extend(extra); pcs.sort_unstable(); pcs.dedup(); }
         let bytes = crate::jit::compile_page(self, page, tag, host as *const u8, self.idle_pc, &pcs);
         let reuse = self.jit_free.pop().unwrap_or(0);
         let idx = h.jit(&bytes, reuse);

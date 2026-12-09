@@ -43,6 +43,8 @@ pub extern "C" fn krnl_buf(len: u32) -> *mut u8 { unsafe { BUF.clear(); BUF.resi
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BUF); m().load_bytes(addr, &b); } }
+/// Interpreter fallback for compiled pages (called through the function table; see jit.rs).
+#[no_mangle] pub extern "C" fn krnl_jit_safe(mp: *mut Machine, insn: u32) -> u32 { unsafe { (*mp).jit_safe(&mut JsHost, insn) } }
 #[no_mangle] pub extern "C" fn krnl_run(max: u64) -> u32 { m().run(&mut JsHost, max) as u32 }
 #[no_mangle] pub extern "C" fn krnl_exec(insn: u32) -> u32 { m().exec(&mut JsHost, insn) as u32 }
 #[no_mangle] pub extern "C" fn krnl_status() -> u32 { m().status as u32 }
