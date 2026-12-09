@@ -1277,6 +1277,41 @@ Score 0x…9323470 needs gen, cfg@12, cfg@32 non-zero, then matches {gen, rev, c
 (CHOSEN: one fragment unit per core as on M1), ID_CLUSTERS[19:12] = 1 (1 cluster). Other fields stay 0 (no basis).
 Hypothesis: with iopModel.windowResets['sgx#1'] holding those values the score is non-zero, probe returns the
 driver, start() 0x…92fdb40 runs and reaches AGXUATMux::create 0x…9316608 and IOUAT 0x…8164714.
+r91 result: confirmed. sgx#1 reads 0x03001000/0x404/0/0/0x1000; score 0x2710; probe returns the driver (ic 0.7715e9),
+start() 0x…92fdb40 runs (0.7716e9), AGXUATMux::create 0x…9316608 (0.872e9) and IOUAT 0x…8164714 (0.872e9) are hit.
+
+## r92: AGX start -> RTBuddy: kernel data abort at 0x…97fc510 (far 0)
+Finding: start -> 0x…934a0c0 -> 0x…930f14c ([acc+928] firmware object, vfunc +192 = 0x…93377e0) -> RTBuddy vfunc
++1352 = 0x…97fc3ac(rtb, [fw+3360]). [fw+3360] is NULL: its only writer 0x…9337a1c (in 0x…9337970, which copies a
+caller-supplied firmware image into a new buffer) has no caller anywhere in the kernelcache (no bl/b, adr/adrp+add
+or chained-fixup pointer to it). 0x…97fc3ac skips the image path entirely when 0x…83aee84 returns true: byte
++0x2168 of the RTBuddy state, set at 0x…83a6644 from provider->getProperty("pre-loaded") != NULL. The template ADT
+has no pre-loaded on iop-gfx-nub (only the 4-byte placeholder on iop-smc-nub, which iBoot fills); gfx-asc's nub has
+no-firmware-service, and our coproc.js loads the firmware the way iBoot preloads it. So the kernel's only working
+configuration for this GPU is pre-loaded present: iBoot adds it when it preloads the GFX firmware.
+Hypothesis: iop-gfx-nub 'pre-loaded' (CHOSEN, iBoot-added, value 1 as 4 bytes like the smc placeholder) skips the
+image path; start continues into RTBuddy boot, writes RUN to gfx-asc+0x44, and with GFX_MBOX=1 reads the HELLO.
+r92 result: partly. pre-loaded removes the AGX-start NULL path, but RTBuddy(GFX) now panics earlier (ic ~0.68e9):
+"_attemptFirmwareLoad():336: REQUIRE failed: result == kIOReturnSuccess". Its pre-loaded branch 0x…83a7254 needs
+state+0x2158, filled at 0x…83a692c from the nub's "segment-ranges"/"segment-names" (0x…83ab18c, 32-byte entries
+{phys, remap, iova, u32 size, u32 flags}) or else "region-base"/"region-size" (0x…83ab548); absent -> 0xe00002f0.
+In the template ADT these are on every preloaded IOP nub (smc, pmp, aop; ans has zero placeholders) and none on
+iop-gfx-nub, so iBoot adds them with the preload.
+Hypothesis: iop-gfx-nub region-base = gfxCoproc.carveBase 0x910000000, region-size = carveSize 0x2000000 (CHOSEN,
+the carveout coproc.js loads the firmware into) lets _attemptFirmwareLoad succeed; RTBuddy(GFX) boots the IOP (RUN
+write to gfx-asc+0x44) and, with GFX_MBOX=1, sees the firmware's HELLO.
+r92b result: confirmed. With region-base/size RTBuddy(GFX) "Resuming...", the AP writes RUN (0x10) to gfx-asc+0x44
+and the real-mailbox handshake runs: I2A HELLO 0x0010_0000_000b_000b -> A2I 0x0020_0000_000b_000b (HELLO_REPLY,
+v11) -> EPMAP 0x0080_0000_0000_0003 / ack -> A2I 0x0050_0001_0000_0002 (STARTEP ep1) -> EPMAP LAST
+0x0088_0001_0000_0003 / ack -> firmware's first ep1 (crashlog) message 0x0010_2000_0000_0000. The AP reads it but
+does not answer: its buffer path goes through mapper-gfx-asc (AGXArmFirmwareMapper), which waits for the
+accelerator handle and panics after 20 s guest time ("Timed out waiting for AGXArmFirmwareMapper accelerator
+handle", 0x…93222a0: IOLockSleepDeadline 20 x NSEC_PER_SEC). Meanwhile AGX start is still running (it is in
+IOReporter/GPU-stats setup at 0x…935bbd8, not blocked), so this is the guest-clock rate: at timing.ticksPerInsn 4
+(6M instructions per guest second) 20 s is ~120M instructions, less than AGX start needs before it publishes the
+handle.
+Hypothesis (scratch only, no pack change yet): ticksPerInsn 1 (24M instr/s) gives AGX start enough instructions to
+publish the accelerator handle; the mapper wait returns and RTBuddy answers the crashlog request.
 ## speed (stage 5 perf agent): profile + interpreter fast path
 Measured on a frozen worktree at 35bb07e (so device-model commits landing meanwhile do not move the numbers), speed.cjs 1.2e9,
 interpreter, UART hash 77f4115f0a72 unchanged by every core change below. The host is shared and noisy (+-10% run to run).
