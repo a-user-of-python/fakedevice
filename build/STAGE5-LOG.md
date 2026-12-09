@@ -1384,3 +1384,17 @@ instruction than on a 6-core A13 (4 ticks/insn = 6M insn per guest second). The 
 per instruction (wasm state 16; pack.timing.tickDiv; env TPI/TPD for experiments). Prediction: with GFX_MBOX=1,
 TPI=1 TPD=4 (96M insn/guest s, 20 s = 1.9e9 insn) the mapper gets the accelerator handle before timing out and the
 crashlog buffer request is answered; boot still reaches krnl11# (later in icount because timed waits are longer).
+## speed (stage 5 JIT agent): JIT lockstep + recompile storm fix
+- New build/lockstep_jit.cjs: the WASM core with the page JIT vs the same core interpreting, compared every 100k
+  instructions (icount, pc, sp, nzcv, daif, X regs, UART). On the kb overlay it is clean to 1.3e9, and plain runTo
+  UART hashes match (b0ab888e002f on HEAD, both cores). The earlier 15057-vs-15066 char difference no longer reproduces.
+- The JIT's slowness was a recompile storm: any write to any code page bumped the global code_epoch and retired
+  every compiled page (58.8k compiles, 840 MB of wasm to 1.2e9; 14.0 MIPS). Code pages now carry a per-page
+  generation; a region whose own page was not written is revalidated (5.3k compiles, 43.7 MIPS). Of those, 4.1k
+  were entry-point-miss recompiles; capping those at 2 per page gives 3.5k compiles (0.9 s compile) and 48.6 MIPS.
+- A/B on the frozen worktree 7c06e12 (devices fixed), 1.2e9, back to back on a busy host, UART hash 0ae003b111f9 on
+  every run: interpreter old 71.1/68.4, new 66.8/72.6 MIPS (unchanged); JIT old 46.2, new 52.0 MIPS.
+- The JIT stays opt-in (KJIT=1). With compile time now under 1 s of 23 s, the compiled code itself runs no faster than
+  the interpreter's predecoded blocks: guest state lives in Machine memory and every instruction is a br_table entry.
+  Getting past the interpreter needs the trace redesign (registers in locals, batched modules, chained traces), which
+  is not done here. ksh_boot with the kb overlay still reaches krnl11#.
