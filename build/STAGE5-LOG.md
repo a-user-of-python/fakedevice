@@ -981,3 +981,10 @@ Remaining framing-only command was tag 27 (fetch event, sender 0x…906c0f0 -> c
 "no event" (flags 0, bag -1). Unchanged after it: panic "initproc exited -- exit reason namespace 2 subcode 0xb"
 = launchd killed by SIGSEGV ~790M instructions after the cache handoff. Next: the faulting EL0 pc
 (tools/el0_faults_w.cjs).
+## r53 — effaceable: Dkey and EMF! lockers
+Hypothesis: a real effaceable area carries, besides BAG1, the class-D key locker ('Dkey', 40-byte RFC 3394 wrap)
+and the media key locker ('EMF!', u32 length + key). Lockers the kext does not ask for are skipped by type id, so
+adding them must not change the "found current generation, 1" path; the BAG1 key is reused so systembag.kb still opens.
+Change: author_effaceable.py writes BAG1, Dkey (wrapped under the SEP model's device-bound key), EMF!, DONE; all keys
+persist in the git-ignored key file. Generation bumps on save are the kext's own writes to the writable ns6 media.
+Prediction: same console up to MKB_INIT as r52.

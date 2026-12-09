@@ -24,8 +24,19 @@ def locker(tid, data): return struct.pack('<HHI', 0x4c6b, len(data), tid) + data
 if keyout and os.path.exists(keyout):   # reuse: the keybag authored from this key must keep opening
     kv = dict(l.split() for l in open(keyout) if l.strip()); iv, key = bytes.fromhex(kv['iv']), bytes.fromhex(kv['key'])
 else:
-    iv, key = os.urandom(16), os.urandom(32)
-area = locker(fourcc('BAG1'), struct.pack('<I', fourcc('BAG1')) + iv + key) + locker(fourcc('DONE'), b'')
+    kv = {}; iv, key = os.urandom(16), os.urandom(32)
+# Dkey: class-D (NSFileProtectionNone) key, RFC 3394-wrapped under the SEP model's device-bound key-835
+# equivalent; EMF!: the Data-volume media key, u32 length + key. Both persist with BAG1 in the key file.
+dkey = bytes.fromhex(kv['dkey']) if 'dkey' in kv else os.urandom(32)
+emf = bytes.fromhex(kv['emf']) if 'emf' in kv else os.urandom(32)
+from hashlib import sha256
+from cryptography.hazmat.primitives.keywrap import aes_key_wrap
+DEVKEY = sha256(b'krnl11 sepOS model device key v1').digest()
+k835 = sha256(DEVKEY + b'key835').digest()
+area = (locker(fourcc('BAG1'), struct.pack('<I', fourcc('BAG1')) + iv + key)
+        + locker(fourcc('Dkey'), aes_key_wrap(k835, dkey))
+        + locker(fourcc('EMF!'), struct.pack('<I', len(emf)) + emf)
+        + locker(fourcc('DONE'), b''))
 area = area.ljust(960, b'\0')
 
 def copy(gen):
@@ -50,6 +61,6 @@ if os.path.exists(out):
 recs[6 * NSK + 0] = unit
 with open(out, 'wb') as f:
     for k in sorted(recs): f.write(struct.pack('<Q', k) + recs[k])
-if keyout and not os.path.exists(keyout):
-    open(keyout, 'w').write(f'iv {iv.hex()}\nkey {key.hex()}\n')
-print('effaceable ns6 written to', out, '(gen 1, lockers: BAG1, DONE)')
+if keyout:
+    open(keyout, 'w').write(f'iv {iv.hex()}\nkey {key.hex()}\ndkey {dkey.hex()}\nemf {emf.hex()}\n')
+print('effaceable ns6 written to', out, '(gen 1, lockers: BAG1, Dkey, EMF!, DONE)')
