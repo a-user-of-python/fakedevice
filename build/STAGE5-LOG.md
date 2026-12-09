@@ -1234,3 +1234,26 @@ stays armed while the clock passes it (ic 0.9e9 / 1.2e9 / 1.5e9: thread struct u
 create 0x…8166004) never run. Next: why that thread's wait timer never fires (timer queue of another CPU? lost
 CNTV deadline?) -- a scheduler/timer issue, not a GPU one.
 Also noted: wbp breakpoints at pure return sites (e.g. 0x…93246c4) look unreliable; prefer branch targets.
+
+## r90: AGX probe "stuck in IODelay" -- environment check
+Finding: the timer is not at fault. In the disp0-renamed boot the kernel panics at ic 0.7545e9, right at the IODelay
+deadline: "ApplePMP: _messageHandler:329 REQUIRE failed: _pmCommandPending[domain]" (CPU then spins in the panic path
+0x…7bda100 with DAIF masked, so no thread runs again; CNTV/FIQ delivery was live until then, async count rising).
+PMP log: a2i 0x20e00000810001 (type 2, cmd 14) -> the model's r87 reply 0x20f00000810001 -> type-2 handler
+(0x…90935f4) finds no pending slot -> panic. ApplePMP's sender 0x…90959e4 treats cmds 14..16 as fire-and-forget
+(w26 = cmd-14 < 3: no pending slot stored, no wait for a reply).
+Hypothesis: replying only to cmds outside 14..16 removes the panic; the IOConfigThread then wakes from IODelay(10),
+probe returns and AGX start() reaches AGXUATMux::create (0x…9316608). Prediction: bp 0x…9316608 hits; normal boot
+still reaches krnl11#.
+r89 IOP-side interrupt: the firmware's IRQ dispatcher (0x36d2c) reads the local interrupt controller's event register
+gfx-asc+0x81c (AIC v1 layout). Delivering HW irqs 101..104 (the ones it unmasks) reached handlers that only check the
+FIFO error bits (0x37ce8); the mailbox is event type 4 (0x36dbc skips the +0xa80 unmask for it). Probing n = 0..3 with
+the firmware waiting: n0 = A2I not empty (drains, then clears mask 0x10), n1 = A2I empty (it masks 0x1), n2 = I2A not
+full (mask 0x1000), n3 = I2A empty (it masks 0x100). Model: reading the event masks the returned source.
+r89 transport test (host plays the AP side through the AP registers, scratch script): HELLO 0x0010_0000_000b_000b ->
+HELLO_REPLY 0x0020_0000_000b_000b -> firmware EPMAP 0x0080_0000_0000_0003 (base 0, eps 0/1) -> reply -> EPMAP
+0x0088_0001_0000_0003 (LAST) -> reply; the firmware then waits in WFI. Both directions and both interrupts work.
+r89 full boot (GFX_START=1 GFX_MBOX=1, 4e9): the AP never touches gfx-asc (0 A2I writes, 0 I2A reads): AGX start is
+still blocked before RTBuddy starts (r78/r84), so the kernel's AGXFirmwareKextG12RTBuddy never reads the HELLO waiting
+in I2A (AIC 411 stays raised). This boot panicked at pc 0x81012a4 far 0x98 (the IOMFB null map of r87), not
+GPU-related. Next: the kernel-side handshake can only be verified once AGX start reaches RTBuddy.

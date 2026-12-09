@@ -225,8 +225,10 @@ function pmpApp(cfg, lg, m) {
     // type 2 = command (ApplePMP 0x9095ab4): bits 51:44 cmd, 43:40 slot, 39:32 id, 31:16 / 15:0 args.
     // The kernel accepts a reply whose cmd field is cmd+1 with slot and id echoed, low 16 bits non-zero
     // (status), and for cmd 10 bits 31:16 non-zero too (0x9095b70..0x9095be0). Args are echoed, status 1.
-    if (type === 2n) {
-      const cmd = (msg >> 44n) & 0xFFn;
+    // Cmds 14..16 are fire-and-forget (0x90959e4: no pending slot, no wait); a reply to them panics
+    // ApplePMP (_messageHandler REQUIRE _pmCommandPending[domain]), so they get none.
+    const cmd = (msg >> 44n) & 0xFFn;
+    if (type === 2n && !(cmd >= 14n && cmd <= 16n)) {
       let r = (msg & ~(0xFFn << 44n)) | (((cmd + 1n) & 0xFFn) << 44n);
       if ((r & 0xFFFFn) === 0n) r |= 1n;
       if (cmd === 10n && ((r >> 16n) & 0xFFFFn) === 0n) r |= 1n << 16n;
