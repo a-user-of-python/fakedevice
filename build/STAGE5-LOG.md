@@ -1079,3 +1079,10 @@ Open: /bin/ps prints only its header (no process rows); /sbin/mount did not retu
 - r74 result: no panic; "RTBuddy(GFX): start" appears, no "Resuming" (nothing answers the gfx-asc mailbox). Boot reaches krnl11#.
 ## r75: gfxModel = the ANS/PMP mailbox model on gfx-asc (AIC 411, app endpoint 0x20). Prediction: "RTBuddy(GFX): Resuming..." follows the handshake; AGX then sends its first application messages on 0x20 (logged, unanswered) and waits or times out there.
 - r75 result: no change visible: the gfx-asc mailbox is never read and no sgx/gfx-asc register is touched by 4.5e9. AGXG12P and AGXFirmwareKextG12PRTBuddy are in the kernelcache but log nothing: the GPU driver boots the GPU firmware itself, and that firmware (loaded by iBoot on a real device) is absent. Boot unaffected (krnl11#).
+
+## r78 — PMP bring-up words (GPU power gate blocked on pmp_control)
+Finding: AGX start sleeps in ApplePMGR::_enableDeviceGated (power gate 0xd0) on a commandSleep that is woken only
+once pmgr's function-pmp_control is available; ApplePMP never got a READY on its endpoint (no app traffic at all).
+ApplePMP dispatch: type bits 55:52, sub 51:48; type0 sub0 READY -> AP sends sub1 INIT_MEMORY -> sub2 ACK.
+Hypothesis: the PMP model sending READY (ep 32) and acking INIT_MEMORY lets ApplePMP reach state 2.
+Prediction: a2i type0 sub1 appears in the pmp app log; AGX start passes 0x93116e4 and logs IOUAT errors next.

@@ -179,7 +179,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
       if (st.shook) push(T(7, msg & 0xFFFFn), 0);                             // handshake is done; during it the ack waits
       else st.pendingPwr = msg & 0xFFFFn;                                     // for the final EPMAP reply (the AP's queue
     }                                                                         // runs PWR_ACK -> status 8 before EPMAP's roll call)
-    else if (type === 0xb) push(T(0xb, msg & 0xFFFFn), 0);                    // AP power state ack
+    else if (type === 0xb) { push(T(0xb, msg & 0xFFFFn), 0); if (opts.onApPwr) opts.onApPwr(push, pushLater); }   // AP power state ack (then the app model's first word, if any)
     else if (type === 3) push(T(4, msg & ((1n << 52n) - 1n)), 0);              // management ping -> ping ack, payload echoed (r6)
   }
   const dev = {
@@ -207,6 +207,24 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
     restore(s) { q.length = 0; q.push(...s.q); later.length = 0; if (s.later) later.push(...s.later); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
   };
   return dev;
+}
+
+// ---------------- PMP application endpoint (behavioural) ----------------
+// ApplePMP (ApplePMP-387) dispatch, from its message handler: type = bits 55:52, subtype = bits 51:48.
+// Type 0 is bring-up: sub 0 READY (IOP -> AP; low word = config: bits 3:0 < 3, 7:4 < 5, 10:8 extra buffers,
+// bit 11 flag), sub 1 INIT_MEMORY (AP -> IOP; bits 47:0 = buffer IOVA), sub 2 INIT_MEMORY_ACK (IOP -> AP; requires
+// the READY state). ApplePMP publishes its pmp_control function only after the ack, and PMGR's power-gate path
+// (function-pmp_control) sleeps until then. The model sends READY once the AP has set its power state.
+function pmpApp(cfg, lg) {
+  const ep = BigInt(cfg.ep ?? 0x20), ready = BigInt(cfg.readyWord ?? 0);
+  const fn = (msg, e, push) => {
+    lg.push(['a2i', msg.toString(16), Number(e)]);
+    const type = (msg >> 52n) & 0xFn, sub = (msg >> 48n) & 0xFn;
+    if (e === ep && type === 0n && sub === 1n) { push(2n << 48n, ep); lg.push(['i2a', (2n << 48n).toString(16), Number(ep)]); }
+  };
+  let sent = false;
+  fn.onApPwr = (push, pushLater) => { if (sent) return; sent = true; pushLater(ready, ep, cfg.readyDelay ?? 2000000); lg.push(['i2a-later', ready.toString(16), Number(ep)]); };
+  return fn;
 }
 
 // ---------------- sepOS (behavioural) ----------------
@@ -891,6 +909,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const o = Object.assign({}, cfg);
     if (key === 'sio' && cfg.asio) o.onApp = sioApp();
     if (key === 'sep' && cfg.os) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepOS(cfg.os, lg, m, pack); o.onEnable = o.onApp.onEnable; o.appLog = lg; }
+    if (key === 'pmp' && cfg.pmpApp) { const lg = []; const a = pmpApp(cfg.pmpApp, lg); o.onApp = a; o.onApPwr = a.onApPwr; o.appLog = lg; }
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
     out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;

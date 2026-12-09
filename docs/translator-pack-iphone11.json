@@ -4459,7 +4459,7 @@
     }
   },
   "nvmeModel": {
-    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true \u2014 writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 \u2014 the field was dropped from this pack copy).",
+    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true — writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 — the field was dropped from this pack copy).",
     "node": "ans",
     "window": 3,
     "irq": 422,
@@ -4556,7 +4556,13 @@
       47
     ],
     "a2iCtrl": 33032,
-    "i2aCtrl": 33036
+    "i2aCtrl": 33036,
+    "pmpApp": {
+      "ep": 32,
+      "readyWord": 0,
+      "readyDelay": 2000000,
+      "note": "ApplePMP bring-up words played by the model: READY (type 0 sub 0, config word 0) on endpoint 32 once the AP sets its power state; INIT_MEMORY (sub 1) is answered with INIT_MEMORY_ACK (sub 2). Endpoint and config word are chosen (no firmware to copy); see pmpApp in devices.js."
+    }
   },
   "smcModel": {
     "note": "The SMC IOP is played by the emulator (no firmware), same ascwrap-v2 mailbox. mailboxIrq = smc interrupts[2] = AIC 273, the ANS pattern. ApplePPM waits for the SMC interface to arrive; the management handshake completes here and application traffic is logged. smcApp: the SMC application endpoint answers the INIT key command (0x17); further key commands are logged (f375 frontier). sram: RAM window at the nub region (key-payload SRAM); the INIT response reports its base as the payload address.",
