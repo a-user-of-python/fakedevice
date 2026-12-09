@@ -1,10 +1,24 @@
 Copyright (c) 2026 user <user@users.noreply.github.com>
 All rights reserved.
 
-This repository is published for viewing only. No part of this software —
-including its source code, documentation, and assets — may be used, copied,
-modified, merged, published, distributed, sublicensed, or sold, in whole or
-in part, without the prior written permission of the copyright holder.
+PROPRIETARY — VIEWING ONLY
+
+Permission is granted to view this repository and to run the project's
+public web page in a browser, for personal evaluation only. Viewing a
+web page necessarily creates temporary copies in the browser; that
+incidental copying is permitted.
+
+Except as stated above, no part of this software — including its source
+code, documentation, build outputs, and assets — may be copied, cloned,
+forked for redistribution, modified, adapted, merged, published,
+distributed, sublicensed, sold, hosted as a service, or used in any
+product or commercial activity, in whole or in part, without the prior
+written permission of the copyright holder. To request permission, open
+an issue on the repository.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
 
 The iOS kernelcache referenced by this project is the property of Apple Inc.
 It is not part of this repository and is not covered by any statement here.

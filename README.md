@@ -233,6 +233,7 @@ navigation in agent sessions. Its index stays local (`.codegraph/`).
 
 ## License
 
-All rights reserved — published for viewing only. See `LICENSE`. The
-iOS kernelcache used with this project is the property of Apple Inc.
-and is not included here.
+Proprietary, viewing only — all rights reserved. See `LICENSE`. Permission
+to copy, modify, or use the code beyond viewing and personal evaluation
+requires the copyright holder's written permission. The iOS kernelcache
+used with this project is the property of Apple Inc. and is not included here.
