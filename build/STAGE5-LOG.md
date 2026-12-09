@@ -1344,3 +1344,36 @@ buffer request through the GFX mapper before AGX start has published its acceler
 start waits on / spends its time on between 0x…930b9b0 and the handle publication (the accelerator handle store
 read by 0x…93222e8, [mapper+224]), and why IOCoreSurfaceRoot appears late at tpi 1.
 Normal boot (no GFX_MBOX, volumes-kb overlay) still reaches krnl11# (ic 4.03e9).
+
+## r93: the accelerator handle the GFX mapper waits for
+Finding: AGXArmFirmwareMapper's handle is set by 0x…9322e64 (stores the accelerator at mapper+224 and wakes the
+waiter), called only from 0x…9348a20 = accelerator vtable slot 0x820, which AGX start calls late in its init
+0x…930b6c0 (at 0x…930d27c, just before the RTBuddy/firmware call). Normal boot (scripted mailbox): handle set at
+ic 0.8678e9. GFX_MBOX=1: the mapper wait starts at ic 0.7721e9 (RTBuddy answering the firmware's crashlog buffer
+request, size 0x4000, needs the mapper) and times out after 20 s guest = ~0.86e9. So the real-mailbox path misses by
+a few M instructions: the guest clock (tpi 4 = 6 MIPS; an A13 does >1000 MIPS on 6 cores) is far slower in work per
+second than the hardware.
+Hypothesis: tpi 2 or 3 (12/8 MIPS) lets AGX start publish the handle inside the 20 s wait; the mapper returns, RTBuddy
+answers the crashlog request, and the firmware continues init. tpi 1 is known to stall on IOCoreSurfaceRoot (r92c).
+r93 result (tpi 2 / 3, scratch): tpi 2 still hits the mapper timeout. tpi 3 panics earlier: "RTBuddy(GFX)::
+_setManagedStateGated No response received in 20s" ~1M AP instructions after RUN. The AP was idle waiting for HELLO,
+WFI idle-skip jumped guest time to the 20 s deadline, and the GPU core only gets ratio x (AP instructions executed),
+so it had run ~0 instructions of those 20 s; its HELLO arrived (I2A 1, AIC 411 raised) after the panic.
+Hypothesis: a busy GPU core must run ahead of the AP until it idles (WFI), bounded (gfxCoproc.burst, 5e6), before each
+AP slice; then an AP that sleeps on a firmware deadline cannot outrun the firmware, at any tpi.
+r93 result: partly confirmed. The pre-slice burst alone did not fix tpi 3 (HELLO_REPLY -> the AP idle-skipped to the
+20 s deadline inside the same AP slice, before the firmware's EPMAP). Added: an A2I push ends the AP slice
+(m.hostStop) and the core gets 100k instructions plus a burst-to-WFI before the AP resumes. With that the full
+handshake (HELLO .. EPMAP LAST .. ep1 crashlog request) completes at tpi 3 as well as 4 (build/coproc.js).
+Remaining blocker, root cause found: the GFX mapper's 20 s wait (starts at the crashlog request, ic 0.772e9 tpi 4 /
+0.790e9 tpi 3) can only end when AGX start publishes the handle (accelerator vtable +0x820 -> 0x…9322e64), and AGX
+start first blocks in IOGPU::start on waitForMatchingService("IOCoreSurfaceRoot"). IOSurfaceRoot's personality has
+IOResourceMatch = IOBSD, so it starts only after bsd_init has mounted root (tpi 4: IOSurfaceRoot::start 0.8232e9,
+handle 0.8678e9 in a normal boot, just after the timeout at ~0.86e9; tpi 3: not by 1.3e9). Between RUN and root mount
+the single emulated CPU is mostly busy (OSKext string scanning in a kext load-request loop at 0x…90d0838 ~25%, IOMFB
+reporting), so 20 s of guest time is not enough work on 1 CPU where the A13 has 6. Lowering tpi does not help (more
+instructions per guest second also stretch every busy-wait on the way to root mount).
+Normal boot (scripted mailbox) still reaches krnl11# with the coproc change. realMailbox stays opt-in.
+Next: what the kext load-request loop is (0x…90d0838; it was already the top CPU user) and whether root mount can
+happen earlier; or why the firmware asks for its crashlog buffer before the AP has an accelerator (on hardware the
+same order would need AGX start + root mount inside 20 s, which 6 fast cores do).

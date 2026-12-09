@@ -139,11 +139,18 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     return st;
   };
   // Time slicing: wrap run() (outermost, after attachDevices' tick wrapper).
-  const apRun = m.run.bind(m);
+  const apRun = m.run.bind(m), BURST = Number(cfg.burst || 5e6);
   m.run = max => {
     if (!g.running) return apRun(max);
-    const before = m.icount, st = apRun(max);
+    // A busy GPU core runs ahead until it idles (WFI) or a burst cap, before the AP slice: the AP's WFI/idle-loop skip
+    // jumps guest time to its next timer deadline in one instruction, so a core paced only by AP instructions starved
+    // while the AP slept on a firmware deadline (r93: RTBuddy's 20 s HELLO wait expired before the HELLO was sent).
+    for (let burst = 0; g.running && g.status === 'ready' && burst < BURST; burst += 100000) g.step(100000);
+    const before = m.icount; let st = apRun(max);
+    const kicked = g.kick;
+    if (kicked) { g.kick = false; if (m.__hostStopped) { m.__hostStopped = false; m.resume(); st = m.status; } g.step(100000); }
     const ran = Math.max(m.icount - before, 1000);                    // an AP in WFI still lets the GPU run
+    for (let burst = 0; g.running && g.status === 'ready' && burst < BURST; burst += 100000) g.step(100000);
     g.step(Math.floor(ran * ratio));
     return st;
   };
@@ -216,7 +223,7 @@ function wireMailbox(m, asc, pack, g, aic, log) {
     if (o === A2I_CTRL) { a2i.en = val & 1n; return; }
     if (o === I2A_CTRL) { i2a.en = val & 1n; return; }
     if (o === 0x8800) { a2i.lo = val; return; }
-    if (o === 0x8808) { st.a2iCount++; push(a2i, val, 'a2i'); return; }
+    if (o === 0x8808) { st.a2iCount++; push(a2i, val, 'a2i'); if (m.hostStop) { g.kick = true; m.hostStop(); } return; }   // end the AP slice: the firmware answers before the AP can idle-skip to its deadline
     return apWrite(off, val, sz);
   };
   asc.pending = () => false;
