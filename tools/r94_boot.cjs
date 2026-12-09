@@ -1,0 +1,6 @@
+const S=require('/home/user/fakedevice/build/snap.cjs'); let u=''; const m=S.machine(c=>u+=String.fromCharCode(c));
+const max=+(process.env.MAX||6e9); let last=0;
+while(m.icount<max && (m.status==='ready'||m.status==='wfi')) { m.run(5e6);
+  if (/panic\(|krnl11#/.test(u.slice(Math.max(0,last-200)))) break; last=u.length;
+  if (m.icount % 5e8 < 5e6) console.log('ic', m.icount, 'uart', u.length); }
+require('fs').writeFileSync('/home/user/fakedevice/runs/r94.uart.txt',u); console.log('status',m.status,m.icount);
