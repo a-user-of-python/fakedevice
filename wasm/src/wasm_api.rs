@@ -109,3 +109,15 @@ pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
 #[no_mangle] pub extern "C" fn krnl_idle_loop_skips() -> u64 { m().idle_loop_skips }
 #[no_mangle] pub extern "C" fn krnl_mmu_stat(i: u32) -> u64 { m().mmu_stat.get(i as usize).copied().unwrap_or(0) }
 #[no_mangle] pub extern "C" fn krnl_pc_ring(i: u32) -> u64 { let mm = m(); mm.pc_ring[(mm.pc_ring_idx + 64 - 1 - (i as usize & 63)) & 63] }
+
+#[no_mangle] pub extern "C" fn krnl_svc_trace(on: u32) { m().svc_on = on != 0; }
+#[no_mangle] pub extern "C" fn krnl_svc_count() -> u64 { m().svc_idx as u64 }
+/// Entry i (0 = oldest kept), field f of [icount, ttbr0, x16, x0, x1, x2].
+#[no_mangle] pub extern "C" fn krnl_svc_get(i: u32, f: u32) -> u64 {
+    let mm = m(); let n = mm.svc_ring.len(); if n == 0 { return 0; }
+    let start = if mm.svc_idx > n { mm.svc_idx % n } else { 0 };
+    mm.svc_ring[(start + i as usize) % n][f as usize % 6]
+}
+/// Stop (status wfi, svc_hit set) at EL0 svcs with x16 = n, before the kernel runs them (EL1 entry, user TTBR0 live).
+#[no_mangle] pub extern "C" fn krnl_svc_break(n: u64) { m().svc_on = true; m().svc_break.push(n); }
+#[no_mangle] pub extern "C" fn krnl_svc_hit() -> u32 { let mm = m(); let h = mm.svc_hit; mm.svc_hit = false; h as u32 }

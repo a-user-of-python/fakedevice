@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CDHash + trust-cache module for our own (non-Apple) binaries.
 
-Usage: build_tc.py OUT.tc BINARY [BINARY ...]
+Usage: build_tc.py OUT.tc BINARY|--cdhash=FILE [...]
 Prints each binary's CDHash and writes a v1 trust-cache module:
   [u32 version=1][16-byte uuid][u32 count] then count x [20-byte cdhash][u8 hash_type=2][u8 flags=0],
 entries sorted by cdhash (the kernel binary-searches each module).
@@ -53,6 +53,7 @@ if __name__ == '__main__':
         raise SystemExit(__doc__)
     hs = []
     for b in sys.argv[2:]:
-        h = cdhash(b); hs.append(h); print(f'{h.hex()}  {b}')
+        # '--cdhash=FILE': a cdhash computed elsewhere (tools/author_launchd_cache.cjs writes the job cache's)
+        h = bytes.fromhex(open(b[9:]).read().strip()) if b.startswith('--cdhash=') else cdhash(b); hs.append(h); print(f'{h.hex()}  {b}')
     open(sys.argv[1], 'wb').write(module(hs))
     print(f'wrote {sys.argv[1]}: {len(set(hs))} entr{"y" if len(set(hs)) == 1 else "ies"}')
