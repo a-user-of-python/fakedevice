@@ -1154,3 +1154,14 @@ r85 result: MCC start now runs and spins in _mccWaitForWaysPwrOn: writes 0x10 to
 (749k reads) for data ways 14:10 / tag ways 9:5 == target. Model: status reflects the target at once (pack mccModel).
 Prediction: MCC start finishes, PMGR reaches initPMP (0x87e9244), AGX passes power-on (0x93116e4); boot still reaches the prompt.
 r86b: per-plane status (planes 0x40000 apart, broadcast target) — all 4 planes report 16 ways, spin gone.
+
+## r79b — sel 101 = sks cmd 63 (absinthe), now answered by the SEP model
+Finding: the print site 0x…9069510 reports the AppleSEPKeyStore user-client selector (not the sks cmd). Selector 101
+(jump table at 0x…90639f4 -> 0x…90663b8) requires entitlement com.apple.keystore.absinthe (else e00002c1), takes a
+2-element array + one scalar, and sends sks cmd 63 (0x…905fa0c -> 0x…906e994, ctx 0x98, codec 0x…90793a4).
+Codec: request [status][u64 +88][u32 +96][data +104/+112][data +120/+128]; reply [status][data +136/+144]; a nonzero
+reply status is returned as is. The model had no cmd 63 handler (framing-only reply), so the call failed.
+Hypothesis: answering [status 0][u32 len][32-byte model signature] ends the failure.
+Prediction: the next boot that hits selector 101 logs "sks-reply 63 status 0 absinthe 32" and no sel 101 error.
+Result so far: fresh boots (kb overlay) to 1e10 and 2e10 never call selector 101 (no print at 0x…9069510); the
+trigger is a user action/daemon not yet reproduced here, so the change is verified only for syntax and boot regressions.

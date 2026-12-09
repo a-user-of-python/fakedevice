@@ -535,6 +535,19 @@ function sepOS(cfg, lg, m, pack) {
       state.lastSks = 'cmd 25 -> empty';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
+    // cmd 63 (r79; AppleSEPKeyStore selector 101, entitlement com.apple.keystore.absinthe; codec 0x…90793a4):
+    // request [status][u64 +88][u32 +96][u32 len + data][u32 len + data]; reply [status][u32 len + data] (+136/+144).
+    // Unanswered, the kernel reported "operation failed (sel: 101 ret: e00002e2)". The model signs the two inputs
+    // with its own device key (never an Apple secret): 32 bytes = kdf("absinthe", u64, u32, data0, data1).
+    if (tag === 63 && raw && outPa && raw.length >= 104 && u32(raw, 84) === 0) {
+      const l0 = u32(raw, 100), d0 = raw.subarray(104, 104 + l0), o1 = 104 + ((l0 + 3) & ~3);
+      const l1 = raw.length >= o1 + 4 ? u32(raw, o1) : 0, d1 = raw.subarray(o1 + 4, o1 + 4 + l1);
+      const sig = kdf(te('absinthe'), raw.subarray(88, 100), d0, d1);
+      const rep = sksEncodeRaw(raw.subarray(4, 84), cat(le32(0, sig.length), sig)); wrBytes(outPa, rep);
+      L('sks-reply', tag, 'status 0 absinthe ' + sig.length, rep.length);
+      state.lastSks = 'cmd 63 absinthe sign (' + l0 + '+' + l1 + ' bytes) -> 32';
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
     state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
     const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }
