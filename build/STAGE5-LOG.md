@@ -1262,3 +1262,18 @@ r90 result: confirmed. No PMP panic; IODelay(10) returns (bp 0x…93117a0 at ic 
 then fails -- its score vfunc 0x…9323470 gets an all-zero GPU config struct from vfunc +2768 (first word 0 ->
 score 0), so probe returns NULL and start() (0x…92fdb40) / AGXUATMux::create never run. Ordinary boot (volumes-kb)
 still reaches krnl11#.
+
+## r91: AGX probe score -- the sgx ID registers (AP side)
+Finding: score vfunc +2768 is 0x…9347e78. It maps sgx reg[1] (global object [0x…(page)+1536], getVirtualAddress) and
+reads ID block +0x4000/+0x4010/+0x4014/+0x4018/+0x401c (= 0x204d04000.., asahi ID_VERSION/ID_COUNTS_1/2/UNK18/
+ID_CLUSTERS); +0x4008 is a dummy read. Kernel decode:
+  cfg.gen  = 9 (name table 0x…79e5b48: "G12P") iff ID_VERSION[31:16] == 0x0300, else 0
+  cfg.rev  = 1 (A0) if ID_VERSION[15:8] == 0; 3 (B0) if [11:8]==0 && [15:12]==1; any other revision returns early
+  cfg@12 = ID_COUNTS_1[7:0], cfg@32 = [15:8], cfg@28 = [23:16]; cfg@20/16/24 = ID_COUNTS_2 bytes 0/1/2;
+  cfg@48 = ID_CLUSTERS[19:12]; cfg@36/40/44 = UNK18 nibbles 4/5/6 x ID_CLUSTERS nibbles 0/1/2.
+Score 0x…9323470 needs gen, cfg@12, cfg@32 non-zero, then matches {gen, rev, cfg@8} in the table returned by vfunc
++2760 (0x…92fcdc4 -> 0x…720f270): the only entry is {9 G12P, 3 B0, 0}. So the kernel itself says ID_VERSION =
+0x0300_1x00 (G12P B0; [7:0] ignored, 0 chosen). ID_COUNTS_1[7:0] = 4 cores (A13 has a 4-core GPU), [15:8] = 4
+(CHOSEN: one fragment unit per core as on M1), ID_CLUSTERS[19:12] = 1 (1 cluster). Other fields stay 0 (no basis).
+Hypothesis: with iopModel.windowResets['sgx#1'] holding those values the score is non-zero, probe returns the
+driver, start() 0x…92fdb40 runs and reaches AGXUATMux::create 0x…9316608 and IOUAT 0x…8164714.

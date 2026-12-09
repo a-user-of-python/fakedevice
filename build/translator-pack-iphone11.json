@@ -4450,7 +4450,7 @@
     ]
   },
   "iopModel": {
-    "note": "The ANS2 IOP is played by the emulator (no firmware). mailboxIrq = outbox (IOP->AP) not-empty = ans interrupts[2] = AIC 419, the line AppleA7IOP unmasks.",
+    "note": "The ANS2 IOP is played by the emulator (no firmware). mailboxIrq = outbox (IOP->AP) not-empty = ans interrupts[2] = AIC 419, the line AppleA7IOP unmasks. windowResets['sgx#1'] = AP-side sgx ID block (0x204d00000): ID_VERSION +0x4000 = 0x03001000 (G12P B0: the only {gen,rev} in AGXAcceleratorG12P's support table 0x\u2026720f270, decoded by 0x\u20269347e78), ID_COUNTS_1 +0x4010 = 4 cores / 4 frags (frags = cores CHOSEN), ID_CLUSTERS +0x401c [19:12] = 1 cluster; see STAGE5-LOG r91.",
     "node": "ans",
     "mailboxIrq": 419,
     "appEps": [
@@ -4501,6 +4501,11 @@
         "132": "0x7060504",
         "136": "0xb0a0908",
         "140": "0xf0e0d0c"
+      },
+      "sgx#1": {
+        "16384": "0x3001000",
+        "16400": "0x404",
+        "16412": "0x1000"
       }
     },
     "windowSelfClear": {
@@ -4511,7 +4516,7 @@
     }
   },
   "nvmeModel": {
-    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true — writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 — the field was dropped from this pack copy).",
+    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true \u2014 writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 \u2014 the field was dropped from this pack copy).",
     "node": "ans",
     "window": 3,
     "irq": 422,
