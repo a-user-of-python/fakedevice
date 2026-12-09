@@ -554,7 +554,7 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     else while (left > 0) { const p = rd64(list + BigInt(idx * 8)); idx++; const n = Math.min(ps, left); pages.push([p, n]); left -= n; if (idx === ps / 8 - 1 && left > 0) { list = rd64(list + BigInt(idx * 8)); idx = 0; } }
     // Bulk page copies on the fast engine (load_bytes invalidates translated code per page, like write_phys); the
     // byte loop allocated several BigInts per byte, and disk reads are megabytes — most of the boot's GC time.
-    const bulk = m.core === 'wasm' && m.loadBytes;
+    const bulk = m.core === 'wasm' && m.loadBytes && !(typeof process !== 'undefined' && process.env && process.env.NO_BULK_DMA);
     for (const [pa, n] of pages) { if (bulk) m.loadBytes(pa, data.subarray(off, off + n)); else for (let i = 0; i < n; i++) wr(pa + BigInt(i), BigInt(data[off + i]), 1); off += n; }
   }
   function dmaRead(prp1, prp2, len) {                // PRP list copy out of guest memory

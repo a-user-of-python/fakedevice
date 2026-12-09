@@ -41,6 +41,9 @@
   input[type=file] { font-size:13px; color:var(--muted); }
   pre { background:#07090d; border:1px solid var(--line); border-radius:10px; padding:12px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-family:var(--mono); font-size:12.5px; margin:0; }
   #uart { min-height:220px; max-height:420px; color:#9fe8a9; }
+  #uart:focus { outline:2px solid #4c8dff; outline-offset:-2px; }
+  #uart:focus::after { content:"\2588"; animation:blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity:0; } }
   #status { color:var(--warn); }
   #log { max-height:260px; color:#b8c2d6; }
   #bdout { min-height:140px; max-height:320px; color:#c9d6ff; }
@@ -198,7 +201,7 @@
 </div>
 
 <h2>Serial output — the fake phone's UART</h2>
-<pre id="uart"></pre>
+<pre id="uart" tabindex="0" title="Click here and type: keystrokes go straight to the fake phone's serial console (Enter, Backspace, Tab, Ctrl+C/D/Z, paste)"></pre>
 <div class="row">
   <button id="uartcopy" class="secondary small">Copy output</button>
   <button id="uartclear" class="secondary small">Clear view</button>
@@ -6583,6 +6586,27 @@ function uartSend() {
   inp.value = "";
 }
 document.getElementById('uartinsend').addEventListener('click', uartSend);
+// Terminal mode: with the serial panel focused, each keystroke is sent to the guest's console as the bytes a serial
+// terminal would send (the guest's tty does the echo and line editing).
+uartEl.addEventListener('keydown', function (e) {
+  if (!machine || e.metaKey) return;
+  var k = e.key, out = null;
+  if (e.ctrlKey && k.length === 1 && /[a-z@\[\]\\^_]/i.test(k)) out = String.fromCharCode(k.toUpperCase().charCodeAt(0) & 0x1f);
+  else if (e.ctrlKey || e.altKey) return;
+  else if (k === "Enter") out = "\n";
+  else if (k === "Backspace") out = "\x7f";
+  else if (k === "Tab") out = "\t";
+  else if (k === "Escape") out = "\x1b";
+  else if (k === "ArrowUp") out = "\x1b[A"; else if (k === "ArrowDown") out = "\x1b[B";
+  else if (k === "ArrowRight") out = "\x1b[C"; else if (k === "ArrowLeft") out = "\x1b[D";
+  else if (k.length === 1) out = k;
+  if (out === null) return;
+  e.preventDefault(); machine.queueUartRx(out);
+});
+uartEl.addEventListener('paste', function (e) {
+  if (!machine) return; e.preventDefault();
+  machine.queueUartRx((e.clipboardData || window.clipboardData).getData('text').replace(/\r\n?/g, "\n"));
+});
 document.getElementById('uartin').addEventListener('keydown', function (e) { if (e.key === "Enter") uartSend(); });
 document.getElementById('bpadd').addEventListener('click', function () {
   if (!needMachine()) return;
