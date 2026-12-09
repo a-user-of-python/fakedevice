@@ -575,6 +575,9 @@ function bootKernel(m, bytes, log, pack = BUILTIN_PACK, opts = {}) {
   // H-CLOCK: the generic-timer rate is a pack constant (pack.timing.ticksPerInsn).
   // Set it before any stage runs — the kernel reads CNTVCT from the first instructions.
   if (pack.timing && pack.timing.ticksPerInsn && m.setTicksPerInsn) m.setTicksPerInsn(pack.timing.ticksPerInsn);
+  if (pack.timing && pack.timing.tickDiv && m.setTickDiv) m.setTickDiv(pack.timing.tickDiv);
+  if (typeof process !== "undefined" && process.env && process.env.TPI && m.setTicksPerInsn) m.setTicksPerInsn(+process.env.TPI);
+  if (typeof process !== "undefined" && process.env && process.env.TPD && m.setTickDiv) m.setTickDiv(+process.env.TPD);
   if (pack.idleLoop && pack.idleLoop.pc && m.setIdlePc) m.setIdlePc(BigInt(pack.idleLoop.pc));
   const parsed = stageBootROM(m, bytes, log);
   stageLLB(m, log, pack);

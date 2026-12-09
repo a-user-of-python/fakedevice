@@ -152,6 +152,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     caps: { lastPcs: true, lastPcsGranularity: 'dispatch (block entry or single step)', snapshot: false, excTrace: false, execTrace: false },
     get ticksPerInsn() { return Number(st(11)); },
     setTicksPerInsn(n) { e.krnl_set_state(11, BigInt(n)); },
+    setTickDiv(n) { e.krnl_set_state(16, BigInt(n)); },
     setIdlePc(v) { if (v === null || v === undefined) e.krnl_set_idle_pc(0n, 0); else e.krnl_set_idle_pc(i64(v), 1); },
     get nzcv() { return e.krnl_get_nzcv(); },
     get devices() { return devices; },

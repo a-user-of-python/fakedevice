@@ -109,6 +109,8 @@ pub struct Machine {
     pub fire_at_vt: f64,
     pub cntv_deadline: Option<i128>,
     pub tpi: u64,
+    /// Divisor: the counter advances tpi/tpd ticks per instruction (pack.timing.insnPerTickDiv).
+    pub tpd: u64,
     pub mmu_on: bool,
     pub in_gl: bool,
     pub gxf_bank: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
@@ -235,7 +237,7 @@ impl Machine {
             sysregs: HashMap::default(), uart_rx: Default::default(),
             pages: HashMap::default(), slabs: Vec::new(), slab_used: 0, slab_len: 0, pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
             sp_alt: 0, spsel: 1, cur_el: 1, daif: 0x3C0, irq_pin: false, idle_skip: 0,
-            fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, mmu_on: false, in_gl: false,
+            fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, tpd: 1, mmu_on: false, in_gl: false,
             gxf_bank: HashMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
             idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,

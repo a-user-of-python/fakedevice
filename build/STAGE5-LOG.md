@@ -1377,3 +1377,10 @@ Normal boot (scripted mailbox) still reaches krnl11# with the coproc change. rea
 Next: what the kext load-request loop is (0x…90d0838; it was already the top CPU user) and whether root mount can
 happen earlier; or why the firmware asks for its crashlog buffer before the AP has an accelerator (on hardware the
 same order would need AGX start + root mount inside 20 s, which 6 fast cores do).
+
+## r94: fractional timer rate (tickDiv)
+Hypothesis: the 20 s AGXArmFirmwareMapper wait (and RTBuddy's 20 s) expire because guest time runs ~1000x faster per
+instruction than on a 6-core A13 (4 ticks/insn = 6M insn per guest second). The counter can now advance tpi/tpd ticks
+per instruction (wasm state 16; pack.timing.tickDiv; env TPI/TPD for experiments). Prediction: with GFX_MBOX=1,
+TPI=1 TPD=4 (96M insn/guest s, 20 s = 1.9e9 insn) the mapper gets the accelerator handle before timing out and the
+crashlog buffer request is answered; boot still reaches krnl11# (later in icount because timed waits are longer).

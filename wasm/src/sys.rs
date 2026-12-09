@@ -67,7 +67,7 @@ impl Machine {
     #[inline(always)]
     fn nzcv_bits(&self) -> u64 { ((self.n as u64) << 31) | ((self.z as u64) << 30) | ((self.c as u64) << 29) | ((self.v as u64) << 28) }
     #[inline(always)]
-    fn ticks_now(&self) -> i128 { (self.icount as i128 + self.idle_skip as i128) * self.tpi as i128 }
+    fn ticks_now(&self) -> i128 { (self.icount as i128 + self.idle_skip as i128) * self.tpi as i128 / self.tpd.max(1) as i128 }
     #[inline(always)]
     pub(crate) fn vt(&self) -> f64 { (self.icount + self.idle_skip) as f64 }
 
@@ -75,7 +75,7 @@ impl Machine {
         let ctl = self.sr(CNTV_CTL);
         self.fire_at_vt = match self.cntv_deadline {
             // JS: Number((deadline + tpi - 1n) / tpi) — BigInt division truncates, Number rounds.
-            Some(d) if ctl & 3 == 1 => ((d + self.tpi as i128 - 1) / self.tpi as i128) as f64,
+            Some(d) if ctl & 3 == 1 => { let n = d * self.tpd.max(1) as i128; ((n + self.tpi as i128 - 1) / self.tpi as i128) as f64 },
             _ => f64::INFINITY,
         };
     }
