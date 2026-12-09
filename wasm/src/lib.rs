@@ -256,7 +256,17 @@ impl Machine {
     fn page_slow(&mut self, key: u64, slot: usize, create: bool) -> Option<&mut [u8; 4096]> {
         let p: *mut [u8; 4096] = match self.pages.get_mut(&key) {
             Some(p) => &mut **p,
-            None if create => &mut **self.pages.entry(key).or_insert_with(|| Box::new([0u8; 4096])),
+            None if create => {
+                // Grow geometrically: past each threshold, reserve heap for as many pages again (allocate + free one
+                // block; dlmalloc keeps freed wasm memory) and the map's capacity with it. One page at a time made
+                // wasm memory grow in thousands of small steps, each costing the JS engine a garbage collection.
+                let n = self.pages.len();
+                if n >= 4096 && n.is_power_of_two() {
+                    drop(std::hint::black_box(Vec::<u8>::with_capacity(n * 4096 + 65536)));
+                    self.pages.reserve(n);
+                }
+                &mut **self.pages.entry(key).or_insert_with(|| Box::new([0u8; 4096]))
+            }
             None => return None,     // absent pages are not cached: a later write creates them
         };
         self.pc_keys[slot] = key;

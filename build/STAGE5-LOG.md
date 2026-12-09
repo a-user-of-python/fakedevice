@@ -920,3 +920,64 @@ Verdict r47: confirmed. Console: "[effaceable:INIT] found current generation, 1,
 gone). MKB_INIT unchanged: systembag.kb missing -> "tears in rain". The BAG1 key/IV are kept in runs/bag1.key
 (git-ignored) for authoring the keybag. Next: MKB payload AES (KBLoadLoadKeyBagFile 0x1953d5180 / loadWipeIDInfo),
 the AKS load-bag sks op, then systembag.kb.
+## r48 — first systembag.kb (hypothesis)
+From MobileKeyBag strings: _MKBWIPEID names the effaceable locker ("Can't load wipe info for ID:%08x") -> 'BAG1';
+_MKBIV must equal the locker IV; payload is CCCryptor-decrypted then must hold KeyBagKeys. tools/author_keybag.py
+writes that (AES-256-CBC PKCS7, inner binary plist {KeyBagKeys, KeyBagVersion}); KeyBagKeys is a 16-byte
+placeholder this run. author_volumes.py --systembag places it at /private/var/keybags/systembag.kb.
+Prediction: the "Could not open" lines go; MKB gets past decryption and fails later — at AKS load-bag (an sks op the
+SEP model doesn't know, or an AKS error code). If instead "Wipe Info ID is wrong"/"mismatch"/"Unable to decrypt":
+the locker data layout or crypto guess is wrong.
+## r48 verdicts
+(a) First run: "Wipe Info ID is wrong: 826753346" (0x31474142) — the BAG1 locker data starts with u32 LE 0x42414731,
+    not ASCII "BAG1". Fixed in author_effaceable.py.
+(b) Second run: file validates, AES-256-CBC/PKCS7 payload decrypts, inner plist parses; KeyBagKeys (placeholder) reaches
+    the SEP model as sks op 5 = AppleSEPKeyStore sel 6 (load bag): [hdr][status][u64 0xef839718a39f09df][u32 len][bag].
+    Kernel: "operation failed (sel: 6 ret: e00002bc)"; MKB: "Kernel doesn't like this keybag:0xe00002bc".
+    So the file format above is right (wipe ID 'BAG1', IV = locker IV, payload {KeyBagKeys, KeyBagVersion}).
+(c) The model now verifies the bag (DER {v, uuid, mac}, mac under the model device key; author_keybag.py --model)
+    and replies status 0, u64 = handle. Model accepts ("bag handle 0") but the kernel still returns e00002bc: the
+    reply's expected layout/content differs. Next: tools/kb_trace.cjs (single-step after the op-5 reply, find where
+    e00002bc is produced).
+## r49 — load-bag reply layout (hypothesis)
+tools/kb_trace.cjs (now on the wasm core: single steps need no breakpoints, ~1 min) found e00002bc loaded as the
+default result at 0x…905dad4 in the reply waiter, then the op's decoder 0x…906fdbc returning -1: for this op it
+reads [status] then ONE u32 item (ctx+108) and requires the stream to end exactly there (consumed == length).
+The model sent [status][u64][u32 len][data]. Change: reply [status 0][u32 handle].
+Prediction: no "operation failed (sel: 6 …)"; MKB_INIT passes "Loading System KeyBag" and fails at a later step
+(the next AKS call on the bag handle, or set-system-bag).
+## r49 verdict — MET; r50 set system bag (hypothesis)
+Load bag passes (reply 92 bytes). MKB's next call: "operation failed (sel: 5 ret: e00002c2)", "Can't set system
+keybag" — sks op 6 = [status][u64 client][u32 handle 0], answered framing-only. Change: the model records the loaded
+handle as the system bag and replies [status 0] only.
+Prediction: MKB_INIT passes set-system-bag; next failure is a later MKB step, or MKB_INIT completes and boot proceeds
+past "tears in rain" toward launchd's later jobs.
+## r50 verdict — hypothesis wrong; r50b
+sks op 6 is not set-system-bag: it comes AFTER the failure (MKB unloading the bag, [u32 handle]). Selector 5 (set
+system bag, 0x…9063ee4) never reaches the SEP: it takes 4 scalars and returns e00002c2 when scalar[0] (the bag handle)
+< 1. The model handed out handle 0. Change (r50b): handles start at 1 (also removes a Node-only Buffer use, so the page
+runs the same code). Prediction: set-system passes; the next stop is a later MKB step.
+## r50b verdict — MET; r51 the command is the frame tag (hypothesis)
+Handles from 1: MKB_INIT logs "AppleSEPKeyStore:7750:17: set handle 1 as special bag 0" and no "tears in rain". Then the
+boot goes quiet (no console output to 8G). Requests 7/8 were answered framing-only, and the kernel's decoders for them
+failed (-1 -> e00002bc -> e00002f0).
+Finding (tools: which cmd sender ran before each request): the frame op byte is a SEQUENCE number; the command is the
+frame TAG byte — the value passed to the transport by each sender (0x…9069b00..0x…906f400, one per cmd, w1 = cmd):
+seq1 tag 77 negotiate, seq3 tag 34 refkey create, seq5 tag 3 load bag, seq6 tag 13 set special bag (handle, slot 0 =
+system), seq7 tag 5 unload bag (MKB's temporary handle), seq4/seq8 tag 4 poll events (consumer 0x…9056e7c: u64 flag
+mask — bit0 lock timer, bits1/2 bag notifications). Earlier ops 1/3/5 matched by coincidence.
+Each request carries the sender's input fields; the reply carries its output fields (load bag: u32 handle; set
+special / unload: none; poll events: u32 + u64).
+Change: the model dispatches on the tag: 77, 34, 3 as before; 13 keeps the bag in the special slot; 5 frees the handle;
+4 replies "no events" (the model has no lock timers or notifications — true of it, not a forced yes).
+Prediction: no decoder failure after "special bag 0"; MKB_INIT finishes and launchd continues to later jobs (new
+console lines past MKB), or stops at the next unmodelled command, visible as a framing-only reply in the sks log.
+## r51 verdict — MET (MKB_INIT done); r52
+"****** DONE MKB_INIT ****". launchd continues: early-boot jobs (init_featureflags, fud, tzinit), the launchd job cache
+is validated and sent ("Cache sent to launchd successfully"). With the event replies MKB now finds /private/var
+mounted without content protection ("does not support Data Protection") and reports "System Keybag loaded" on that
+path; earlier runs went through load-bag/set-special — both complete MKB_INIT.
+Remaining framing-only command was tag 27 (fetch event, sender 0x…906c0f0 -> consumer 0x…9056e7c): r52 replies
+"no event" (flags 0, bag -1). Unchanged after it: panic "initproc exited -- exit reason namespace 2 subcode 0xb"
+= launchd killed by SIGSEGV ~790M instructions after the cache handoff. Next: the faulting EL0 pc
+(tools/el0_faults_w.cjs).
