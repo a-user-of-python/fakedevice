@@ -231,7 +231,12 @@ int kmain(int argc, char **argv, char **envp) {
   static char line[8192];
   if (argc > 2 && seq(argv[1], "-c")) { run_line(argv[2]); return laststatus; }
   int interactive = S3(SYS_ioctl, 0, TTY_GET, line) == 0;      /* succeeds only on a terminal */
-  if (interactive) out("\nkrnl11-sh: root shell on the console (type help)\n");
+  if (interactive) {
+    /* A login shell on the console: own a session and make the console its controlling terminal, so tools that
+       look at "my terminal" (ps without -A, tty) see it as on a device's console login. */
+    S1(SYS_setsid, 0); S3(SYS_ioctl, 0, TTY_SCTTY, 0);
+    out("\nkrnl11-sh: root shell on the console (type help)\n");
+  }
   for (;;) {
     if (interactive) { if (laststatus) { char b[24]; out("["); out(utoa((unsigned)laststatus, b)); out("] "); } out("krnl11# "); }
     if (readline(line, sizeof line) < 0) break;
