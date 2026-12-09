@@ -37,7 +37,7 @@ which kernel is used and how it was obtained.
 
 ## Where the boot stands
 
-*Artifact-backed state as of 2026-12-08. Frontier numbers (fNNN, rNN)
+*Artifact-backed state as of 2026-12-09. Frontier numbers (fNNN, rNN)
 refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md).*
 
 | | |
@@ -47,8 +47,9 @@ refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md)
 | **Root filesystem** | **Mounts, all 7 volumes.** System (`AzulSecuritySky18H17.N104N841OS`) plus the 6 data volumes authored into a copy-on-write overlay (`tools/author_volumes.py`) |
 | **Writes persist** | **Proven.** A boot's writes land in the overlay and a second boot adopts them (f559–f561) |
 | **launchd** | **Runs.** pid 1 execs the real `/sbin/launchd`, the dyld shared cache loads, MSUEarlyBootTask runs, FIPSPOST_USER passes |
-| **Current frontier** | **MKB_INIT.** launchd cannot load the keybag and stops: `MKB_INIT: Can't load the keybag. tears in rain... Time to die`. The Secure Enclave model must answer AppleSEPKeyStore for real. Done so far: the SEP boots its firmware, the keystore (sks) codecs are decoded, negotiation succeeds (r41a) and the kernel's refkey is created with a real P-256 key (r43). Next: there is no system keybag yet. A restore would create it with a wipe key in the NVMe effaceable storage. The NVMe namespaces are now typed so the effaceable driver starts (r45); its on-media format is being decoded (r46) |
-| **Shell** | **Built and staged, not yet running.** `krnl11-sh` is placed on the disk image with a launchd job and a trust-cache entry; it starts once launchd gets past MKB_INIT. How to use it: [`shell/USAGE.md`](shell/USAGE.md) |
+| **Keybag + effaceable** | **Working.** Effaceable storage holds BAG1 / Dkey / EMF! lockers; `systembag.kb` opens in the SEP model; MKB_INIT completes (r47–r53) |
+| **launchd boot** | **Continues the system boot.** CASP fixed in both cores (launchd's SIGSEGV, r54–r55), BRK delivered to EL1 (r56), SEP tag 25 answered (r57); "Early boot complete. Continuing system boot." and launchd spawns the system daemons |
+| **Shell** | **Spawned, not yet at a prompt.** The job is now in launchd's signed job cache (re-signed, cdhash in our trust cache, r58) and launchd spawns `/private/var/krnl11/bin/sh` repeatedly, but it exits before its first syscall; under investigation. Usage: [`shell/USAGE.md`](shell/USAGE.md) |
 | **SpringBoard** | Not yet. After the keybag: system daemons, then display, GPU and touch models, then backboardd → SpringBoard |
 
 **Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
@@ -138,9 +139,9 @@ Stages in the order the boot depends on them. Each one unblocks the next.
 | 2 | Storage + root filesystem: NVMe, all 7 APFS volumes mount, writes persist | ✅ Done |
 | 3 | launchd starts: shared cache, mount phases, MSUEarlyBootTask, FIPS POST | ✅ Done |
 | 4 | SEP keystore: firmware boots, sks codecs, negotiate, refkey (P-256) | ✅ Done (r41a–r43) |
-| 5 | **System keybag**: NVMe namespaces typed (✅ r45, effaceable driver starts) → effaceable formatted with a wipe locker → `systembag.kb` + the SEP's load-bag op | 🔄 **Current frontier** (MKB_INIT, "tears in rain") |
-| 6 | launchd init completes: LaunchDaemons load, system daemons start | ⬜ Blocked on 5 |
-| 7 | **Shell**: `krnl11#` prompt on the console, the acceptance transcript, real tools | 🟨 Built and placed; runs as soon as 6 happens |
+| 5 | **System keybag**: effaceable lockers, `systembag.kb`, the SEP's load-bag / special-bag ops | ✅ Done (r45–r53); class keys / user bags still to model |
+| 6 | launchd init completes: LaunchDaemons load, system daemons start | 🔄 Daemons spawning (r55–r58) |
+| 7 | **Shell**: `krnl11#` prompt on the console, the acceptance transcript, real tools | 🔄 **Current frontier**: launchd spawns it, it exits before its first syscall |
 | 8 | Bootable UI: display, GPU, touch models → backboardd → SpringBoard | ⬜ |
 | 9 | An app running on it | ⬜ |
 | 10 | Productize: website + iPad app releases, Krnl11\* rename everywhere | ⬜ |

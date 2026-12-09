@@ -2,7 +2,7 @@
 // (one <script>, the page's first). Run after any core change; keeps the site and the repo core identical.
 import { readFileSync, writeFileSync } from 'fs';
 const page = new URL('../docs/index.html', import.meta.url);
-const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'udif_disk.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
+const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'udif_disk.js', 'launchd_cache.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
 if (src.some(s => s.includes('</script'))) throw new Error('script body contains </script');
 const core = src.map(s => s.endsWith('\n') ? s : s + '\n').join('');
 // The fast engine: Rust/WASM core (wasm/) + its JS host (wasm_machine.cjs), wrapped in its own scope (its createMachine
@@ -18,7 +18,11 @@ const fast = 'var WasmCore = (function () {\n  var module = { exports: {} };\n  
   wasmBytes.toString('base64') + '"), function (c) { return c.charCodeAt(0); });\n' + host + '\n  return module.exports;\n})();\n';
 // The authored-volume patch (tools/make_overlay_patch.py): only our own bytes; the page applies it over the IPSW's image.
 const fdop = 'var VOLUMES_FDOP_B64 = "' + readFileSync(new URL('./volumes.fdop', import.meta.url)).toString('base64') + '";\n';
-const coreAll = core + fdop + fast;
+// The shell's cdhash (our own binary): the page puts it in its trust-cache module next to the job cache's.
+import { execFileSync } from 'child_process';
+const shHash = execFileSync('python3', ['-c', 'import sys; sys.path.insert(0, "shell"); import build_tc; print(build_tc.cdhash("shell/out/krnl11-sh").hex())'], { cwd: new URL('..', import.meta.url).pathname }).toString().trim();
+const shc = 'var KRNL11_SH_CDHASH_B64 = "' + Buffer.from(shHash, 'hex').toString('base64') + '";\n';
+const coreAll = core + fdop + shc + fast;
 let h = readFileSync(page, 'utf8');
 const i = h.indexOf('<script>') + 8, j = h.indexOf('</script>', i);
 h = h.slice(0, i) + '\n' + coreAll + h.slice(j);
