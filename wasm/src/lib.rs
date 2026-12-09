@@ -1327,3 +1327,54 @@ mod jit;
 #[cfg(feature = "prof")]
 pub mod prof;
 pub mod sys;
+
+/// The per-CPU half of a Machine: everything a second ARM64 core needs of its own while it shares
+/// physical RAM (pages, code_pages) and the decode/block caches' backing store with the first.
+/// `Machine::swap_ctx` exchanges it with the live CPU state; the caches that depend on the
+/// translation regime (TLB, VA->host-page caches, built blocks) are invalidated by epoch bumps.
+pub struct CpuCtx {
+    pub r: [u64; 34], pub vr: [u128; 32], pub pc: u64, pub nzcv: [u8; 4],
+    pub pac_lo: u64, pub pac_hi: u64, pub icount: u64, pub status: Status, pub last_insn: u32,
+    pub sysregs: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
+    pub sp_alt: u64, pub spsel: u8, pub cur_el: u8, pub daif: u32, pub irq_pin: bool, pub idle_skip: u64,
+    pub fire_at_vt: f64, pub cntv_deadline: Option<i128>, pub mmu_on: bool, pub in_gl: bool,
+    pub gxf_bank: HashMap<u32, u64, BuildHasherDefault<PageHasher>>, pub gxf_enters: u64,
+    pub exc_count: u64, pub async_count: u64, pub idle_pc: Option<u64>,
+    pub(crate) pending: Option<sys::Fault>,
+    pub pc_ring: [u64; 64], pub pc_ring_idx: usize, pub bp: u64, pub bp_hit: bool,
+}
+impl CpuCtx {
+    /// A core held in reset: EL1, interrupts masked, MMU off, SP_EL1 selected.
+    pub fn new() -> Self {
+        CpuCtx { r: [0; 34], vr: [0; 32], pc: 0, nzcv: [0; 4], pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1,
+            icount: 0, status: Status::Ready, last_insn: 0, sysregs: HashMap::default(), sp_alt: 0, spsel: 1, cur_el: 1,
+            daif: 0x3C0, irq_pin: false, idle_skip: 0, fire_at_vt: f64::INFINITY, cntv_deadline: None, mmu_on: false,
+            in_gl: false, gxf_bank: HashMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None,
+            pending: None, pc_ring: [0; 64], pc_ring_idx: 0, bp: 0, bp_hit: false }
+    }
+}
+impl Default for CpuCtx { fn default() -> Self { Self::new() } }
+
+impl Machine {
+    /// Exchange the live CPU with `o` (the other core). RAM is shared; every cache keyed by the
+    /// translation regime is invalidated (TLB flush + mem_epoch bump; code_epoch bump for blocks).
+    pub fn swap_ctx(&mut self, o: &mut CpuCtx) {
+        use std::mem::swap;
+        swap(&mut self.r, &mut o.r); swap(&mut self.vr, &mut o.vr); swap(&mut self.pc, &mut o.pc);
+        let mut f = [self.n, self.z, self.c, self.v]; swap(&mut f, &mut o.nzcv);
+        self.n = f[0]; self.z = f[1]; self.c = f[2]; self.v = f[3];
+        swap(&mut self.pac_lo, &mut o.pac_lo); swap(&mut self.pac_hi, &mut o.pac_hi);
+        swap(&mut self.icount, &mut o.icount); swap(&mut self.status, &mut o.status); swap(&mut self.last_insn, &mut o.last_insn);
+        swap(&mut self.sysregs, &mut o.sysregs); swap(&mut self.sp_alt, &mut o.sp_alt); swap(&mut self.spsel, &mut o.spsel);
+        swap(&mut self.cur_el, &mut o.cur_el); swap(&mut self.daif, &mut o.daif); swap(&mut self.irq_pin, &mut o.irq_pin);
+        swap(&mut self.idle_skip, &mut o.idle_skip); swap(&mut self.fire_at_vt, &mut o.fire_at_vt);
+        swap(&mut self.cntv_deadline, &mut o.cntv_deadline); swap(&mut self.mmu_on, &mut o.mmu_on); swap(&mut self.in_gl, &mut o.in_gl);
+        swap(&mut self.gxf_bank, &mut o.gxf_bank); swap(&mut self.gxf_enters, &mut o.gxf_enters);
+        swap(&mut self.exc_count, &mut o.exc_count); swap(&mut self.async_count, &mut o.async_count);
+        swap(&mut self.idle_pc, &mut o.idle_pc); swap(&mut self.pending, &mut o.pending);
+        swap(&mut self.pc_ring, &mut o.pc_ring); swap(&mut self.pc_ring_idx, &mut o.pc_ring_idx);
+        swap(&mut self.bp, &mut o.bp); swap(&mut self.bp_hit, &mut o.bp_hit);
+        self.flush_tlb();
+        self.code_epoch = self.code_epoch.wrapping_add(1);
+    }
+}

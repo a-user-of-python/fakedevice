@@ -21,6 +21,22 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   if (!module_) module_ = new WebAssembly.Module(fs.readFileSync(WASM));
   const devices = [], mmioLog = new Map(), uartRxQueue = [];
   let irqPin = false;
+  // Second CPU context (a coprocessor sharing RAM): while it is live (ctx 1) its MMIO goes to its own
+  // device map (cp.devices, its address space) and its IRQ line is cp.irqPin.
+  let ctx = 0;
+  const cp = { devices: [], mmioLog: new Map(), irqPin: false, onMmio: null };
+  function cpFind(addr) { for (const d of cp.devices) if (addr >= d.base && addr < d.base + d.size) return d; return null; }
+  function cpRead(addr, size) {
+    const d = cpFind(addr); const v = d ? (d.read(addr - d.base, size) & M64) : 0n;
+    if (!d) { const k = "0x" + addr.toString(16); cp.mmioLog.set(k, (cp.mmioLog.get(k) || 0) + 1); }
+    if (cp.onMmio) cp.onMmio('r', addr, size, v, d);
+    return v;
+  }
+  function cpWrite(addr, val, size) {
+    const d = cpFind(addr); if (d) d.write(addr - d.base, val, size);
+    else { const k = "0x" + addr.toString(16); cp.mmioLog.set(k, (cp.mmioLog.get(k) || 0) + 1); }
+    if (cp.onMmio) cp.onMmio('w', addr, size, val, d);
+  }
   function findDev(addr) { for (const d of devices) if (addr >= d.base && addr < d.base + d.size && (!d.claims || d.claims(addr))) return d; return null; }
   function mmioRead(addr, size) {
     const d = findDev(addr);
@@ -46,9 +62,9 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   }
   const instance = new WebAssembly.Instance(module_, { env: {
     host_uart_tx: b => onUart(b),
-    host_mmio_read: (a, s) => i64(mmioRead(u(a), s)),
-    host_mmio_write: (a, v, s) => mmioWrite(u(a), u(v), s),
-    host_irq_pin: () => (irqPin ? 1 : 0),
+    host_mmio_read: (a, s) => i64(ctx ? cpRead(u(a), s) : mmioRead(u(a), s)),
+    host_mmio_write: (a, v, s) => ctx ? cpWrite(u(a), u(v), s) : mmioWrite(u(a), u(v), s),
+    host_irq_pin: () => ((ctx ? cp.irqPin : irqPin) ? 1 : 0),
     host_jit: (ptr, len, reuse) => jitInstall(ptr, len, reuse),
   } });
   const e = instance.exports;
@@ -140,7 +156,26 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     get nzcv() { return e.krnl_get_nzcv(); },
     get devices() { return devices; },
     addDevice(d) { devices.push(d); },
-    setIrqPin(b) { irqPin = !!b; e.krnl_set_state(6, irqPin ? 1n : 0n); },
+    setIrqPin(b) { irqPin = !!b; if (!ctx) e.krnl_set_state(6, irqPin ? 1n : 0n); },
+    // ---- coprocessor context (wasm/src/lib.rs CpuCtx): shares RAM with the AP, own registers/sysregs/MMIO map ----
+    coproc: cp,
+    get ctx() { return ctx; },
+    swapCtx() { ctx = e.krnl_ctx_swap(); e.krnl_set_state(6, (ctx ? cp.irqPin : irqPin) ? 1n : 0n); return ctx; },
+    resetCoproc() { if (ctx) this.swapCtx(); e.krnl_ctx_reset(); },
+    setCoprocIrq(b) { cp.irqPin = !!b; if (ctx) e.krnl_set_state(6, cp.irqPin ? 1n : 0n); },
+    // Run the coprocessor for up to n instructions, then return to the AP. Returns its status.
+    // inspect(m), if given, runs while the coprocessor is still live (pc, regs, sysregs, lastPcs are its own).
+    runCoproc(n, inspect) {
+      if (ctx) throw new Error("runCoproc: coprocessor already live");
+      this.swapCtx();
+      let st;
+      // WFI: the core returns at once with status wfi; architecturally a WFI may wake spuriously,
+      // so the next slice resumes it (cp.wfis counts them; the timer/IRQ is re-checked by the run loop).
+      if (e.krnl_status() === 4) { e.krnl_set_status(0); cp.wfis = (cp.wfis || 0) + 1; }
+      try { st = e.krnl_status() === 0 ? STATUS[e.krnl_run(BigInt(Math.max(0, Math.floor(n))))] : STATUS[e.krnl_status()]; if (inspect) inspect(this); }
+      finally { this.swapCtx(); }
+      return st;
+    },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },
     get jitStats() { return { compiled: jitCompiled, ms: Math.round(jitMs), mod: Math.round(jitMod), inst: Math.round(jitInst), set: Math.round(jitSet), bytes: jitBytes }; },

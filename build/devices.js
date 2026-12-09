@@ -187,7 +187,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
     read(off) {
       off = Number(off);
       let v = 0n;
-      if (off === 0x44) v = 0x10n;
+      if (off === 0x44) v = dev.cpuControl ? dev.cpuControl() : 0x10n;   // a real coprocessor behind it (build/coproc.js) reports its own state
       else if (off === A2I_CTRL) v = (1n << 17n) | ((regs.get(off) || 0n) & 1n);                        // inbox: empty (consumed at once)
       else if (off === I2A_CTRL) v = (q.length ? BigInt(Math.min(q.length, 15)) << 20n : (1n << 17n)) | ((regs.get(off) || 0n) & 1n);   // outbox: count 23:20, EMPTY 17, enable 0 (AppleA7IOP read path)
       else if (off === 0x8830) v = q.length ? q[0][0] : 0n;
@@ -197,6 +197,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
     },
     write(off, val) {
       off = Number(off); L('w', off.toString(16), val.toString(16)); const was = regs.get(off) || 0n; regs.set(off, val);
+      if (off === 0x44 && dev.onCpuControl) dev.onCpuControl(val, was);                      // CPU_CONTROL write (RUN = bit 4)
       if (off === I2A_CTRL && (val & 1n) && !(was & 1n) && opts.onEnable) opts.onEnable(push);   // AP starts listening (sepOS)
       if (off === 0x8808) ap2iop(regs.get(0x8800) || 0n, val);
     },
@@ -968,6 +969,11 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
       }
       return st;
     };
+  }
+  // GPU coprocessor (pack.gfxCoproc): Apple's GFX firmware on a second emulated ARM64 core, started by a RUN write
+  // to gfx-asc CPU_CONTROL. Node only, wasm core only, and only when the firmware file is present locally.
+  if (pack.gfxCoproc && out.gfx && m.coproc && opts.gfxCoproc !== false && typeof require === 'function') {
+    try { out.gfxCpu = require('./coproc.js').attachGfxCoproc(m, out.gfx, pack, opts, log); } catch (err) { log('gfx coproc: ' + err.message); }
   }
   return out;
 }

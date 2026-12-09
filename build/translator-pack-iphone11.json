@@ -4459,7 +4459,7 @@
     }
   },
   "nvmeModel": {
-    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true — writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 — the field was dropped from this pack copy).",
+    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true \u2014 writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 \u2014 the field was dropped from this pack copy).",
     "node": "ans",
     "window": 3,
     "irq": 422,
@@ -5429,5 +5429,20 @@
     ],
     "a2iCtrl": 33032,
     "i2aCtrl": 33036
+  },
+  "gfxCoproc": {
+    "note": "r79: the GFX ASC firmware (Apple's, local only: runs/agx, git-ignored) on a second emulated ARM64 core (build/coproc.js). iop-gfx-nub has no-firmware-service: iBoot preloads the firmware; here the host does. CHOSEN: carveBase 0x910000000 / carveSize 0x2000000 = a DRAM carveout above the kernel's memSize (0x900000000) and above the N104 framebuffer carveout (0x900000000 + 0x5a9000), never handed to the kernel; segments are placed at carveBase + (vmaddr - first vmaddr) (__TEXT then __DATA, contiguous as linked). CHOSEN: bootArg 0 (x0 at entry; the real value comes from the AGX driver / iBoot and is unknown). CHOSEN: ratio 1 (GPU-core instructions per AP instruction while it runs). The core starts at EL1, MMU off, DAIF masked, at the LC_UNIXTHREAD pc translated to its load address, when the AP writes RUN (bit 4) to gfx-asc CPU_CONTROL (+0x44); its MMIO goes to its own (empty, logged) address space.",
+    "firmware": "runs/agx/armfw_g12p.bin",
+    "carveBase": "0x910000000",
+    "carveSize": "0x2000000",
+    "bootArg": "0x0",
+    "ratio": 1,
+    "bootTags": {
+      "PTPB": "carve+0x100000",
+      "PTPS": "0x100000",
+      "GptB": "carve+0x200000",
+      "PplB": "carve+0x204000"
+    },
+    "midr": "0x611F0150"
   }
 }

@@ -1086,3 +1086,52 @@ once pmgr's function-pmp_control is available; ApplePMP never got a READY on its
 ApplePMP dispatch: type bits 55:52, sub 51:48; type0 sub0 READY -> AP sends sub1 INIT_MEMORY -> sub2 ACK.
 Hypothesis: the PMP model sending READY (ep 32) and acking INIT_MEMORY lets ApplePMP reach state 2.
 Prediction: a2i type0 sub1 appears in the pmp app log; AGX start passes 0x93116e4 and logs IOUAT errors next.
+
+## r79 — SEP keystore cmd 101 (console: "AppleSEPKeyStore operation failed sel: 101 ret:e00002e2")
+Finding: the message is printed by the kernel sks command path 0x…90692e0 ("sel" = the sks command, sent as the
+mailbox tag byte), so the SEP model receives tag 101 and answers it framing-only.
+Hypothesis: the framing-only reply to cmd 101 is what the kernel turns into kIOReturnNotPermitted.
+Prediction (baseline run, model unchanged): the sepOS app log shows an sks request with tag 101 near the end of boot.
+
+## r79 — GPU coprocessor infrastructure: Apple's GFX firmware on a second ARM64 context
+Built: wasm CpuCtx + Machine::swap_ctx (second CPU sharing RAM; TLB/VA caches/blocks invalidated by epoch bumps on
+each swap), wasm_machine.cjs runCoproc/swapCtx with a separate MMIO map for the coprocessor, build/coproc.js (loader
+into the CHOSEN carveout 0x910000000, start on CPU_CONTROL RUN, time slicing), tools/gfx_run.cjs.
+Hypothesis A (forced start, GFX_START=1 GFX_ONLY=2e6): the firmware's startup at 0x204 runs MMU-off from the carveout,
+sets VBAR, builds its page tables and enables the MMU; prediction: it then either touches ASC-local MMIO (logged, reads 0)
+or takes a first exception, reported with ESR/ELR.
+Hypothesis B (normal boot): the AP never writes RUN to gfx-asc CPU_CONTROL by 4e9 (r75: gfx-asc untouched; AGX start
+is blocked on the PMP power gate), so the GPU core stays in reset and the boot reaches krnl11# at unchanged speed.
+- r79 result A (bootArg only): startup runs MMU-off from 0x910000000 (VBAR = load base, d0 = PA-VA delta), then builds
+  page tables at PA 0 (writes 0x0, 0x4000, 0x8000, 0xc000.. land in the GPU core's empty MMIO space). The table base is
+  not from x0: the startup reads an RTKit boot-argument table inside __TEXT (byte-reversed fourcc records: STKG SOC_ SOCR
+  CpAd WrAd IOBA IOSZ DSRL DSVS DSCL RTSZ(=0xb4000) v8Fq PTPB PTPS IGNT SNeo PTVB T1Ps GptB GptS PplB DSZS DSZL TUNS TUNZ
+  RTTO McRA), shipped zero for iBoot to fill. PTPB (page-table physical base) = 0 -> tables at PA 0.
+## r80: fill PTPB = carve+0x100000, PTPS = 0x100000 (CHOSEN). Prediction: tables land in the carveout (no MMIO writes at
+  0..0xffff), the startup enables the MMU and continues at its high VA; next stop is MMIO (IOBA = 0 still) or an exception.
+- r80 result: tables now in the carveout; MMU on (SCTLR 0x881005, TTBR1 = PTPB); the expected instruction abort on the
+  PA after the MMU switch is caught by the high-VA vector and execution continues at 0xffffff80000005ec (by design).
+  Next stop: unknown-CPU panic: the startup matches MIDR & 0xff0ffff0 against Apple ASC parts (partnums 0x0d 0x0e 0x0f 0x14
+  0x15 0x26 0x240-0x245 0x250-0x252); the core returned the AP's MIDR 0x611F01A0. Core change: MIDR_EL1 reads the
+  context's own sysreg when set. With MIDR 0x611F0150 (CHOSEN, partnum 0x15, guess: not identified from any document) it
+  runs 33k instructions then panics "GXF !update_map": its genter is 0x00201421 (GENTER with imm5), which the core treated
+  as an AMX no-op.
+## r81: GENTER decodes 0x00201420..0x0020143f (imm5 ignored). Prediction: the GL1 map-update path at GXF_ENTER 0x6630
+  runs and the firmware passes its first update_map; next stop further into RTKit init (MMIO or another panic).
+- r81 result: GL1 entered (GXF_ENTER 0x6630) and the first update_map (page tables mapped at VA 0xffffff8001f00000) succeeds;
+  then "GXF !invalid range" for a page at VA 0: the init maps two more iBoot-provided regions, GptB/GptS (base PA, size;
+  GptS ships 0x4000) and PplB (one page; the firmware writes a header with magic 0x4b1d000000000002 there), both zero.
+## r82: GptB = carve+0x200000, PplB = carve+0x204000 (CHOSEN, unknown real meaning), MIDR 0x611F0150 in the pack.
+  Prediction: init passes the region mapping, programs TTBR1/TCR again and continues into RTKit (first MMIO access
+  in the GPU core's own space, or the next panic).
+- r82 result (forced start, 5e7 GPU instructions): init completes; RTKit runs (SVC exception = its syscall path) and the
+  firmware touches real SoC MMIO from its own core: gfx-asc ASC regs 0x206400040/0x400/0x80c/0xa00-0xa8c/0xc00-0xc18,
+  0x206150000, 0x206120010/0x8, 0x206051838, and then polls 0x206404108 / reads 0x206404810, 0x206404818 (~1344 times each)
+  = the IOP side of the ascwrap-v2 mailbox (ASC+0x4000): it reached its mailbox wait loop.
+## r83: normal boot with the GPU core attached (not forced). Hypothesis B above. Prediction: no RUN write, gpu status
+  'reset', krnl11# reached, speed within noise of the pre-change core (git stash baseline).
+- r83 result: confirmed. Normal boot to 4e9 with the GPU core attached: no RUN write (gpu status 'reset', 0 GPU MMIO),
+  krnl11# reached (fb_boot 4e9 and gfx_run 4e9). speed.cjs 1.2e9 (two runs concurrently): new core 39.1 cpu MIPS,
+  pre-change core 39.8, UART hash identical (77f4115f0a72). Next: the AP never starts the GPU (AGX start is blocked on the
+  PMP power gate, r78); once it does, the GPU core's MMIO (ASC regs, the IOP-side mailbox at ASC+0x4000) must be wired
+  to the gfx-asc mailbox in place of the scripted gfxModel.

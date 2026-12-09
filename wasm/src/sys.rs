@@ -294,7 +294,7 @@ impl Machine {
             SP_EL0 => if self.spsel != 0 { self.sp_alt } else { self.r[32] },
             SPSEL => self.spsel as u64,
             DAIF => self.daif as u64,
-            0xC000 => 0x611F_01A0,                       // MIDR_EL1 (3,0,0,0,0)
+            0xC000 => self.sysregs.get(&0xC000).copied().unwrap_or(0x611F_01A0),   // MIDR_EL1 (3,0,0,0,0); a coprocessor context sets its own
             k if k == k5(3, 0, 0, 0, 5) => 0,            // MPIDR_EL1
             CURRENT_EL => (self.cur_el as u64) << 2,
             k if k == k5(3, 3, 0, 0, 1) => 0x8444_C004, // CTR_EL0
@@ -339,9 +339,9 @@ impl Machine {
         let pc = self.pc;
         let next = pc.wrapping_add(4);
         let rd = insn & 31;
-        // GXF: GENTER 0x00201420 / GEXIT 0x00201400
-        if insn == 0x0020_1420 || insn == 0x0020_1400 {
-            let enter = insn == 0x0020_1420;
+        // GXF: GENTER 0x00201420 (+ imm5 in bits 4:0: the GFX ASC firmware enters with 0x00201421) / GEXIT 0x00201400
+        if insn & 0xFFFF_FFE0 == 0x0020_1420 || insn == 0x0020_1400 {
+            let enter = insn != 0x0020_1400;
             if enter == self.in_gl { return Ok(Some(self.trap())); }
             for kk in GXF_BANKED {
                 let a = self.sr(kk);

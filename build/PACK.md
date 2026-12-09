@@ -154,3 +154,18 @@ N104AP device tree and appended under the root, like `filesystemsMirror`. Curren
 
 ## iBootFilledProps
 `iBootFilledProps['arm-io']`: values iBoot writes into arm-io at boot. Each entry replaces the arm-io `extraProps` property of the same name (a placeholder in the real ADT) or is added if absent, and carries a `why` that marks it CHOSEN. Today: `clock-frequencies` (121 clocks, ids 0x100..0x178, all 0 except disp0's 0x160/0x161) and `clock-frequencies-nclk` (kind 0 for each), which AppleARMIO needs to resolve clock ids at or above 0x100.
+
+## gfxCoproc — Apple's GFX firmware on a second emulated core (r79-r83)
+Node + wasm core only; skipped cleanly when `firmware` is absent (the website never has it). See build/coproc.js.
+
+| Field | Meaning |
+|---|---|
+| `firmware` | Local, git-ignored path of the GFX ASC firmware (`rkosftab` container holding a Mach-O). Apple's bytes: never committed. |
+| `carveBase`, `carveSize` | CHOSEN: DRAM carveout `0x910000000` / `0x2000000`, above the kernel's memSize (ends `0x900000000`) and above the N104 framebuffer carveout (`0x900000000`, 0x5a9000 bytes). Segments are loaded at `carveBase + (vmaddr - first vmaddr)`: __TEXT `0x910000000` (+0x48000), __DATA `0x910048000` (+0x6c000), zero-filled to vmsize. |
+| `bootArg` | CHOSEN `0`: x0 at entry (the startup saves it but takes its layout from the boot tags). |
+| `midr` | CHOSEN `0x611F0150`: the GPU core's MIDR_EL1. The startup panics unless MIDR & 0xff0ffff0 names a known Apple ASC part (partnums 0x0d 0x0e 0x0f 0x14 0x15 0x26 0x240-0x245 0x250-0x252); which one the t8030 GFX ASC really is was not determined (guess: 0x15). |
+| `bootTags` | RTKit boot-argument records inside the image (byte-reversed fourcc, u32 length, value), shipped zero for iBoot to fill; found by tag. CHOSEN: `PTPB` page-table physical base = carve+0x100000, `PTPS` its size = 0x100000, `GptB` = carve+0x200000 (region of `GptS` = 0x4000 bytes as shipped), `PplB` = carve+0x204000 (one page; the firmware writes a header there). Real meanings of GptB/PplB are not known. Other tags (IOBA IOSZ DSVS DSCL PTVB TUNS RTTO ...) stay as shipped. |
+| `ratio` | CHOSEN `1`: GPU-core instructions run per AP instruction while the GPU core runs (time slicing after each AP `run()`). |
+
+The core starts at the LC_UNIXTHREAD pc's physical address, EL1, MMU off, DAIF masked, when the AP writes RUN (bit 4)
+to gfx-asc CPU_CONTROL (+0x44). Its MMIO goes to its own device map (`m.coproc.devices`, empty: every access is logged).

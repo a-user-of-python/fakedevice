@@ -35,7 +35,7 @@ static mut BUF: Vec<u8> = Vec::new();
 #[allow(static_mut_refs)]
 fn m() -> &'static mut Machine { unsafe { M.get_or_insert_with(Machine::new) } }
 
-#[no_mangle] pub extern "C" fn krnl_reset() { unsafe { M = Some(Machine::new()); } }
+#[no_mangle] pub extern "C" fn krnl_reset() { unsafe { M = Some(Machine::new()); ALT = None; CTX = 0; } }
 /// Returns a pointer to a scratch buffer of `len` bytes that JS fills before krnl_load.
 #[no_mangle]
 #[allow(static_mut_refs)]
@@ -137,3 +137,19 @@ pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
 #[no_mangle] pub extern "C" fn krnl_svc_hit() -> u32 { let mm = m(); let h = mm.svc_hit; mm.svc_hit = false; h as u32 }
 /// Restrict the svc/abort trace to one kernel thread (TPIDR_EL1 value; 0 = all). Clears the ring.
 #[no_mangle] pub extern "C" fn krnl_svc_thread(t: u64) { let mm = m(); mm.svc_thread = t; mm.svc_ring.clear(); mm.svc_idx = 0; }
+
+// ---- second CPU context (coprocessor) sharing RAM with the AP ----
+static mut ALT: Option<crate::CpuCtx> = None;
+static mut CTX: u32 = 0;
+/// Swap the live CPU with the parked one (created in reset state on first use). Returns the
+/// id of the context now live (0 = the AP, 1 = the coprocessor). The host routes MMIO by it.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn krnl_ctx_swap() -> u32 {
+    unsafe { let o = ALT.get_or_insert_with(crate::CpuCtx::new); m().swap_ctx(o); CTX ^= 1; CTX }
+}
+#[no_mangle] pub extern "C" fn krnl_ctx_id() -> u32 { unsafe { CTX } }
+/// Reset the parked context (only while the AP is live).
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn krnl_ctx_reset() { unsafe { if CTX == 0 { ALT = Some(crate::CpuCtx::new()); } } }
