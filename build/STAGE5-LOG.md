@@ -1004,3 +1004,22 @@ bit21=1, Rt2=11111) as LDXP/STXP with size from bits 31:30 = 01 (2-byte elements
 and never compared: the queue head became garbage. An emulator bug (environment), not kernel state.
 Change r55: CASP implemented in wasm/src/lib.rs and build/emu.js (pair compare, store on match, old pair -> Rs,Rs+1).
 Prediction: no "initproc exited" panic; launchd proceeds past "Cache sent to launchd" to later daemons / the shell.
+## r55 verdict — MET; r56
+No initproc panic: "Early boot complete. Continuing system boot." The core then stopped: status halted, BRK #1 at EL0
+pc 0x1022c01ec. Both cores treated BRK as a bare-metal halt even with VBAR_EL1 set; on hardware BRK is a synchronous
+exception (EC 0x3C, ELR = the BRK) that the kernel turns into SIGTRAP / a crash report for that process.
+Change r56: BRK is delivered to EL1 whenever VBAR_EL1 is set (bare-metal tests, VBAR=0, still halt).
+Prediction: the trapping process is killed by the kernel (crash line or launchd respawn), boot continues.
+## r57 — SEP tag 25 (AppleSEPKeyStore selector 17)
+After launchd's early boot, daemons fail "AppleSEPKeyStore:<pid>:operation failed (sel: 17 ret: e00002bc)". Selector 17
+sends tag 25 (sender 0x…906be18): inputs u64 (+88) and two u32 (+96/+100); output a data buffer (+104 pointer /
++112 length, freed by the caller). Two reply layouts tried in parallel: A status+u64+u32 (errors stay), B status +
+u32 length 0 = empty data blob (errors gone). Kept B: the model has no per-client data to return.
+## r58 — the shell job never loads: launchd reads only its signed job cache
+Hypothesis: a release launchd loads jobs only from /System/Library/xpc/launchd.plist (validated by
+launchd_cache_loader via launchd.plist.sig, cdhash = sha256(alternate SHA-256 CodeDirectory)[:20], checked against
+the trust caches — log: "cdhash … eae3d139… is trusted"), so com.krnl11.sh.plist in LaunchDaemons is never read.
+Change: tools/author_launchd_cache.cjs (build/launchd_cache.js, shared with the page) adds the job to the cache (same size, padded before the offset table), re-hashes
+both CodeDirectories (scheme verified: recomputing the stock hashes reproduces the stock slots), and the new cdhash
+joins our own trust-cache module (shell/build_tc.py --cdhash=). Apple's files are edited only in the local overlay.
+Prediction: "cdhash 63953ab5… is trusted", then launchd spawns /private/var/krnl11/bin/sh and `krnl11# ` appears.

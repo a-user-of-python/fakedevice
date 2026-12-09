@@ -504,6 +504,15 @@ function sepOS(cfg, lg, m, pack) {
       state.lastSks = 'cmd 27 fetch event -> none';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
+    // cmd 25 (r57; sender 0x…906be18, AppleSEPKeyStore selector 17): inputs u64 (+88), u32 x2 (+96); outputs a data
+    // buffer (+104 pointer / +112 length, freed by the caller). The model keeps no per-client data for it: empty.
+    if (tag === 25 && raw && outPa && raw.length >= 88) {
+      const v = (typeof process !== 'undefined' && process.env && process.env.SKS25) || 'B';
+      const rep = sksEncodeRaw(raw.subarray(4, 84), v === 'B' ? le32(0, 0) : le32(0, 0, 0, 0)); wrBytes(outPa, rep);
+      L('sks-reply', tag, 'status 0 empty data (' + v + ')', rep.length);
+      state.lastSks = 'cmd 25 -> empty';
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
     state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
     const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }

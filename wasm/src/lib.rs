@@ -145,6 +145,8 @@ pub struct Machine {
     pub mmu_stat: [u64; 5],
     /// Last PCs where the run loop dispatched: a block entry (fast path) or a single interpreted step.
     pub pc_ring: [u64; 64], pub pc_ring_idx: usize,
+    /// EL0 svc trace (debug aid): per entry [icount, ttbr0, x16, x0, x1, x2]; svc_on gates it.
+    pub svc_ring: Vec<[u64; 6]>, pub svc_idx: usize, pub svc_on: bool, pub svc_break: Vec<u64>, pub svc_hit: bool,
 }
 
 const PCACHE: usize = 256;
@@ -228,7 +230,7 @@ impl Machine {
             idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
-            tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0,
+            tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
             vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),

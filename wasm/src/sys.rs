@@ -150,10 +150,21 @@ impl Machine {
         true
     }
     fn deliver_svc(&mut self, imm: u32, ret: u64) -> bool {
+        if self.svc_on && self.cur_el == 0 {
+            if self.svc_ring.len() < 65536 { self.svc_ring.push([0; 6]); }
+            let n = self.svc_ring.len(); let i = self.svc_idx % n;
+            self.svc_ring[i] = [self.icount, self.sr(TTBR0), self.r[16], self.r[0], self.r[1], self.r[2]];
+            self.svc_idx = self.svc_idx.wrapping_add(1);
+            if self.svc_break.contains(&self.r[16]) { self.svc_hit = true; self.status = Status::Wfi; }
+        }
+        self.deliver_sync(0x15, imm, ret)
+    }
+    /// Synchronous exception with an immediate-carrying syndrome (SVC 0x15, BRK 0x3C) to EL1.
+    fn deliver_sync(&mut self, ec: u64, imm: u32, ret: u64) -> bool {
         let vbar = self.sr(VBAR);
         if vbar == 0 { return false; }
         let from_el0 = self.cur_el == 0;
-        self.sysregs.insert(ESR, (0x15 << 26) | (1 << 25) | (imm & 0xFFFF) as u64);
+        self.sysregs.insert(ESR, (ec << 26) | (1 << 25) | (imm & 0xFFFF) as u64);
         self.sysregs.insert(ELR, ret);
         let spsr = self.spsr_now(from_el0);
         self.sysregs.insert(SPSR, spsr);
@@ -350,7 +361,10 @@ impl Machine {
             return Ok(Some(true));
         }
         if insn & 0xFFFE_0000 == 0x0020_0000 { self.pc = next; return Ok(Some(true)); }          // AMX: no-op
-        if insn & 0xFFE0_001F == 0xD440_0000 || insn & 0xFFE0_001F == 0xD420_0000 {             // HLT / BRK
+        if insn & 0xFFE0_001F == 0xD420_0000 && self.deliver_sync(0x3C, (insn >> 5) & 0xFFFF, self.pc) {
+            return Ok(Some(true));                                     // BRK -> EL1 (EC 0x3C, ELR = the BRK), r56
+        }
+        if insn & 0xFFE0_001F == 0xD440_0000 || insn & 0xFFE0_001F == 0xD420_0000 {             // HLT / BRK (bare metal)
             self.status = Status::Halted; self.last_insn = insn; return Ok(Some(false));
         }
         if insn & 0xFFE0_001F == 0xD400_0001 {                                                  // SVC

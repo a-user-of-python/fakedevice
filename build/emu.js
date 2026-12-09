@@ -548,11 +548,11 @@ function createMachine(onUart, onLog, opts = {}) {
   // instruction's imm16, ELR = the return address (SVC + 4), FAR untouched.
   // Before this, SVC was a host trap that halted the machine, so no user
   // syscall could ever be delivered to the kernel.
-  function deliverSvc(imm, retPc) {
+  function deliverSvc(imm, retPc, ec = 0x15n) {
     const vbar = sysregs.get("3,0,12,0,0") || 0n;
     if (!vbar) return false;
     const fromEl0 = curEl === 0;
-    sysregs.set("3,0,5,2,0", (0x15n << 26n) | (1n << 25n) | BigInt(imm & 0xFFFF));   // ESR_EL1: SVC_64
+    sysregs.set("3,0,5,2,0", (ec << 26n) | (1n << 25n) | BigInt(imm & 0xFFFF));   // ESR_EL1: SVC_64 / BRK (0x3C)
     sysregs.set("3,0,4,0,1", retPc);                             // ELR_EL1
     const nzcv = (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);
     const panBit = ((sysregs.get("3,0,4,2,3") || 0n) & 1n) << 22n;
@@ -950,6 +950,7 @@ function createMachine(onUart, onLog, opts = {}) {
     }
     if (((insn & 0xFFFE0000) >>> 0) === 0x00200000) { pc = nextPc; return true; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4400000) { status = "halted"; trapInfo = "HLT at PC 0x" + pc.toString(16); return false; }
+    if (((insn & 0xFFE0001F) >>> 0) === 0xD4200000 && deliverSvc((insn >> 5) & 0xFFFF, pc, 0x3Cn)) return true;   // BRK -> EL1 (r56)
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4200000) { status = "halted"; trapInfo = "BRK #" + ((insn >> 5) & 0xFFFF) + " at PC 0x" + pc.toString(16); return false; }
     if (((insn & 0xFFE0001F) >>> 0) === 0xD4000001) {          // SVC: deliver to the kernel (f491)
       if (deliverSvc((insn >> 5) & 0xFFFF, nextPc)) return true;
