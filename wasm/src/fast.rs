@@ -410,6 +410,8 @@ fn bslot(pc: u64) -> usize { ((pc >> 2) ^ (pc >> 14)) as usize & (BLKN - 1) }
 #[inline(always)]
 fn may_store(x: &D) -> bool { matches!(x.op, STP | HCALL | SAFE) || (x.op == LDST && x.e == 0) }
 #[inline(always)]
+fn is_plain(op: u8) -> bool { op != SLOW && op < LDST || (CSEL..=ADRP).contains(&op) || (RETPAC..=BLRPAC).contains(&op) }
+#[inline(always)]
 fn is_branch(op: u8) -> bool { (B..=BLR).contains(&op) || (RETPAC..=BLRPAC).contains(&op) }
 
 impl Machine {
@@ -500,11 +502,22 @@ impl Machine {
             let Some(bp) = self.block_at() else { break };
             #[cfg(feature = "prof")] crate::prof::ev(0);
             let b = unsafe { &*bp };
-            let len = (b.len as u64).min(budget - n) as usize;
+            let mut len = (b.len as u64).min(budget - n) as usize;
+            // Plain records (ALU, branches) run no host code: they move icount by exactly one and cannot
+            // change the IRQ pin, status, DAIF or code epoch. So the per-record run-loop checks reduce to
+            // a length clamp (stop where icount reaches lim; the first record always runs) plus a full
+            // check after each heavy record (memory, SAFE, HCALL).
+            if lim != u64::MAX { len = len.min(lim.saturating_sub(self.icount).max(1) as usize); }
             let mut done = 0usize;
             for j in 0..len {
                 let x = &b.ds[j];
-                if checks && j > 0 && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
+                if is_plain(x.op) {
+                    #[cfg(feature = "prof")] crate::prof::hit(0, x.insn);
+                    let _ = self.exec_op(h, x);
+                    n += 1;
+                    done += 1;
+                    continue;
+                }
                 let pc = self.pc;
                 let r = if x.op == SAFE {
                     #[cfg(feature = "prof")] crate::prof::hit(2, x.insn);
@@ -525,6 +538,7 @@ impl Machine {
                 if self.status != crate::Status::Ready || (x.op == SAFE && self.pc != pc.wrapping_add(4)) { done = usize::MAX; break; }
                 // A store that reached a code page made every block stale (this one included).
                 if may_store(x) && self.code_epoch != b.cep { done = usize::MAX; break; }
+                if checks && j + 1 < len && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
             }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
