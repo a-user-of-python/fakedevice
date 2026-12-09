@@ -402,8 +402,8 @@ impl Machine {
 pub(crate) const BLKN: usize = 16384;
 pub(crate) const BLKMAX: usize = 16;
 
-pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub cep: u32, pub len: u32, pub ptr: *mut u8, pub ds: [D; BLKMAX] }
-impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, cep: 0, len: 0, ptr: std::ptr::null_mut(), ds: [D_EMPTY; BLKMAX] } } }
+pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub cep: u32, pub len: u32, pub ptr: *mut u8, pub pure: bool, pub ds: [D; BLKMAX] }
+impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, cep: 0, len: 0, ptr: std::ptr::null_mut(), pure: false, ds: [D_EMPTY; BLKMAX] } } }
 
 #[inline(always)]
 fn bslot(pc: u64) -> usize { ((pc >> 2) ^ (pc >> 14)) as usize & (BLKN - 1) }
@@ -454,6 +454,8 @@ impl Machine {
             if is_branch(x.op) { break; }
             a = a.wrapping_add(4);
         }
+        // Pure: only plain records and loads (no stores, system words or helpers).
+        b.pure = b.ds[..b.len as usize].iter().all(|x| is_plain(x.op) || x.op == LDP || (x.op == LDST && x.e != 0));
         self.blocks[s] = b;
         self.mark_code_page(ptr);
         if self.blocks[s].len == 0 { None } else { Some(unsafe { self.blocks.as_mut_ptr().add(s) }) }
@@ -471,12 +473,17 @@ impl Machine {
         #[cfg(feature = "prof")] if checks { crate::prof::ev(6); }
         let mut n = 0u64;
         self.in_step = true;
-        // A block that branched back to its own start (a spin or tight loop) runs again without a lookup.
-        let mut again: Option<*mut Blk> = None;
+        // Spin fast-forward: a cycle of pure blocks (e.g. polling a RAM word) that comes back to its head
+        // with every register and flag unchanged and no slow memory access is a fixed point: each further
+        // iteration is identical until something outside the loop acts, which only happens at a run-loop
+        // check (timer limit, IRQ, budget). Whole iterations are skipped by adding their instruction count,
+        // landing in exactly the state stepping them would reach.
+        let mut cyc_pc = u64::MAX; let mut cyc_ic = 0u64; let mut cyc_side = 0u64; let mut prev_pc = u64::MAX;
+        let mut snap = [0u64; 34]; let mut snap_f = [0u8; 4];
         loop {
             // Compiled page (jit.rs) first: runs as far as it can; k == 0 means it could not even start.
             // Only when no page covers the PC is an interpreter block looked up (or built).
-            if again.is_none() && self.jit_on && !(irq_live && self.irq_pin) {
+            if self.jit_on && !(irq_live && self.irq_pin) {
                 let jb = (budget - n).min(lim.saturating_sub(self.icount)).min(u32::MAX as u64) as u32;
                 if jb > 0 {
                     if let Some(f) = self.region_for(h) {
@@ -501,9 +508,23 @@ impl Machine {
                     }
                 }
             }
-            let bp = match again.take() { Some(p) => p, None => match self.block_at() { Some(p) => p, None => break } };
+            let Some(bp) = self.block_at() else { break };
             #[cfg(feature = "prof")] crate::prof::ev(0);
             let b = unsafe { &*bp };
+            if !b.pure { cyc_pc = u64::MAX; }
+            else if b.pc == cyc_pc {
+                let f = [self.n, self.z, self.c, self.v];
+                if self.side_n == cyc_side && self.r == snap && f == snap_f && self.icount > cyc_ic {
+                    let p = self.icount - cyc_ic;
+                    let room = (budget - n).min(if lim == u64::MAX { u64::MAX } else { lim.saturating_sub(self.icount) });
+                    let k = room / p;
+                    if k > 0 { #[cfg(feature = "prof")] unsafe { crate::prof::EV[13] += k * p; } self.icount += k * p; n += k * p; if n >= budget { break; } }
+                }
+                snap = self.r; snap_f = f; cyc_ic = self.icount; cyc_side = self.side_n;
+            } else if b.pc <= prev_pc {
+                cyc_pc = b.pc; snap = self.r; snap_f = [self.n, self.z, self.c, self.v]; cyc_ic = self.icount; cyc_side = self.side_n;
+            }
+            prev_pc = b.pc;
             let mut len = (b.len as u64).min(budget - n) as usize;
             // Plain records (ALU, branches) run no host code: they move icount by exactly one and cannot
             // change the IRQ pin, status, DAIF or code epoch. So the per-record run-loop checks reduce to
@@ -550,7 +571,6 @@ impl Machine {
             // (either would change irq_live / lim, which are computed once per run_block).
             if checks && (self.icount >= lim || (irq_live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0) { break; }
             if checks { self.pc_ring[self.pc_ring_idx] = self.pc; self.pc_ring_idx = (self.pc_ring_idx + 1) & 63; }
-            if self.pc == b.pc && b.ep == self.mem_epoch && b.cep == self.code_epoch && b.tag == self.vtag(b.pc) { again = Some(bp); }
         }
         self.in_step = false;
         if n == 0 { None } else { Some((n, true)) }

@@ -144,6 +144,9 @@ pub struct Machine {
     pub jit_on: bool,
     /// Set by a compiled page's interpreter fallback (jit_safe): 1 stop the run, 2 return to the run loop.
     pub(crate) jit_exit: u8,
+    /// Bumped by every slow memory path (cache miss, MMIO, table walk): a loop whose iterations leave it
+    /// unchanged only read cached RAM (fast.rs spin fast-forward).
+    pub(crate) side_n: u64,
     /// Debug breakpoint PC (0: none): run() stops with status Halted before executing it.
     pub bp: u64,
     pub bp_hit: bool,
@@ -243,7 +246,7 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, side_n: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
@@ -423,6 +426,7 @@ impl Machine {
     #[inline(never)]
     fn read_mem_slow<H: Host>(&mut self, h: &mut H, addr: u64, size: u32) -> Result<u64, sys::Exc> {
         #[cfg(feature = "prof")] crate::prof::ev(2);
+        self.side_n += 1;
         if !self.mmu_on {
             let v = self.read_phys(h, addr, size);
             if (addr & 0xFFF) + size as u64 <= 4096 { self.vfill(0, addr, addr); }
@@ -452,6 +456,7 @@ impl Machine {
     #[inline(never)]
     fn write_mem_slow<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) -> Result<(), sys::Exc> {
         #[cfg(feature = "prof")] crate::prof::ev(3);
+        self.side_n += 1;
         if !self.mmu_on {
             self.write_phys(h, addr, val, size);
             if (addr & 0xFFF) + size as u64 <= 4096 { self.vfill(1, addr, addr); }
@@ -551,6 +556,7 @@ impl Machine {
     #[inline(never)]
     fn fetch_slow<H: Host>(&mut self, h: &mut H) -> Result<Option<u32>, sys::Exc> {
         #[cfg(feature = "prof")] crate::prof::ev(4);
+        self.side_n += 1;
         let pc = self.pc;
         let pa = if self.mmu_on {
             self.access_fetch = true;

@@ -1192,3 +1192,20 @@ Model: agx_hw.js (storage + set/clear mask + ID block) and an EMPTY mailbox stan
 mailbox code registers. Result: firmware sends RTKit HELLO 0x0010_0000_000b_000b (ep 0, v11) and idles in WFI.
 Prediction: once the mailbox is wired to the AP's gfx-asc, HELLO_ACK -> EPMAP and the first sgx reads appear.
 Plan: build/AGX-HW.md.
+
+## r88 — IOUAT (AGX mapHardwareResources 0x…8164714): GUAT carve-outs
+Static reading: IOUAT::mapHardwareResources reads, from its provider's registry entry, gfx-shared-region-base (8 bytes,
+u64 PA), ttbat-phys-addr-base (4 bytes, u32 page number, PA = n<<14) and gfx-handoff-base (8 bytes, u64 PA); each is
+wrapped by IOMemoryDescriptor::withPhysicalAddress(pa, 0x4000, 3) and mapped (TTBR1 map(0), TTBAT/handoff map(0x700)).
+The kernel VAs go to globals 0x…9b58d10 (TTBAT) /d18 (TTBR1) /d20 (handoff) and into pmap_iommu_init(uat ops,
+"IOUAT", {0xbee5000000010003, ttbat, ttbr1, handoff}, 32) -> PPL uat init 0x…9979470. The PPL checks (0x…997223c) that
+each PA is NOT kernel-managed DRAM and lies in a /defaults pmap-io-ranges entry with flag bit 14 and signature 'GUAT'
+(0x47554154), then takes over the handoff page itself (writes magic 0x4b1d000000000002, init lock/fields; needs
+handoff+17 == 0 at entry). TTBR1/TTBAT contents are not read by IOUAT or the PPL init.
+Change: CHOSEN (iBoot-filled) sgx properties + three 16K carve-out pages after /pram: TTBR1 L1 0x912004000,
+TTBAT 0x912008000 (page 0x248002), handoff 0x91200c000, and three GUAT pmap-io-ranges entries (flags 0x4007 like
+the template's DART entries). Pages left zero (fresh DRAM).
+Hypothesis: with these, IOUAT logs no property error, the PPL accepts the ranges, AGX proceeds and writes RUN to
+gfx-asc+0x44. Prediction: wbp at 0x…8164d8c (IOUAT map success return) hits; RUN write follows.
+Blocker found first: the boot panics at ic 0.83e9 in IOMFB (pc 0x…81012a4, far 0x98, r87 open) before AGX reaches
+IOUAT (RTBuddy(GFX) start at 0.76e9). Verification runs drop disp0 from the ADT in a scratch runner only (not committed).

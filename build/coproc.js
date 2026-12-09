@@ -199,9 +199,9 @@ function wireMailbox(m, asc, pack, g, aic, log) {
     return apWrite(off, val, sz);
   };
   asc.pending = () => false;
-  // IOP side, in the firmware's own address space.
+  // IOP side, in the firmware's own address space; first in the map so it shadows any fallback stub (build/agx_hw.js).
   const base = BigInt(cfg.iopMboxBase || '0x206404000');
-  m.coproc.devices.push({ name: 'gfx-asc-iop-mbox', base, size: 0x1000n,
+  m.coproc.devices.unshift({ name: 'gfx-asc-iop-mbox', base, size: 0x1000n,
     read(off) {
       const o = Number(off);
       if (o === 0x100 || o === 0x104) return mask;
