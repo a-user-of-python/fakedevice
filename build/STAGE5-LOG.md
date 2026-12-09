@@ -939,3 +939,21 @@ the locker data layout or crypto guess is wrong.
     and replies status 0, u64 = handle. Model accepts ("bag handle 0") but the kernel still returns e00002bc: the
     reply's expected layout/content differs. Next: tools/kb_trace.cjs (single-step after the op-5 reply, find where
     e00002bc is produced).
+## r49 — load-bag reply layout (hypothesis)
+tools/kb_trace.cjs (now on the wasm core: single steps need no breakpoints, ~1 min) found e00002bc loaded as the
+default result at 0x…905dad4 in the reply waiter, then the op's decoder 0x…906fdbc returning -1: for this op it
+reads [status] then ONE u32 item (ctx+108) and requires the stream to end exactly there (consumed == length).
+The model sent [status][u64][u32 len][data]. Change: reply [status 0][u32 handle].
+Prediction: no "operation failed (sel: 6 …)"; MKB_INIT passes "Loading System KeyBag" and fails at a later step
+(the next AKS call on the bag handle, or set-system-bag).
+## r49 verdict — MET; r50 set system bag (hypothesis)
+Load bag passes (reply 92 bytes). MKB's next call: "operation failed (sel: 5 ret: e00002c2)", "Can't set system
+keybag" — sks op 6 = [status][u64 client][u32 handle 0], answered framing-only. Change: the model records the loaded
+handle as the system bag and replies [status 0] only.
+Prediction: MKB_INIT passes set-system-bag; next failure is a later MKB step, or MKB_INIT completes and boot proceeds
+past "tears in rain" toward launchd's later jobs.
+## r50 verdict — hypothesis wrong; r50b
+sks op 6 is not set-system-bag: it comes AFTER the failure (MKB unloading the bag, [u32 handle]). Selector 5 (set
+system bag, 0x…9063ee4) never reaches the SEP: it takes 4 scalars and returns e00002c2 when scalar[0] (the bag handle)
+< 1. The model handed out handle 0. Change (r50b): handles start at 1 (also removes a Node-only Buffer use, so the page
+runs the same code). Prediction: set-system passes; the next stop is a later MKB step.

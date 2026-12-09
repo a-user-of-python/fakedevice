@@ -105,6 +105,8 @@ function makeLogged(name, base, size, initial) {
 // and polls the ACTUAL state in bits 7:4 (Asahi/m1n1 pmgr documentation). The block settles
 // immediately: a written value reads back with ACTUAL = TARGET. Unwritten registers read 0.
 // One model spans every pmgr reg window; accesses are counted per window for diagnosis.
+// Logs keep their newest entries and drop a whole block at a time (amortized O(1); shift() per entry was O(n) on
+// every polled register access).
 function makePmgr(name, windows, resetValues = {}) {
   const reset = new Map(Object.entries(resetValues).map(([k, v]) => [BigInt(k), BigInt(v)]));
   const regs = new Map(); const counts = new Map(); const log = [];
@@ -115,15 +117,15 @@ function makePmgr(name, windows, resetValues = {}) {
     name, base: lo, size: hi - lo, regs, counts, log, claims: inWin,
     read(off, sz) {
       const a = lo + BigInt(off); if (!inWin(a)) return 0n;
-      if (!regs.has(a) && reset.has(a)) { const r0 = reset.get(a); counts.set(a, (counts.get(a) || 0) + 1); log.push(['r', Number(a), sz, r0]); if (log.length > 4096) log.shift(); return r0; }
+      if (!regs.has(a) && reset.has(a)) { const r0 = reset.get(a); counts.set(a, (counts.get(a) || 0) + 1); log.push(['r', Number(a), sz, r0]); if (log.length > 8192) log.splice(0, 4096); return r0; }
       const v = regs.get(a) || 0n;
       const r = (v & ~0xF0n) | ((v & 0xFn) << 4n);
-      counts.set(a, (counts.get(a) || 0) + 1); log.push(['r', Number(a), sz, r]); if (log.length > 4096) log.shift();
+      counts.set(a, (counts.get(a) || 0) + 1); log.push(['r', Number(a), sz, r]); if (log.length > 8192) log.splice(0, 4096);
       return r;
     },
     write(off, val, sz) {
       const a = lo + BigInt(off); if (!inWin(a)) return;
-      regs.set(a, val); counts.set(a, (counts.get(a) || 0) + 1); log.push(['w', Number(a), sz, val]); if (log.length > 4096) log.shift();
+      regs.set(a, val); counts.set(a, (counts.get(a) || 0) + 1); log.push(['w', Number(a), sz, val]); if (log.length > 8192) log.splice(0, 4096);
     },
     snapshot() { return { regs: [...regs] }; },
     restore(s) { regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); },
@@ -146,7 +148,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   const st = { shook: false, pendingPwr: null };   // RTKit handshake state
   // Control-register offsets (pack data): ascwrap-v2 polls 0x810c, one generation below M1's 0x8110/0x8114.
   const A2I_CTRL = opts.a2iCtrl ?? 0x8110, I2A_CTRL = opts.i2aCtrl ?? 0x8114;
-  const L = (...a) => { log.push(a); if (log.length > 4096) log.shift(); };
+  const L = (...a) => { log.push(a); if (log.length > 8192) log.splice(0, 4096); };
   const T = (type, rest = 0n) => (BigInt(type) << 52n) | rest;
   const push = (msg, ep) => { q.push([msg, BigInt(ep)]); L('i2a', msg.toString(16), ep); aic.raise(irq, 1); };
   // In-flight replies: an IOP answers some time after the AP's send returns, never inside it (AppleSEPKeyStore arms
@@ -260,7 +262,7 @@ function sepOS(cfg, lg, m, pack) {
   const coreEvent = (k, t) => { try { if (typeof createMachine !== 'undefined' && createMachine.onEvent) createMachine.onEvent(k, t); } catch (e) {} };
   const mk = (ep, op, param, data, tag = 0) => (BigInt(data >>> 0) << 32n) | (BigInt(param & 0xFF) << 24n) | (BigInt(op & 0xFF) << 16n) | (BigInt(tag & 0xFF) << 8n) | BigInt(ep & 0xFF);
   const fourcc = n => { const t = (n + '    ').slice(0, 4); return ((t.charCodeAt(0) << 24) | (t.charCodeAt(1) << 16) | (t.charCodeAt(2) << 8) | t.charCodeAt(3)) >>> 0; };
-  const L = (...e) => { lg.push(e); if (lg.length > 8192) lg.shift(); };
+  const L = (...e) => { lg.push(e); if (lg.length > 16384) lg.splice(0, 8192); };
   const send = (push, ep, op, param, data, tag) => { L('i2a', ep, op, param, (data >>> 0).toString(16)); push(mk(ep, op, param, data, tag), 0); };
   function advertise(push) {
     if (st.advertised) return; st.advertised = true;
@@ -373,6 +375,19 @@ function sepOS(cfg, lg, m, pack) {
     h.set(sha256(msg).subarray(0, 16), 0);
     return out;
   }
+  // Reply stream from raw items after the header: [u32 0x50][hdr][tail], checksum recomputed. tail = [u32 status]
+  // followed by the op's own items, e.g. load bag (r49) [status 0][u32 handle], set system bag (r50) [status 0].
+  function sksEncodeRaw(hdrIn, tail) {
+    const out = new Uint8Array(4 + 80 + tail.length), dv = new DataView(out.buffer);
+    dv.setUint32(0, 0x50, true); out.set(hdrIn.subarray(0, 80), 4); out.set(tail, 84);
+    const h = out.subarray(4, 84), ver = u32(h, 16), hl = ver === 2 ? 40 : 32;
+    const msg = new Uint8Array(24 + hl + tail.length);
+    msg.set(h.subarray(16, 40), 0); msg.set(h.subarray(40, 40 + hl), 24); msg.set(tail, 24 + hl);
+    h.set(sha256(msg).subarray(0, 16), 0);
+    return out;
+  }
+  const le32 = (...v) => { const b = new Uint8Array(4 * v.length), d = new DataView(b.buffer); v.forEach((x, i) => d.setUint32(4 * i, x >>> 0, true)); return b; };
+  const sksEncodeU32 = (hdrIn, v) => sksEncodeRaw(hdrIn, le32(0, v));
   // ---- the keystore's own state: a model device key (ours, derived from a fixed label — never an Apple secret) ----
   // Refkeys are created here and wrapped under it, so a refkey made in one boot opens in the next.
   const te = s => new TextEncoder().encode(s), cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
@@ -439,15 +454,26 @@ function sepOS(cfg, lg, m, pack) {
     }
     // op 5 (load bag, kernel AppleSEPKeyStore sel 6, r48): item [u64 client][u32 len][bag]. The bag is one this model
     // made (tools/author_keybag.py --bag: DER {v, uuid, mac}, mac = kdf("bag", uuid)[0:16]); anything else is refused
-    // with kIOReturnBadArgument, as before. Accepted -> reply u64 = the loaded bag's handle.
+    // with kIOReturnBadArgument, as before. Accepted -> reply [status 0][u32 handle] and nothing else: this op's
+    // decoder (0x…906fdbc) reads one u32 item (ctx+108) and fails unless the stream ends there (r49).
     if (op === 5 && req && !req.status && outPa) {
       const d = derDict(req.buf), mac = d && d.uuid instanceof Uint8Array ? kdf(te('bag'), d.uuid).subarray(0, 16) : null;
       const ok = !!(mac && d.v === 1 && d.mac instanceof Uint8Array && d.mac.length === 16 && d.mac.every((x, i) => x === mac[i]));
       state.bags = state.bags || [];
-      const handle = ok ? (state.bags.push({ uuid: Buffer.from(d.uuid).toString('hex') }), state.bags.length - 1) : -1;
-      const rep = ok ? sksEncode(req.hdr, 0, BigInt(handle), null) : sksEncode(req.hdr, 0xe00002bc, null, null); wrBytes(outPa, rep);
+      const handle = ok ? state.bags.push({ uuid: Array.from(d.uuid, x => x.toString(16).padStart(2, '0')).join('') }) : -1;   // handles start at 1: sel 5 refuses < 1 (r50)
+      const rep = ok ? sksEncodeU32(req.hdr, handle) : sksEncode(req.hdr, 0xe00002bc, null, null); wrBytes(outPa, rep);
       L('sks-reply', op, ok ? 'status 0 bag handle ' + handle : 'status e00002bc (not a bag this model made)', rep.length);
       state.lastSks = 'op 5 load bag -> ' + (ok ? 'handle ' + handle : 'refused');
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
+    // op 6 (set system bag, kernel sel 5, r50): [status][u64 client][u32 handle]. Only a bag this model loaded can
+    // become the system bag; reply [status 0] alone. Unknown handle -> kIOReturnBadArgument.
+    if (op === 6 && raw && outPa && raw.length >= 100 && u32(raw, 84) === 0) {
+      const h = u32(raw, 96), bag = h >= 1 ? (state.bags || [])[h - 1] : null;
+      if (bag) { state.systemBag = h; state.keybag = { status: 'system bag loaded', handle: h, uuid: bag.uuid }; }
+      const rep = bag ? sksEncodeRaw(raw.subarray(4, 84), le32(0)) : sksEncode(raw.subarray(4, 84), 0xe00002bc, null, null); wrBytes(outPa, rep);
+      L('sks-reply', op, bag ? 'status 0 system bag = handle ' + h : 'status e00002bc (no such bag ' + h + ')', rep.length);
+      state.lastSks = 'op 6 set system bag -> ' + (bag ? 'handle ' + h : 'refused');
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
     state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
@@ -498,7 +524,10 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
     let left = data.length - Math.min(first, data.length);
     if (left > 0 && left <= ps) pages.push([prp2, left]);
     else while (left > 0) { const p = rd64(list + BigInt(idx * 8)); idx++; const n = Math.min(ps, left); pages.push([p, n]); left -= n; if (idx === ps / 8 - 1 && left > 0) { list = rd64(list + BigInt(idx * 8)); idx = 0; } }
-    for (const [pa, n] of pages) { for (let i = 0; i < n; i++) wr(pa + BigInt(i), BigInt(data[off + i]), 1); off += n; }
+    // Bulk page copies on the fast engine (load_bytes invalidates translated code per page, like write_phys); the
+    // byte loop allocated several BigInts per byte, and disk reads are megabytes — most of the boot's GC time.
+    const bulk = m.core === 'wasm' && m.loadBytes;
+    for (const [pa, n] of pages) { if (bulk) m.loadBytes(pa, data.subarray(off, off + n)); else for (let i = 0; i < n; i++) wr(pa + BigInt(i), BigInt(data[off + i]), 1); off += n; }
   }
   function dmaRead(prp1, prp2, len) {                // PRP list copy out of guest memory
     const ps = pageSize(), data = new Uint8Array(len); let off = 0, idx = 0, list = prp2;
