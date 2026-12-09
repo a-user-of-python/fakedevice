@@ -443,7 +443,7 @@ impl Machine {
         b.pc = pc; b.tag = tag; b.ep = self.mem_epoch; b.idle = self.idle_pc; b.cep = self.code_epoch; b.ptr = ptr; b.len = 0;
         let mut a = pc;
         while (b.len as usize) < BLKMAX {
-            if b.len > 0 && (a & 0xFFF == 0 || Some(a) == self.idle_pc) { break; }
+            if b.len > 0 && (a & 0xFFF == 0 || Some(a) == self.idle_pc || a == self.bp) { break; }
             let w = unsafe { crate::load_n(ptr.add((a & 0xFFF) as usize), 4) } as u32;
             let x = decode(w);
             if x.op == SLOW { break; }    // SAFE words stay in the block
@@ -528,7 +528,7 @@ impl Machine {
             }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
-            if done != b.len as usize || n >= budget || self.idle_pc == Some(self.pc) { break; }
+            if done != b.len as usize || n >= budget || self.idle_pc == Some(self.pc) || self.pc == self.bp { break; }
             // With interrupts live or a timer armed, chain only while the run loop would have nothing to do:
             // no IRQ pending, the timer not due, and the block did not change DAIF or reprogram the timer
             // (either would change irq_live / lim, which are computed once per run_block).

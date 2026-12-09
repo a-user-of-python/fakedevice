@@ -45,6 +45,16 @@ pub extern "C" fn krnl_buf(len: u32) -> *mut u8 { unsafe { BUF.clear(); BUF.resi
 pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BUF); m().load_bytes(addr, &b); } }
 /// Interpreter fallback for compiled pages (called through the function table; see jit.rs).
 #[no_mangle] pub extern "C" fn krnl_jit_safe(mp: *mut Machine, insn: u32) -> u32 { unsafe { (*mp).jit_safe(&mut JsHost, insn) } }
+/// Debug breakpoint: run() halts before executing pc (0 clears). krnl_bp_hit reports and clears a hit.
+/// Debug: physical address of kernel/user VA under the current translation regime (u64::MAX if unmapped).
+/// Uses the table walk only (no TLB fill, no fault delivered).
+#[no_mangle] pub extern "C" fn krnl_debug_va2pa(va: u64) -> u64 {
+    let mm = m(); let pend = mm.pending.take();
+    let r = match mm.walk(&mut JsHost, va) { Ok(Some(pa)) => pa, _ => u64::MAX };
+    mm.pending = pend; r
+}
+#[no_mangle] pub extern "C" fn krnl_set_bp(pc: u64) { let mm = m(); mm.bp = pc; mm.code_epoch = mm.code_epoch.wrapping_add(1); }
+#[no_mangle] pub extern "C" fn krnl_bp_hit() -> u32 { let h = m().bp_hit; m().bp_hit = false; h as u32 }
 #[no_mangle] pub extern "C" fn krnl_run(max: u64) -> u32 { m().run(&mut JsHost, max) as u32 }
 #[no_mangle] pub extern "C" fn krnl_exec(insn: u32) -> u32 { m().exec(&mut JsHost, insn) as u32 }
 #[no_mangle] pub extern "C" fn krnl_status() -> u32 { m().status as u32 }

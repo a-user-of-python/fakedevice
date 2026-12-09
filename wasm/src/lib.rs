@@ -144,6 +144,9 @@ pub struct Machine {
     pub jit_on: bool,
     /// Set by a compiled page's interpreter fallback (jit_safe): 1 stop the run, 2 return to the run loop.
     pub(crate) jit_exit: u8,
+    /// Debug breakpoint PC (0: none): run() stops with status Halted before executing it.
+    pub bp: u64,
+    pub bp_hit: bool,
     pub(crate) jit_free: Vec<u32>,
     pub(crate) regions: Box<[fast::Region]>,
     pub(crate) blocks: Box<[fast::Blk]>,
@@ -240,7 +243,7 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
@@ -570,6 +573,7 @@ impl Machine {
         let mut n = 0;
         while n < max {
             if self.status != Status::Ready { break; }
+            if self.bp != 0 && self.pc == self.bp { self.status = Status::Halted; self.bp_hit = true; break; }
             if self.daif != 0x3C0 {
                 if self.daif & 0x40 == 0 && self.vt() >= self.fire_at_vt && self.deliver_async(true) {}
                 else if self.daif & 0x80 == 0 && self.irq_pin { self.deliver_async(false); }
