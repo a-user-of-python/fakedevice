@@ -1153,3 +1153,4 @@ Prediction: MCC start finishes and publishes Mem$, PMGR reaches initPMP (0x87e92
 r85 result: MCC start now runs and spins in _mccWaitForWaysPwrOn: writes 0x10 to mcc#1+0x1c00, polls +0x1c04
 (749k reads) for data ways 14:10 / tag ways 9:5 == target. Model: status reflects the target at once (pack mccModel).
 Prediction: MCC start finishes, PMGR reaches initPMP (0x87e9244), AGX passes power-on (0x93116e4); boot still reaches the prompt.
+r86b: per-plane status (planes 0x40000 apart, broadcast target) — all 4 planes report 16 ways, spin gone.
