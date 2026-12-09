@@ -401,8 +401,8 @@ impl Machine {
 // epoch after each record that may store, so a rewritten instruction is never run stale.
 /// Spin fast-forward cycle state (see run_block).
 #[derive(Clone, Copy)]
-pub(crate) struct Spin { pub pc: u64, pub prev: u64, pub ic: u64, pub side: u64, pub idle: u64, pub r: [u64; 34], pub f: [u8; 4] }
-pub(crate) const SPIN_NONE: Spin = Spin { pc: u64::MAX, prev: u64::MAX, ic: 0, side: 0, idle: 0, r: [0; 34], f: [0; 4] };
+pub(crate) struct Spin { pub pc: u64, pub prev: u64, pub ic: u64, pub side: u64, pub idle: u64, pub tries: u32, pub stale: u32, pub r: [u64; 34], pub f: [u8; 4] }
+pub(crate) const SPIN_NONE: Spin = Spin { pc: u64::MAX, prev: u64::MAX, ic: 0, side: 0, idle: 0, tries: 0, stale: 0, r: [0; 34], f: [0; 4] };
 pub(crate) const BLKN: usize = 16384;
 pub(crate) const BLKMAX: usize = 16;
 
@@ -519,15 +519,23 @@ impl Machine {
             else if b.pc == self.spin.pc {
                 let sp = &mut self.spin;
                 let f = [self.n, self.z, self.c, self.v];
-                #[cfg(feature = "prof")] unsafe { crate::prof::EV[14] += 1; if !(self.side_n == sp.side) { crate::prof::EV[15] += 1; } if self.idle_skip != sp.idle { crate::prof::EV[12] += 1; } if self.r != sp.r { crate::prof::EV[10] += 1; crate::prof::EV[11] = (0..34).find(|&i| self.r[i] != sp.r[i]).unwrap() as u64; crate::prof::EV[9] = self.pc; } if self.icount <= sp.ic { crate::prof::EV[11] += 1; } }
+                #[cfg(feature = "prof")] unsafe { crate::prof::EV[14] += 1; }
                 if self.side_n == sp.side && self.idle_skip == sp.idle && self.r == sp.r && f == sp.f && self.icount > sp.ic {
                     let p = self.icount - sp.ic;
                     let room = (budget - n).min(if lim == u64::MAX { u64::MAX } else { lim.saturating_sub(self.icount) });
                     let k = room / p;
-                    if k > 0 { #[cfg(feature = "prof")] unsafe { crate::prof::EV[13] += k * p; } self.icount += k * p; n += k * p; if n >= budget { break; } }
+                    if k > 0 { #[cfg(feature = "prof")] unsafe { crate::prof::EV[13] += k * p; } self.icount += k * p; n += k * p; }
+                    self.spin_snap(b.pc);
+                    if n >= budget { break; }
                 }
-                self.spin_snap(b.pc);
-            } else if b.pc <= self.spin.prev { self.spin_snap(b.pc); }
+                // A loop with an inner loop reaches its head in several states per cycle: keep the snapshot for
+                // a few arrivals before taking a new one.
+                else if self.spin.tries >= 8 { self.spin_snap(b.pc); } else { self.spin.tries += 1; self.spin.stale = 0; }
+            } else if b.pc <= self.spin.prev {
+                // Another loop head (an inner loop, or code that left the old loop): move there only once the
+                // current head has not been reached for a while.
+                if self.spin.pc == u64::MAX || self.spin.stale >= 64 { self.spin_snap(b.pc); } else { self.spin.stale += 1; }
+            }
             self.spin.prev = b.pc;
             let mut len = (b.len as u64).min(budget - n) as usize;
             // Plain records (ALU, branches) run no host code: they move icount by exactly one and cannot
@@ -582,7 +590,7 @@ impl Machine {
 
     #[inline(never)]
     fn spin_snap(&mut self, pc: u64) {
-        self.spin = Spin { pc, prev: self.spin.prev, ic: self.icount, side: self.side_n, idle: self.idle_skip, r: self.r, f: [self.n, self.z, self.c, self.v] };
+        self.spin = Spin { pc, prev: self.spin.prev, ic: self.icount, side: self.side_n, idle: self.idle_skip, tries: 0, stale: 0, r: self.r, f: [self.n, self.z, self.c, self.v] };
     }
 
     /// Smallest icount c with (c + idle_skip) as f64 >= fire_at_vt (exactly as vt() compares).
