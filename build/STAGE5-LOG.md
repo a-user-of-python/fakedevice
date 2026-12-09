@@ -957,3 +957,27 @@ sks op 6 is not set-system-bag: it comes AFTER the failure (MKB unloading the ba
 system bag, 0x…9063ee4) never reaches the SEP: it takes 4 scalars and returns e00002c2 when scalar[0] (the bag handle)
 < 1. The model handed out handle 0. Change (r50b): handles start at 1 (also removes a Node-only Buffer use, so the page
 runs the same code). Prediction: set-system passes; the next stop is a later MKB step.
+## r50b verdict — MET; r51 the command is the frame tag (hypothesis)
+Handles from 1: MKB_INIT logs "AppleSEPKeyStore:7750:17: set handle 1 as special bag 0" and no "tears in rain". Then the
+boot goes quiet (no console output to 8G). Requests 7/8 were answered framing-only, and the kernel's decoders for them
+failed (-1 -> e00002bc -> e00002f0).
+Finding (tools: which cmd sender ran before each request): the frame op byte is a SEQUENCE number; the command is the
+frame TAG byte — the value passed to the transport by each sender (0x…9069b00..0x…906f400, one per cmd, w1 = cmd):
+seq1 tag 77 negotiate, seq3 tag 34 refkey create, seq5 tag 3 load bag, seq6 tag 13 set special bag (handle, slot 0 =
+system), seq7 tag 5 unload bag (MKB's temporary handle), seq4/seq8 tag 4 poll events (consumer 0x…9056e7c: u64 flag
+mask — bit0 lock timer, bits1/2 bag notifications). Earlier ops 1/3/5 matched by coincidence.
+Each request carries the sender's input fields; the reply carries its output fields (load bag: u32 handle; set
+special / unload: none; poll events: u32 + u64).
+Change: the model dispatches on the tag: 77, 34, 3 as before; 13 keeps the bag in the special slot; 5 frees the handle;
+4 replies "no events" (the model has no lock timers or notifications — true of it, not a forced yes).
+Prediction: no decoder failure after "special bag 0"; MKB_INIT finishes and launchd continues to later jobs (new
+console lines past MKB), or stops at the next unmodelled command, visible as a framing-only reply in the sks log.
+## r51 verdict — MET (MKB_INIT done); r52
+"****** DONE MKB_INIT ****". launchd continues: early-boot jobs (init_featureflags, fud, tzinit), the launchd job cache
+is validated and sent ("Cache sent to launchd successfully"). With the event replies MKB now finds /private/var
+mounted without content protection ("does not support Data Protection") and reports "System Keybag loaded" on that
+path; earlier runs went through load-bag/set-special — both complete MKB_INIT.
+Remaining framing-only command was tag 27 (fetch event, sender 0x…906c0f0 -> consumer 0x…9056e7c): r52 replies
+"no event" (flags 0, bag -1). Unchanged after it: panic "initproc exited -- exit reason namespace 2 subcode 0xb"
+= launchd killed by SIGSEGV ~790M instructions after the cache handoff. Next: the faulting EL0 pc
+(tools/el0_faults_w.cjs).

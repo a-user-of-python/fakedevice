@@ -1,12 +1,12 @@
 // kb_trace.cjs: boot (JS core, JIT) until the SEP model has answered the load-bag request (sks op 5), save
 // runs/kb.snap, then single-step and report the first pc where a register holds an error value (default
-// 0xe00002bc), with the last 64 distinct-call pcs before it. usage: [OP=sks op] [AFTER=n] kb_trace.cjs [steps] [errhex]
+// 0xe00002bc), with the last 64 distinct-call pcs before it. usage: [OP=sks cmd (tag), default 3 = load bag] [AFTER=n] kb_trace.cjs [steps] [errhex]
 const S = require('../build/snap.cjs'), fs = require('fs');
 let uart = ''; const m = S.machine(ch => { uart += String.fromCharCode(ch); });
 const N = Number(process.argv[2] || 3e6), ERR = BigInt('0x' + (process.argv[3] || 'e00002bc'));
 if (fs.existsSync('runs/kb.snap')) m.restore(S.load('runs/kb.snap').snap);
 else {
-  const done = () => m.dev.sep.appLog.some(e => e[0] === 'sks-reply' && e[1] === Number(process.env.OP || 5));
+  const done = () => m.dev.sep.appLog.some(e => e[0] === 'sks-reply' && e[1] === Number(process.env.OP || 3));
   while (!done() && m.icount < 2.6e9 && !/probably lost|tears in rain/.test(uart)) m.run(2e5);
   console.log('stop ic', m.icount, 'pc', m.pc.toString(16), done());
   try { S.save(m, 'runs/kb.snap', uart); } catch (e) { console.log('no snapshot:', e.message); }

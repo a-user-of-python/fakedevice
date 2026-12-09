@@ -433,47 +433,75 @@ function sepOS(cfg, lg, m, pack) {
     L('sks', op, param, data.toString(16), tag, pa ? pa.toString(16) : '-', words.join(' '));
     const ep = state.endpoints.find(x => x.id === 8); if (ep) { ep.requests++; if (ep.state !== 'active') { ep.state = 'active'; coreEvent('sep', 'first keystore (sks) request'); } }
     const reqLen = (data >>> 16) & 0xFFFF, req = pa && reqLen ? sksDecode(rdBytes(pa, reqLen)) : null, outPa = oolPA(8, 'outAddr');
-    // op 1 (negotiate, 0x…905edcc): the model's keystore protocol version is 1. Other ops: framing-only reply (r38).
-    if (op === 1 && req && outPa) {
+    // The command is the frame's tag byte (cmd sender 0x…9069b00..: blraa(transport, cmd, ctx) — r51); the frame's op
+    // byte is only the request sequence number. Replies echo op and set tag bit 7.
+    // cmd 77 (negotiate, 0x…905edcc): the model's keystore protocol version is 1. Unknown cmds: framing-only reply (r38).
+    if (tag === 77 && req && outPa) {
       const rep = sksEncode(req.hdr, 0, 1n, null); wrBytes(outPa, rep);
-      L('sks-reply', op, 'status 0', 'version 1', rep.length);
-      state.lastSks = 'op 1 negotiate -> version 1'; state.session.kind = 'sks v1';
+      L('sks-reply', tag, 'status 0', 'version 1', rep.length);
+      state.lastSks = 'cmd 77 negotiate -> version 1'; state.session.kind = 'sks v1';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
-    // op 3 (refkey, r43): item [u32 handle][u32 cmd][u32 len][DER {bc, kt, o}]; o = "oc" creates a refkey.
+    // cmd 34 (refkey, r43): item [u32 handle][u32 cmd][u32 len][DER {bc, kt, o}]; o = "oc" creates a refkey.
     const raw = pa && reqLen ? rdBytes(pa, reqLen) : null;
-    if (op === 3 && raw && outPa && raw.length >= 108 && u32(raw, 84) === 0) {
+    if (tag === 34 && raw && outPa && raw.length >= 108 && u32(raw, 84) === 0) {
       const dlen = u32(raw, 104), dict = dlen <= raw.length - 108 ? derDict(raw.subarray(108, 108 + dlen)) : null;
       if (dict && dict.o === 'oc') {
         const rk = refkeyCreate(dict.bc ?? 0, dict.kt ?? 0);
         const rep = sksEncode(raw.subarray(4, 84), 0, null, rk); wrBytes(outPa, rep);
-        L('sks-reply', op, 'status 0', 'refkey', rk.length);
-        state.lastSks = 'op 3 refkey create (bc ' + dict.bc + ', kt ' + dict.kt + ') -> ' + rk.length + '-byte refkey';
+        L('sks-reply', tag, 'status 0', 'refkey', rk.length);
+        state.lastSks = 'cmd 34 refkey create (bc ' + dict.bc + ', kt ' + dict.kt + ') -> ' + rk.length + '-byte refkey';
         send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
       }
     }
-    // op 5 (load bag, kernel AppleSEPKeyStore sel 6, r48): item [u64 client][u32 len][bag]. The bag is one this model
+    // cmd 3 (load bag, kernel AppleSEPKeyStore sel 6, r48): item [u64 client][u32 len][bag]. The bag is one this model
     // made (tools/author_keybag.py --bag: DER {v, uuid, mac}, mac = kdf("bag", uuid)[0:16]); anything else is refused
     // with kIOReturnBadArgument, as before. Accepted -> reply [status 0][u32 handle] and nothing else: this op's
     // decoder (0x…906fdbc) reads one u32 item (ctx+108) and fails unless the stream ends there (r49).
-    if (op === 5 && req && !req.status && outPa) {
+    if (tag === 3 && req && !req.status && outPa) {
       const d = derDict(req.buf), mac = d && d.uuid instanceof Uint8Array ? kdf(te('bag'), d.uuid).subarray(0, 16) : null;
       const ok = !!(mac && d.v === 1 && d.mac instanceof Uint8Array && d.mac.length === 16 && d.mac.every((x, i) => x === mac[i]));
       state.bags = state.bags || [];
       const handle = ok ? state.bags.push({ uuid: Array.from(d.uuid, x => x.toString(16).padStart(2, '0')).join('') }) : -1;   // handles start at 1: sel 5 refuses < 1 (r50)
       const rep = ok ? sksEncodeU32(req.hdr, handle) : sksEncode(req.hdr, 0xe00002bc, null, null); wrBytes(outPa, rep);
-      L('sks-reply', op, ok ? 'status 0 bag handle ' + handle : 'status e00002bc (not a bag this model made)', rep.length);
-      state.lastSks = 'op 5 load bag -> ' + (ok ? 'handle ' + handle : 'refused');
+      L('sks-reply', tag, ok ? 'status 0 bag handle ' + handle : 'status e00002bc (not a bag this model made)', rep.length);
+      state.lastSks = 'cmd 3 load bag -> ' + (ok ? 'handle ' + handle : 'refused');
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
-    // op 6 (set system bag, kernel sel 5, r50): [status][u64 client][u32 handle]. Only a bag this model loaded can
-    // become the system bag; reply [status 0] alone. Unknown handle -> kIOReturnBadArgument.
-    if (op === 6 && raw && outPa && raw.length >= 100 && u32(raw, 84) === 0) {
-      const h = u32(raw, 96), bag = h >= 1 ? (state.bags || [])[h - 1] : null;
-      if (bag) { state.systemBag = h; state.keybag = { status: 'system bag loaded', handle: h, uuid: bag.uuid }; }
+    // cmd 13 (set special bag, r51): [status][u64 client][u32 handle][u32 slot][u32 len 0]. Slot 0 is the system bag
+    // ("set handle 1 as special bag 0"). The model keeps the bag in that slot; reply [status 0]. Unknown handle -> error.
+    if (tag === 13 && raw && outPa && raw.length >= 104 && u32(raw, 84) === 0) {
+      const h = u32(raw, 96), slot = u32(raw, 100), bag = h >= 1 ? (state.bags || [])[h - 1] : null;
+      if (bag) { state.special = state.special || {}; state.special[slot] = bag; if (slot === 0) state.keybag = { status: 'system bag loaded', uuid: bag.uuid }; }
       const rep = bag ? sksEncodeRaw(raw.subarray(4, 84), le32(0)) : sksEncode(raw.subarray(4, 84), 0xe00002bc, null, null); wrBytes(outPa, rep);
-      L('sks-reply', op, bag ? 'status 0 system bag = handle ' + h : 'status e00002bc (no such bag ' + h + ')', rep.length);
-      state.lastSks = 'op 6 set system bag -> ' + (bag ? 'handle ' + h : 'refused');
+      L('sks-reply', tag, bag ? 'status 0 special bag ' + slot + ' = handle ' + h : 'status e00002bc (no such bag ' + h + ')', rep.length);
+      state.lastSks = 'cmd 13 set special bag ' + slot + ' -> ' + (bag ? 'handle ' + h : 'refused');
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
+    // cmd 5 (unload bag, r51): [status][u64 client][u32 handle]; no outputs. Frees the handle (a special-bag slot keeps
+    // its bag). Unknown handle -> error.
+    if (tag === 5 && raw && outPa && raw.length >= 100 && u32(raw, 84) === 0) {
+      const h = u32(raw, 96), ok = h >= 1 && !!(state.bags || [])[h - 1];
+      if (ok) state.bags[h - 1] = null;
+      const rep = ok ? sksEncodeRaw(raw.subarray(4, 84), le32(0)) : sksEncode(raw.subarray(4, 84), 0xe00002bc, null, null); wrBytes(outPa, rep);
+      L('sks-reply', tag, ok ? 'status 0 unloaded handle ' + h : 'status e00002bc (no such bag ' + h + ')', rep.length);
+      state.lastSks = 'cmd 5 unload bag ' + h + (ok ? '' : ' -> refused');
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
+    // cmd 4 (poll events, r51; consumer 0x…9056e7c): outputs u32 (+116) and u64 event flags (+120): bit 0 arms a lock
+    // timer, bits 1/2 notify for a bag. The model has no lock timers or pending notifications: flags 0.
+    if (tag === 4 && raw && outPa && raw.length >= 88 && u32(raw, 84) === 0) {
+      const rep = sksEncodeRaw(raw.subarray(4, 84), le32(0, 0, 0, 0)); wrBytes(outPa, rep);   // status, u32 0, u64 0
+      L('sks-reply', tag, 'status 0 no events', rep.length);
+      state.lastSks = 'cmd 4 poll events -> none';
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+    }
+    // cmd 27 (fetch event, r52; sender 0x…906c0f0, caller 0x…9060e20 feeds the same consumer 0x…9056e7c): input u64;
+    // outputs u64 flags (+96), u64 (+104), u32 bag (+112; the caller presets -1 = none). No events: 0, 0, -1.
+    if (tag === 27 && raw && outPa && raw.length >= 96) {
+      const rep = sksEncodeRaw(raw.subarray(4, 84), le32(0, 0, 0, 0, 0, 0xffffffff)); wrBytes(outPa, rep);   // status, u64 0, u64 0, u32 -1
+      L('sks-reply', tag, 'status 0 no event', rep.length);
+      state.lastSks = 'cmd 27 fetch event -> none';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
     state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
