@@ -1171,7 +1171,7 @@ Hypothesis: IOMFB power_up_ctrl_cpu -> pmgr BIRQ -> ApplePMP 0x90959e4 sends a t
 reply (cmd+1, slot/id echoed, non-zero status). Nothing replied, the call failed, IOMFB then used a null map
 (far 0x98). Prediction: with replies the panic at pc 0x81012a4 is gone and the boot reaches the shell prompt.
 
-## r88: real gfx-asc mailbox (GFX_MBOX=1 / pack gfxCoproc.realMailbox)
+## r89: real gfx-asc mailbox (GFX_MBOX=1 / pack gfxCoproc.realMailbox)
 Finding: with a forced start the firmware's inbox poll (0x37784) reads ctrl 0x206404108 and treats bit 17 (EMPTY) clear
 as "message present", so against the unmodelled window it drains endless zero messages. Its driver tables (literals at
 image va 0x45458, 0x461b0) give two FIFOs: ctrl 0x108 / push 0x800 / pop 0x810 and ctrl 0x10c / push 0x820 / pop 0x830,
@@ -1209,3 +1209,6 @@ Hypothesis: with these, IOUAT logs no property error, the PPL accepts the ranges
 gfx-asc+0x44. Prediction: wbp at 0x…8164d8c (IOUAT map success return) hits; RUN write follows.
 Blocker found first: the boot panics at ic 0.83e9 in IOMFB (pc 0x…81012a4, far 0x98, r87 open) before AGX reaches
 IOUAT (RTBuddy(GFX) start at 0.76e9). Verification runs drop disp0 from the ADT in a scratch runner only (not committed).
+r89 GFX_ONLY result: confirmed. The firmware reads EMPTY, unmasks, pushes HELLO 0x0010_0000_000b_000b (ep 0) into I2A
+(AP-side ctrl 0x810c reads count 1) and sits in WFI. The IOP-side device is first in the coprocessor map so it
+shadows the agx_hw.js EMPTY stand-in.

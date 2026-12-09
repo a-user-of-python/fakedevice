@@ -147,6 +147,7 @@ pub struct Machine {
     /// Bumped by every slow memory path (cache miss, MMIO, table walk): a loop whose iterations leave it
     /// unchanged only read cached RAM (fast.rs spin fast-forward).
     pub(crate) side_n: u64,
+    pub(crate) spin: fast::Spin,
     /// Debug breakpoint PC (0: none): run() stops with status Halted before executing it.
     pub bp: u64,
     pub bp_hit: bool,
@@ -246,7 +247,7 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, side_n: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, side_n: 0, spin: fast::SPIN_NONE, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
@@ -577,6 +578,7 @@ impl Machine {
     /// Runs up to `max` instructions (emu.js run): async interrupts, idle skip, step.
     pub fn run<H: Host>(&mut self, h: &mut H, max: u64) -> Status {
         let mut n = 0;
+        self.spin.pc = u64::MAX;
         while n < max {
             if self.status != Status::Ready { break; }
             if self.bp != 0 && self.pc == self.bp { self.status = Status::Halted; self.bp_hit = true; break; }

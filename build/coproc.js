@@ -170,11 +170,37 @@ function wireMailbox(m, asc, pack, g, aic, log) {
   const st = { log: [], a2iCount: 0, i2aCount: 0 };
   const L = (...e) => { st.log.push(e); if (st.log.length > 4096) st.log.splice(0, 2048); };
   const ctrl = f => BigInt(Math.min(f.q.length, 15)) << 20n | (f.ovf ? 1n << 18n : 0n) | (f.q.length ? 0n : 1n << 17n) | (f.q.length >= DEPTH ? 1n << 16n : 0n) | f.en;
+  // IOP-side sources, one per mailbox-mask nibble k (mask bit 4k): 0 A2I empty, 1 A2I not empty, 2 I2A empty,
+  // 3 I2A not empty; they reach the core through the ASC's local AIC (build/agx_hw.js 'gfx-asc' block, mask set/clr
+  // +0xa00/+0xa80) as HW irq (cfg.iopMboxIrq + k). Its event register +0x81c (AIC v1 layout, the firmware decodes
+  // type 18:16 = 1 HW, number 9:0 <= 127 at image va 0x370d0) returns the first pending unmasked source and masks it;
+  // the firmware unmasks it again through +0xa80 after handling (0x37178).
+  const irqMap = (process.env.GFX_MBIRQ || cfg.iopMboxIrqs || '101,102,103,104').split(',').map(Number);
+  const ascLocal = g.hw && g.hw.blocks.find(b => b.name === 'gfx-asc');
+  // Edge-latched: a source latches when its condition becomes true (or is unmasked while true) and the latch is
+  // cleared when the AIC event read hands it out. A level source would re-enter at once: the firmware's handler for
+  // the inbox (r89) only reads the ctrl register and signals its mailbox thread (0x32ba4), never masks or drains.
+  const cond = k => [!a2i.q.length, a2i.q.length > 0, !i2a.q.length, i2a.q.length > 0][k] && !((mask >> BigInt(4 * k)) & 1n);
+  const latch = [false, false, false, false], prev = [false, false, false, false];
+  const sample = () => { for (let k = 0; k < 4; k++) { const c = !!cond(k); if (c && !prev[k]) latch[k] = true; prev[k] = c; } };
+  const level = k => latch[k];
+  const aicOn = n => !ascLocal || ascLocal.unmasked(n);
+  const nextEvent = () => { for (let k = 0; k < 4; k++) if (irqMap[k] >= 0 && level(k) && aicOn(irqMap[k])) return irqMap[k]; return -1; };
   const update = () => {
+    sample();
     if (aic && irq !== undefined) aic.raise(irq, i2a.q.length ? 1 : 0);
-    const pend = (a2i.q.length && !(mask & 0x10n)) || (!i2a.q.length && !(mask & 0x1000n));
-    m.setCoprocIrq(!!pend);
+    m.setCoprocIrq(nextEvent() >= 0);
   };
+  if (ascLocal) {
+    const rd = ascLocal.rd.bind(ascLocal), wr = ascLocal.wr.bind(ascLocal);
+    ascLocal.rd = (off, sz) => {
+      if (off !== 0x81c) return rd(off, sz);
+      const n = nextEvent(); if (n < 0) return 0n;
+      ascLocal.mask[n >> 5] |= 1n << BigInt(n & 31); latch[irqMap.indexOf(n)] = false; update(); L('iop-irq', n);
+      return (1n << 16n) | BigInt(n);
+    };
+    ascLocal.wr = (off, v, sz) => { wr(off, v, sz); if (off >= 0xa00 && off < 0xa90) update(); };
+  }
   const push = (f, hi, who) => { if (f.q.length >= DEPTH) { f.ovf = true; L(who, 'overflow'); return; } f.q.push([f.lo, hi]); L(who, f.lo.toString(16), hi.toString(16)); update(); };
   const pop = (f, rec) => { const e = f.q[0]; if (!e) return [0n, 0n]; if (rec) { f.q.shift(); update(); } return e; };
   // AP side (replaces the scripted model's registers on these offsets; the rest of the window stays as it was).
