@@ -1334,3 +1334,13 @@ interpreter, UART hash 77f4115f0a72 unchanged by every core change below. The ho
   (65536) cuts compiles to ~3300 but stays far below the interpreter. Decision: stays opt-in, not default in the page.
   The JIT's UART hash also differs from the interpreter's at 1.2e9 (15057 vs 15066 chars): needs a lockstep check.
 - docs/index.html runs the core on the main thread (no Worker); not changed here.
+r92c result: refuted (scratch TPI=1, no pack change). At 24M instr/s the AGX start thread blocks earlier, in
+IOGPU::start waitForMatchingService("IOCoreSurfaceRoot", forever) (0x…92efb0c), the CPU idles (idle-skip 0.47e9 of
+1.77e9) and the mapper still times out. At tpi 4 the start thread had passed that wait but got ~2% of the CPU between
+0.77e9 and 0.85e9 (busy: a kext-load request loop at 0x…90d0838, IOMFB reporting at 0x…992c050).
+State: GFX firmware boots on RUN from the kernel's own RTBuddy(GFX); HELLO/EPMAP/STARTEP complete over the real
+mailbox. Open: the 20 s AGXArmFirmwareMapper::waitForAccelerator timeout (the AP serves the firmware's crashlog
+buffer request through the GFX mapper before AGX start has published its accelerator handle). Next: find what AGX
+start waits on / spends its time on between 0x…930b9b0 and the handle publication (the accelerator handle store
+read by 0x…93222e8, [mapper+224]), and why IOCoreSurfaceRoot appears late at tpi 1.
+Normal boot (no GFX_MBOX, volumes-kb overlay) still reaches krnl11# (ic 4.03e9).
