@@ -59,7 +59,7 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
 ```bash
 cd /home/user/fakedevice && git fetch && git checkout claude/happy-cori-8bd9d7 && git pull
 export OVERLAY=$PWD/rootfs/volumes-kb.overlay EXTRA_TC=$PWD/shell/out/krnl11.tc GFX_MBOX=1 TPI=1 TPD=4
-# r94 test (the scratch script may be gone; it was: snap.cjs machine, run to 6e9 in 5e6 steps, stop on "panic(" or "krnl11#", write runs/r94.uart.txt)
+node tools/r94_boot.cjs   # MAX=6e9 default; stops on panic or krnl11#; writes runs/r94.uart.txt
 ```
 Then: if r94 passes (no "Timed out waiting", no panic, the crashlog request is answered), record r94 in STAGE5-LOG and decide on the `tickDiv` default. Otherwise start workstream 1 (SMP).
 
