@@ -89,13 +89,16 @@ function makeAIC(m, base, size, nIrq, log) {
 
 // Generic logging window: records every access to a region we have not modelled yet,
 // so the kernel's own accesses tell us what the next model must implement.
-function makeLogged(name, base, size, initial) {
+// selfClear: {offset: mask} bits the hardware clears on its own once the action they start completes (soft resets,
+// "go" bits); the write lands and the bits read back as 0, i.e. the action finished instantly.
+function makeLogged(name, base, size, initial, selfClear) {
   const regs = new Map(Object.entries(initial || {}).map(([k, v]) => [Number(k), BigInt(v)]));
+  const sc = new Map(Object.entries(selfClear || {}).map(([k, v]) => [Number(k), BigInt(v)]));
   const log = [];
   return {
     name, base, size, log, regs,
     read(off, sz) { const o = Number(off); const v = regs.get(o) || 0n; if (log.length < 4096) log.push(["r", o, sz, v]); return v; },
-    write(off, val, sz) { const o = Number(off); regs.set(o, val); if (log.length < 4096) log.push(["w", o, sz, val]); },
+    write(off, val, sz) { const o = Number(off); if (log.length < 4096) log.push(["w", o, sz, val]); if (sc.has(o)) val &= ~sc.get(o); regs.set(o, val); },
     snapshot() { return { regs: [...regs], log: log.slice() }; },
     restore(s) { regs.clear(); for (const [k, v] of Object.entries(initial || {})) regs.set(Number(k), BigInt(v)); for (const [k, v] of s.regs) regs.set(k, v); log.length = 0; log.push(...s.log); },
   };
@@ -921,7 +924,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     if (n.name === 'pmgr') { out.pmgr = makePmgr('pmgr', regs, (pack.pmgrModel || {}).resetValues); m.addDevice(out.pmgr); continue; }
     regs.forEach(([a, s], i) => {
       const key = n.name + '#' + i; if (claimed.has(key)) return;
-      const d = makeLogged(key, a, s, resets[key]); out[key] = d; m.addDevice(d);
+      const d = makeLogged(key, a, s, resets[key], ((pack.iopModel || {}).windowSelfClear || {})[key]); out[key] = d; m.addDevice(d);
     });
   }
   // Devices with replies in flight: run in short slices and tick them (core-agnostic; no effect when none is pending).

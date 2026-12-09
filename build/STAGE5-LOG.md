@@ -1050,3 +1050,10 @@ Open: /bin/ps prints only its header (no process rows); /sbin/mount did not retu
 - r65: v_display=0, no serial=3: CONFIRMED. The kernel draws its verbose log on the framebuffer (docs/screen-verbose.png).
 - r66: screen console + typed '/bin/ps': at 4.8e9 the boot is still in launchd MKB_INIT. Per-line glyph drawing and scrolling slow the boot, so no prompt yet. Serial stays the default console.
 - r61 (ps -A bisect): the run produced no output twice; still open.
+## r67: display nodes mirrored (disp0, dart-disp0, dapf-disp0, mipi-dsim/lcd) verbatim. Predict AppleCLCD (AppleMobileDispH12P) matches disp0,t8030 and starts probing disp0 MMIO at 0x230000000; unmodelled reads show up in STUB-MMIO and its log lines on the UART; it may panic or stall on a register poll.
+## r68: disp0 display-target='DisplayTarget5' (iBoot-added, chosen). Predict setup_tunables_base_target passes and IOMFB proceeds to touch disp0 registers; the next failure names a register poll or missing prop.
+## r69: disp0#0 +0x46020 = 0x70045 (the status-reg version IOMFB did_boot checks), dart-disp0 windows get the t8020 DART reset values. Predict did_boot passes; next failure is a later disp0 register.
+## r70: /product mirrored verbatim (pack.rootMirror). IOMFB lazily resolves '../../../product' (fffffff009843b80); NULL -> data abort in set_ffr_index. Predict no panic; the driver proceeds further into disp0 programming.
+## r71: disp0 +0x2b0130 bit0 self-clears (PCC soft reset). Predict PCC did_program_static passes; next blocker further in did_power_on.
+## r72: VFTG h_total read back as 1118 (JS bp at fffffff0098afaa0); videoClock table knows 682/974/1127/1158/1272/1650/2256/2418/2772 only, so 1118 -> videoClock 0. Searching for where 1118 is programmed.
+- r72 checkpoint: display-target chosen DisplayTarget5 (index 9 reported); next blocker is panel timing (h_total 1118 not in videoClock table). Shell unaffected (ps OK).

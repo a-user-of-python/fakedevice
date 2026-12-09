@@ -135,6 +135,12 @@ below the kernel, takes the CTRR EXTRADATA path with a raw PA as
 `segLOWEST`, and corrupts the physmap — this was stage-5 frontier 2; the
 distinction is part of the pack contract, not an implementation detail.
 
+## `rootMirror` — root-level device-tree nodes mirrored verbatim
+
+Optional. A list of `{name, props: [{name, hex}], children}` nodes copied byte for byte from the real
+N104AP device tree and appended under the root, like `filesystemsMirror`. Currently `/product`
+(IOMobileFramebuffer resolves `../../../product` from the display node and reads its display tables).
+
 ## Consumers
 
 - `boot.js` (web core): `bootKernel(machine, kernelBytes, log, pack?)`.

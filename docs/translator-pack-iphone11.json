@@ -3215,6 +3215,517 @@
           "children": []
         }
       ]
+    },
+    {
+      "name": "disp0",
+      "props": [
+        {
+          "name": "max-avg-bpp",
+          "hex": "9a990d00"
+        },
+        {
+          "name": "function-pcc_update",
+          "hex": "f500000055434350"
+        },
+        {
+          "name": "subframe-interrupt-time-lines",
+          "hex": "e4060000"
+        },
+        {
+          "name": "subframe-duration-nclks",
+          "hex": "731a0600"
+        },
+        {
+          "name": "piodma-t-nclks",
+          "hex": "a08c0000"
+        },
+        {
+          "name": "dot-pitch",
+          "hex": "00000000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "04000000",
+          "remappedFrom": 26
+        },
+        {
+          "name": "power-lut-data-x",
+          "hex": "18000000"
+        },
+        {
+          "name": "first-frame-response",
+          "hex": "00000000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "3d010000430100003a0100003b0100003c0100003e010000390100004401000045010000"
+        },
+        {
+          "name": "function-bw_req_interrupt0",
+          "hex": "1c000000515249426e0000002200000001000000"
+        },
+        {
+          "name": "power-lut-data-y",
+          "hex": "01000000"
+        },
+        {
+          "name": "iommu-parent",
+          "hex": "9700000098000000"
+        },
+        {
+          "name": "power-lut-data-yindex",
+          "hex": "64000000"
+        },
+        {
+          "name": "clock-gates",
+          "hex": "a0000000a1000000a2000000a3000000"
+        },
+        {
+          "name": "display-default-color",
+          "hex": "00000000"
+        },
+        {
+          "name": "swmpr-t-nclks",
+          "hex": "c0120000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "94000000"
+        },
+        {
+          "name": "function-bw_req_interrupt1",
+          "hex": "1c00000051524942000000000000000000000000"
+        },
+        {
+          "name": "name",
+          "hex": "646973703000"
+        },
+        {
+          "name": "function-brightness_update",
+          "hex": "2d000000424c5041"
+        },
+        {
+          "name": "power-gates",
+          "hex": "a0000000a1000000a2000000a3000000"
+        },
+        {
+          "name": "power-lut-data-xindex",
+          "hex": "0200000004000000080000000f000000170000002200000032000000470000005f0000007000000086000000a1000000b0000000d0000000dc000000fc00000019010000320100006c010000a5010000da01000014020000440200008a020000"
+        },
+        {
+          "name": "clock-ids",
+          "hex": "6101000060010000"
+        },
+        {
+          "name": "device_type",
+          "hex": "646973706c61792d73756273797374656d00"
+        },
+        {
+          "name": "compatible",
+          "hex": "64697370302c743830333000"
+        },
+        {
+          "name": "max-peak-bpp",
+          "hex": "9a990d00"
+        },
+        {
+          "name": "power-lut-data-lut",
+          "hex": "64000000680000006f0000007e00000090000000a7000000c8000000f6000000290100004d0100007c010000b8010000d80100001f0200003902000080020000c2020000fa0200007d030000020400007d040000080500007c05000025060000"
+        },
+        {
+          "name": "function-mcc_dataset",
+          "hex": "240000005344244d"
+        },
+        {
+          "name": "frame-duration-nclks",
+          "hex": "a6e50500"
+        },
+        {
+          "name": "function-dapf_enable",
+          "hex": "9500000045706164"
+        },
+        {
+          "name": "disp-swmpr",
+          "hex": "01000000"
+        },
+        {
+          "name": "temperature-compensation",
+          "hex": "00000000"
+        },
+        {
+          "name": "function-lcd_enable",
+          "hex": "930000004564636c"
+        },
+        {
+          "name": "max-scaling-ratio",
+          "hex": "00000200"
+        },
+        {
+          "name": "display-lead-time-nclks",
+          "hex": "c56a0000"
+        },
+        {
+          "name": "reg",
+          "hex": "000000300000000000c02f0000000000008070300000000000100000000000000010723000000000001000000000000000800b3b0000000000100000000000004048c03b00000000001000000000000000c0c23b000000000010000000000000"
+        },
+        {
+          "name": "function-gp-fast-gating",
+          "hex": "1c00000047503031"
+        }
+      ],
+      "children": []
+    },
+    {
+      "name": "dart-disp0",
+      "props": [
+        {
+          "name": "clock-gates",
+          "hex": "b3000000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "96000000"
+        },
+        {
+          "name": "bypass",
+          "hex": "02800000"
+        },
+        {
+          "name": "instance",
+          "hex": "545241444441525400000000554d4d53534d4d5500000000"
+        },
+        {
+          "name": "tlb-invalid-refetch",
+          "hex": ""
+        },
+        {
+          "name": "dart-options",
+          "hex": "05000000"
+        },
+        {
+          "name": "name",
+          "hex": "646172742d646973703000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "04000000",
+          "remappedFrom": 26
+        },
+        {
+          "name": "compatible",
+          "hex": "646172742c743830323000"
+        },
+        {
+          "name": "page-size",
+          "hex": "00400000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "3f010000"
+        },
+        {
+          "name": "uncacheable-page-tables",
+          "hex": ""
+        },
+        {
+          "name": "diag-config",
+          "hex": "00210080"
+        },
+        {
+          "name": "bypass-address",
+          "hex": "00080000000000000000000000000002"
+        },
+        {
+          "name": "smmu-clock-gating",
+          "hex": ""
+        },
+        {
+          "name": "error-reflector",
+          "hex": "00c0ff3c02000000"
+        },
+        {
+          "name": "device_type",
+          "hex": "6461727400"
+        },
+        {
+          "name": "power-gates",
+          "hex": "b3000000"
+        },
+        {
+          "name": "reg",
+          "hex": "0040703000000000004000000000000000007030000000000040000000000000"
+        },
+        {
+          "name": "sids",
+          "hex": "13800000"
+        }
+      ],
+      "children": [
+        {
+          "name": "mapper-disp0",
+          "props": [
+            {
+              "name": "tail-padding",
+              "hex": "01000000"
+            },
+            {
+              "name": "compatible",
+              "hex": "696f6d6d752d6d617070657200"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "97000000"
+            },
+            {
+              "name": "iomd-cache-ttl",
+              "hex": "d0070000"
+            },
+            {
+              "name": "iomd-cache-size",
+              "hex": "40000000"
+            },
+            {
+              "name": "device_type",
+              "hex": "646172742d6d617070657200"
+            },
+            {
+              "name": "name",
+              "hex": "6d61707065722d646973703000"
+            },
+            {
+              "name": "reg",
+              "hex": "00000000"
+            }
+          ],
+          "children": []
+        },
+        {
+          "name": "mapper-disp0-piodma",
+          "props": [
+            {
+              "name": "tail-padding",
+              "hex": "01000000"
+            },
+            {
+              "name": "compatible",
+              "hex": "696f6d6d752d6d617070657200"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "98000000"
+            },
+            {
+              "name": "iomd-cache-ttl",
+              "hex": "d0070000"
+            },
+            {
+              "name": "iomd-cache-size",
+              "hex": "40000000"
+            },
+            {
+              "name": "device_type",
+              "hex": "646172742d6d617070657200"
+            },
+            {
+              "name": "name",
+              "hex": "6d61707065722d64697370302d70696f646d6100"
+            },
+            {
+              "name": "reg",
+              "hex": "04000000"
+            }
+          ],
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "dapf-disp0",
+      "props": [
+        {
+          "name": "filter",
+          "hex": "00c0c23b020000001000000000000000"
+        },
+        {
+          "name": "compatible",
+          "hex": "646170662c743830323000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "95000000"
+        },
+        {
+          "name": "role",
+          "hex": "444953503000"
+        },
+        {
+          "name": "device_type",
+          "hex": "6461706600"
+        },
+        {
+          "name": "name",
+          "hex": "646170662d646973703000"
+        },
+        {
+          "name": "reg",
+          "hex": "00807030000000000010000000000000"
+        }
+      ],
+      "children": []
+    },
+    {
+      "name": "mipi-dsim",
+      "props": [
+        {
+          "name": "invert-interrupt-mask",
+          "hex": ""
+        },
+        {
+          "name": "clock-gates",
+          "hex": "71000000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "92000000"
+        },
+        {
+          "name": "sac-enable",
+          "hex": "01000000"
+        },
+        {
+          "name": "function-saca",
+          "hex": "f7000000414341533064636c"
+        },
+        {
+          "name": "mipi-version",
+          "hex": "08000000"
+        },
+        {
+          "name": "swmpr-memory-index",
+          "hex": "01000000"
+        },
+        {
+          "name": "mipi-swmpr",
+          "hex": "01000000"
+        },
+        {
+          "name": "agile-line-count",
+          "hex": "09000000"
+        },
+        {
+          "name": "function-device_reset",
+          "hex": "1c0000005453524171000000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "04000000",
+          "remappedFrom": 26
+        },
+        {
+          "name": "name",
+          "hex": "6d6970692d6473696d00"
+        },
+        {
+          "name": "sac-frequency-list",
+          "hex": "c037fd4600000000010000008d0100000000000000000000803c74470000000004000000e7030000000000000000000040aaa14600000000010000008b0100000000000000000000008c86470000000000000000c8000000000000000000000080221f4800000000020000005d0200000000000000000000c06d6b48000000000100000095010000000000000000000080c8bc450000000000000000c3000000000000000000000000b9b748000000000200000062020000000000000000000080f5ed460000000002000000530200000000000000000000"
+        },
+        {
+          "name": "phy-test",
+          "hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "name": "compatible",
+          "hex": "6d6970692d6473696d2d312c73796e6f7073797300"
+        },
+        {
+          "name": "clock-ids",
+          "hex": "46010000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "4201000048010000"
+        },
+        {
+          "name": "apply-testcode",
+          "hex": "01000000"
+        },
+        {
+          "name": "sac-frequency-list-count",
+          "hex": "09000000"
+        },
+        {
+          "name": "sac-version",
+          "hex": "03000000"
+        },
+        {
+          "name": "sac-divisor",
+          "hex": "08000000"
+        },
+        {
+          "name": "#lanes",
+          "hex": "02000000"
+        },
+        {
+          "name": "phy-test-num",
+          "hex": "00000000"
+        },
+        {
+          "name": "device_type",
+          "hex": "6d6970692d6473696d00"
+        },
+        {
+          "name": "mipi-top-size",
+          "hex": "5c000000"
+        },
+        {
+          "name": "power-gates",
+          "hex": "71000000"
+        },
+        {
+          "name": "reg",
+          "hex": "000040300000000000000c000000000000004c30000000000000010000000000"
+        }
+      ],
+      "children": [
+        {
+          "name": "lcd",
+          "props": [
+            {
+              "name": "compatible",
+              "hex": "6c63642c70696e6f7400"
+            },
+            {
+              "name": "function-lcd_ldo",
+              "hex": "78000000454c706401020000"
+            },
+            {
+              "name": "function-reset",
+              "hex": "5f00000034574b703731506700000100"
+            },
+            {
+              "name": "raw-panel-id",
+              "hex": "00000000000000000000000000000000"
+            },
+            {
+              "name": "lcd-panel-id",
+              "hex": "00000000"
+            },
+            {
+              "name": "device_type",
+              "hex": "6c636400"
+            },
+            {
+              "name": "name",
+              "hex": "6c636400"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "93000000"
+            }
+          ],
+          "children": []
+        }
+      ]
     }
   ],
   "iopRegions": [
@@ -3269,7 +3780,7 @@
     }
   },
   "iBootAddedProps": {
-    "note": "Properties iBoot adds to mirrored nodes at boot. bridge-settings-N are per-bridge fabric tunables (register/value pairs); none are programmed here (empty lists). voltage-states<perf-domain id> are iBoot's DVFM tables (u32 frequency kHz, u32 mV); synthesized plausible values (the emulator has no voltage or clock domain), recorded as such. iop-ans-nub segment-ranges/segment-names: iBoot's description of the IOP firmware it loaded into the region carveout ({u64 phys, u64 iova, u64 remap, u32 size, u32 flags}); here the firmware is the emulator's own IOP model. iop-ans-nub pre-loaded/running: iBoot's marks for an IOP whose firmware it loaded and started.",
+    "note": "Properties iBoot adds to mirrored nodes at boot. bridge-settings-N are per-bridge fabric tunables (register/value pairs); none are programmed here (empty lists). voltage-states<perf-domain id> are iBoot's DVFM tables (u32 frequency kHz, u32 mV); synthesized plausible values (the emulator has no voltage or clock domain), recorded as such. iop-ans-nub segment-ranges/segment-names: iBoot's description of the IOP firmware it loaded into the region carveout ({u64 phys, u64 iova, u64 remap, u32 size, u32 flags}); here the firmware is the emulator's own IOP model. iop-ans-nub pre-loaded/running: iBoot's marks for an IOP whose firmware it loaded and started. disp0 display-target: iBoot names the panel's tunables target (IOMFB::UPPipe_H11P::setup_tunables_base_target matches it against 12 names). N104's real value is not recoverable offline (iBoot is encrypted); DisplayTarget5 is CHOSEN, not known, and only selects which tunable values are written.",
     "pmgr": [
       {
         "name": "bridge-settings-0",
@@ -3497,6 +4008,12 @@
         "name": "running",
         "hex": "01000000"
       }
+    ],
+    "disp0": [
+      {
+        "name": "display-target",
+        "hex": "446973706c61795461726765743500"
+      }
     ]
   },
   "omitNodes": {
@@ -3540,6 +4057,29 @@
         "132": "0x7060504",
         "136": "0xb0a0908",
         "140": "0xf0e0d0c"
+      },
+      "disp0#0": {
+        "286752": "0x70045"
+      },
+      "dart-disp0#0": {
+        "0": "0xe000000",
+        "128": "0x3020100",
+        "132": "0x7060504",
+        "136": "0xb0a0908",
+        "140": "0xf0e0d0c"
+      },
+      "dart-disp0#1": {
+        "0": "0xe000000",
+        "128": "0x3020100",
+        "132": "0x7060504",
+        "136": "0xb0a0908",
+        "140": "0xf0e0d0c"
+      }
+    },
+    "windowSelfClear": {
+      "note": "Per logged window: {offset: mask} of self-clearing bits (soft-reset and go bits). disp0#0 +0x2b0130 bit 0: UPBlock_PCC_v1 soft reset (written 1, polled for 0).",
+      "disp0#0": {
+        "2818352": "0x1"
       }
     }
   },
@@ -3785,5 +4325,704 @@
   "idleLoop": {
     "note": "r25: the 18H17 kernel's idle thread polls its run queue in a loop (head 0x...7acc6f8, idle-thread stack only) instead of executing WFI, because no platform CPU-idle handler is present. The emulator treats arrival at this PC with a timer armed and no interrupt pending as WFI: emulated time advances to the timer deadline (idleSkip). Guest state untouched; kernel-build specific.",
     "pc": "0xfffffff007acc6f8"
-  }
+  },
+  "rootMirror": [
+    {
+      "name": "product",
+      "props": [
+        {
+          "name": "sandman-support",
+          "hex": "01000000"
+        },
+        {
+          "name": "display-mirroring",
+          "hex": "01000000"
+        },
+        {
+          "name": "car-integration",
+          "hex": "01000000"
+        },
+        {
+          "name": "assistant",
+          "hex": "01000000"
+        },
+        {
+          "name": "lockdown-certtype",
+          "hex": "01000000"
+        },
+        {
+          "name": "ui-pip",
+          "hex": "01000000"
+        },
+        {
+          "name": "wifi-chipset",
+          "hex": "3433373800"
+        },
+        {
+          "name": "bluetooth-lea2",
+          "hex": "01000000"
+        },
+        {
+          "name": "product-name",
+          "hex": "6950686f6e6520313100"
+        },
+        {
+          "name": "hearingaid-audio-equalization",
+          "hex": "01000000"
+        },
+        {
+          "name": "RF-exposure-separation-distance",
+          "hex": "05000000"
+        },
+        {
+          "name": "mobiledevice-min-ver",
+          "hex": "313235332e3130302e3100"
+        },
+        {
+          "name": "product-id",
+          "hex": "4e9bbf98c3d9b4e58450eb4d7a2cc2a4464418cf"
+        },
+        {
+          "name": "gps-capable",
+          "hex": "01000000"
+        },
+        {
+          "name": "product-description",
+          "hex": "6950686f6e6520313100"
+        },
+        {
+          "name": "large-format-phone",
+          "hex": "01000000"
+        },
+        {
+          "name": "allow-32bit-apps",
+          "hex": "01000000"
+        },
+        {
+          "name": "low-power-wallet-mode",
+          "hex": "01000000"
+        },
+        {
+          "name": "builtin-mics",
+          "hex": "04000000"
+        },
+        {
+          "name": "rear-cam-offset-from-center",
+          "hex": "01f6000026630000ee0c0000e803000000000000"
+        },
+        {
+          "name": "compatible-device-fallback",
+          "hex": "6950686f6e6531312c3800"
+        },
+        {
+          "name": "device-perf-memory-class",
+          "hex": "03000000"
+        },
+        {
+          "name": "display-corner-radius",
+          "hex": "5300000002000000"
+        },
+        {
+          "name": "artwork-scale-factor",
+          "hex": "02000000"
+        },
+        {
+          "name": "baseband-chipset",
+          "hex": "696365313900"
+        },
+        {
+          "name": "hearingaid-low-energy-audio",
+          "hex": "01000000"
+        },
+        {
+          "name": "ui-background-quality",
+          "hex": "64000000"
+        },
+        {
+          "name": "supports-avatars",
+          "hex": ""
+        },
+        {
+          "name": "public-key-accelerator",
+          "hex": "01000000"
+        },
+        {
+          "name": "bmu-board-id",
+          "hex": "41140000"
+        },
+        {
+          "name": "name",
+          "hex": "70726f6475637400"
+        },
+        {
+          "name": "siri-gesture",
+          "hex": "01000000"
+        },
+        {
+          "name": "artwork-device-idiom",
+          "hex": "70686f6e6500"
+        },
+        {
+          "name": "device-color-policy",
+          "hex": "00000000"
+        },
+        {
+          "name": "graphics-featureset-class",
+          "hex": "4150504c453600"
+        },
+        {
+          "name": "supports-maps-optical-heading",
+          "hex": ""
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "f9000000"
+        },
+        {
+          "name": "compatible-app-variant",
+          "hex": "3000"
+        },
+        {
+          "name": "artwork-dynamic-displaymode",
+          "hex": "3000"
+        },
+        {
+          "name": "bluetooth-le",
+          "hex": "01000000"
+        },
+        {
+          "name": "watch-companion",
+          "hex": "01000000"
+        },
+        {
+          "name": "iap2-protocol-supported",
+          "hex": "01000000"
+        },
+        {
+          "name": "activation-protocol-version",
+          "hex": "02000000"
+        },
+        {
+          "name": "ptp-large-files",
+          "hex": "01000000"
+        },
+        {
+          "name": "udid-version",
+          "hex": "02000000"
+        },
+        {
+          "name": "offline-dictation",
+          "hex": "01000000"
+        },
+        {
+          "name": "cover-glass",
+          "hex": "7379736366672f4347537000"
+        },
+        {
+          "name": "location-reminders",
+          "hex": "01000000"
+        },
+        {
+          "name": "ui-weather-quality",
+          "hex": "64000000"
+        },
+        {
+          "name": "graphics-featureset-fallbacks",
+          "hex": "4150504c45353a4150504c45343a4150504c45333a4150504c453376313a4150504c45323a4150504c45313a474c4553322c3000"
+        },
+        {
+          "name": "dictation",
+          "hex": "01000000"
+        },
+        {
+          "name": "itunes-min-ver",
+          "hex": "050a0c00"
+        },
+        {
+          "name": "device-colors",
+          "hex": "7379736366672f44436c7200"
+        },
+        {
+          "name": "artwork-display-gamut",
+          "hex": "503300"
+        },
+        {
+          "name": "display-backlight-compensation",
+          "hex": "7379736366672f4442436c00"
+        },
+        {
+          "name": "front-cam-offset-from-center",
+          "hex": "bf0c01003b1c0000a6130000e803000000000000"
+        },
+        {
+          "name": "ui-reachability",
+          "hex": "01000000"
+        },
+        {
+          "name": "personal-hotspot",
+          "hex": "01000000"
+        },
+        {
+          "name": "single-stage-boot",
+          "hex": "01000000"
+        },
+        {
+          "name": "mobiledevice-beta-min-ver",
+          "hex": "313139302e3130302e3200"
+        },
+        {
+          "name": "primary-calibration-matrix",
+          "hex": "7379736366672f4450436c00"
+        },
+        {
+          "name": "thin-bezel",
+          "hex": "01000000"
+        },
+        {
+          "name": "artwork-device-subtype",
+          "hex": "00070000"
+        },
+        {
+          "name": "side-button-location",
+          "hex": "48fc000000220200e5700000e93f0000e8030000"
+        },
+        {
+          "name": "display-temp-compensation",
+          "hex": "7379736366672f4454436c00"
+        }
+      ],
+      "children": [
+        {
+          "name": "camera",
+          "props": [
+            {
+              "name": "rear-auto-hdr",
+              "hex": "01000000"
+            },
+            {
+              "name": "live-photo-capture",
+              "hex": "01000000"
+            },
+            {
+              "name": "live-photo-auto",
+              "hex": "01000000"
+            },
+            {
+              "name": "rear-burst",
+              "hex": "01000000"
+            },
+            {
+              "name": "rear-max-burst-length",
+              "hex": "58020000"
+            },
+            {
+              "name": "rear-max-video-frame_rate",
+              "hex": "3c000000"
+            },
+            {
+              "name": "pearl-camera",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-max-slomo-video-fps-720p",
+              "hex": "78000000"
+            },
+            {
+              "name": "rear-max-video-zoom",
+              "hex": "03000000"
+            },
+            {
+              "name": "front-max-video-fps-4k",
+              "hex": "3c000000"
+            },
+            {
+              "name": "rear-max-slomo-video-fps-1080p",
+              "hex": "f0000000"
+            },
+            {
+              "name": "portrait-lighting-strength",
+              "hex": "01000000"
+            },
+            {
+              "name": "pipelined-stillimage-capability",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-max-burst-length",
+              "hex": "58020000"
+            },
+            {
+              "name": "rear-hdr-on",
+              "hex": "01000000"
+            },
+            {
+              "name": "camera-hdr-version",
+              "hex": "03000000"
+            },
+            {
+              "name": "live-effects",
+              "hex": "01000000"
+            },
+            {
+              "name": "p3-color-space-video-recording",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-hdr-on",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-flash-capability",
+              "hex": "01000000"
+            },
+            {
+              "name": "rear-max-video-fps-720p",
+              "hex": "3c000000"
+            },
+            {
+              "name": "flash",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-max-video-zoom",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-auto-hdr",
+              "hex": "01000000"
+            },
+            {
+              "name": "spatial-over-capture",
+              "hex": "01000000"
+            },
+            {
+              "name": "stage-light-portrait-preview",
+              "hex": "01000000"
+            },
+            {
+              "name": "panorama",
+              "hex": "01000000"
+            },
+            {
+              "name": "rear-slowmo",
+              "hex": "01000000"
+            },
+            {
+              "name": "name",
+              "hex": "63616d65726100"
+            },
+            {
+              "name": "rear-max-slomo-video-fps-720p",
+              "hex": "f0000000"
+            },
+            {
+              "name": "front-slowmo",
+              "hex": "01000000"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "fa000000"
+            },
+            {
+              "name": "moment-capture",
+              "hex": "01000000"
+            },
+            {
+              "name": "rear-max-video-fps-4k",
+              "hex": "3c000000"
+            },
+            {
+              "name": "video-stills",
+              "hex": "01000000"
+            },
+            {
+              "name": "rear-hdr",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-burst-image-duration",
+              "hex": "64000000"
+            },
+            {
+              "name": "rear-max-video-fps-1080p",
+              "hex": "3c000000"
+            },
+            {
+              "name": "aggregate-cam-video-zoom",
+              "hex": "58020000"
+            },
+            {
+              "name": "photo-capture-on-touch-down",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-max-video-fps-720p",
+              "hex": "3c000000"
+            },
+            {
+              "name": "rear-burst-image-duration",
+              "hex": "64000000"
+            },
+            {
+              "name": "rear-stage-light-portrait",
+              "hex": ""
+            },
+            {
+              "name": "aggregate-cam-photo-zoom",
+              "hex": "e8030000"
+            },
+            {
+              "name": "front-max-slomo-video-fps-1080p",
+              "hex": "78000000"
+            },
+            {
+              "name": "rear-cam-superwide-capability",
+              "hex": "01000000"
+            },
+            {
+              "name": "auto-low-light-video",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-burst",
+              "hex": "01000000"
+            },
+            {
+              "name": "camera-ui-version",
+              "hex": "02000000"
+            },
+            {
+              "name": "auto-focus",
+              "hex": "01000000"
+            },
+            {
+              "name": "aggregate-camera",
+              "hex": "01000000"
+            },
+            {
+              "name": "post-effects",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-max-video-fps-1080p",
+              "hex": "3c000000"
+            },
+            {
+              "name": "front-slomo",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-hdr",
+              "hex": "01000000"
+            },
+            {
+              "name": "video-cap",
+              "hex": "02000000"
+            },
+            {
+              "name": "deferred-processing",
+              "hex": "01000000"
+            },
+            {
+              "name": "front-stage-light-portrait",
+              "hex": ""
+            },
+            {
+              "name": "rear-low-light-photo",
+              "hex": "01000000"
+            }
+          ],
+          "children": []
+        },
+        {
+          "name": "facetime",
+          "props": [
+            {
+              "name": "tnr-mode-back",
+              "hex": "0a000000"
+            },
+            {
+              "name": "bitrate-3g",
+              "hex": "e4000000"
+            },
+            {
+              "name": "decoding",
+              "hex": "400100000f00f000400100001e00f000e00100000f007001e00100001e007001800200001e00e001000400001e000003"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "fb000000"
+            },
+            {
+              "name": "bitrate-lte",
+              "hex": "e4000000"
+            },
+            {
+              "name": "tnr-mode-front",
+              "hex": "0a000000"
+            },
+            {
+              "name": "bitrate-2g",
+              "hex": "64000000"
+            },
+            {
+              "name": "pref-decoding",
+              "hex": "000400001e000003"
+            },
+            {
+              "name": "bitrate-wifi",
+              "hex": "d0070000"
+            },
+            {
+              "name": "encoding",
+              "hex": "400100000f00f000400100001e00f000e00100000f007001e00100001e007001800200001e00e001000400001e000003000500001e00d002"
+            },
+            {
+              "name": "name",
+              "hex": "6661636574696d6500"
+            }
+          ],
+          "children": []
+        },
+        {
+          "name": "maps",
+          "props": [
+            {
+              "name": "name",
+              "hex": "6d61707300"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "fc000000"
+            },
+            {
+              "name": "adaptive-ui",
+              "hex": ""
+            },
+            {
+              "name": "navigation",
+              "hex": "00000000"
+            },
+            {
+              "name": "3d-imagery",
+              "hex": "00000000"
+            },
+            {
+              "name": "3d-maps",
+              "hex": "00000000"
+            }
+          ],
+          "children": []
+        },
+        {
+          "name": "haptics",
+          "props": [
+            {
+              "name": "closed-loop",
+              "hex": "01000000"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "fd000000"
+            },
+            {
+              "name": "controller-coeff-cal",
+              "hex": "7379736366672f434c434c00"
+            },
+            {
+              "name": "name",
+              "hex": "6861707469637300"
+            },
+            {
+              "name": "supports-3rd-party-haptics",
+              "hex": "01000000"
+            }
+          ],
+          "children": []
+        },
+        {
+          "name": "audio",
+          "props": [
+            {
+              "name": "enabledChannels",
+              "hex": "0f000000"
+            },
+            {
+              "name": "stereo-sound-recording",
+              "hex": "01000000"
+            },
+            {
+              "name": "supports-always-listening",
+              "hex": "01000000"
+            },
+            {
+              "name": "supportedChannels",
+              "hex": "0f000000"
+            },
+            {
+              "name": "wireless-splitter",
+              "hex": "01000000"
+            },
+            {
+              "name": "mic-trim-gains",
+              "hex": "7379736366672f4d69476100"
+            },
+            {
+              "name": "speaker-thiele-small",
+              "hex": "7379736366672f5370545300"
+            },
+            {
+              "name": "supports-barge-in",
+              "hex": "01000000"
+            },
+            {
+              "name": "actuator-cpms-bgd_1s",
+              "hex": "0812000008120000"
+            },
+            {
+              "name": "voiceTriggerChannels",
+              "hex": "01000000"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "fe000000"
+            },
+            {
+              "name": "actuator-cpms-bgd_inst",
+              "hex": "3e1b00003e1b0000"
+            },
+            {
+              "name": "historyChannels",
+              "hex": "01000000"
+            },
+            {
+              "name": "actuator-cpms-bgd_100ms",
+              "hex": "8204000008120000"
+            },
+            {
+              "name": "speaker-cpms-bgd_1s",
+              "hex": "05060000581b0000"
+            },
+            {
+              "name": "speaker-cpms-bgd_100ms",
+              "hex": "581b0000581b0000"
+            },
+            {
+              "name": "speaker-cpms-bgd_inst",
+              "hex": "a8610000a8610000"
+            },
+            {
+              "name": "speaker-trim-gains",
+              "hex": "7379736366672f5370476100"
+            },
+            {
+              "name": "name",
+              "hex": "617564696f00"
+            }
+          ],
+          "children": []
+        }
+      ]
+    }
+  ]
 }
