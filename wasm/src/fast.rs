@@ -606,13 +606,16 @@ pub(crate) fn jit_kind(x: &D) -> JitOp {
 }
 /// Block entries into a page before the page is compiled.
 pub(crate) const JIT_THRESHOLD: u32 = 512;
-pub(crate) const RN: usize = 8192;
+pub(crate) const RN: usize = 32768;
+/// Region slot: hashed on the VA page and the host page (processes map different code at one VA).
+#[inline(always)]
+fn rslot(pc: u64, host: usize) -> usize { (((pc >> 12) ^ (pc >> 22)) as usize ^ (host >> 12).wrapping_mul(0x9E37)) & (RN - 1) }
 /// A compiled code page. Keyed by the page's fetch tag, the host page it was compiled from (so a
 /// remapped VA never runs stale code; TLB flushes alone do not retire it), the code epoch and the
 /// idle PC (baked into the code).
 #[derive(Clone, Copy)]
-pub(crate) struct Region { tag: u64, host: usize, cep: u32, idle: Option<u64>, hits: u32, func: u32, misses: u32, gen: u32 }
-pub(crate) const REGION_EMPTY: Region = Region { tag: u64::MAX, host: 0, cep: 0, idle: None, hits: 0, func: 0, misses: 0, gen: 0 };
+pub(crate) struct Region { tag: u64, host: usize, cep: u32, idle: Option<u64>, hits: u32, func: u32, misses: u32, gen: u32, pgen: u32 }
+pub(crate) const REGION_EMPTY: Region = Region { tag: u64::MAX, host: 0, cep: 0, idle: None, hits: 0, func: 0, misses: 0, gen: 0, pgen: 0 };
 
 impl Machine {
     /// A compiled page's fallback for a word it does not emit natively: runs it in the interpreter
@@ -640,15 +643,21 @@ impl Machine {
         let pc = self.pc;
         let host = self.fetch_ptr(pc)? as usize;
         let tag = self.vtag(pc);
-        let s = (((pc >> 12) ^ (pc >> 22)) as usize) & (RN - 1);
-        let r = self.regions[s];
+        let s = rslot(pc, host);
+        let mut r = self.regions[s];
+        if r.cep != self.code_epoch && r.tag == tag && r.host == host && r.idle == self.idle_pc {
+            // Some code page was written: this page's code is still valid unless it was this page.
+            let g = self.code_pages.get(&host).copied().unwrap_or(0);
+            if g == r.pgen { r.cep = self.code_epoch; self.regions[s].cep = r.cep; }
+        }
         if r.tag == tag && r.host == host && r.cep == self.code_epoch && r.idle == self.idle_pc {
             if r.func != 0 { return if r.func == u32::MAX { None } else { Some(r.func) }; }
             if r.hits + 1 < JIT_THRESHOLD { self.regions[s].hits += 1; return None; }
             return self.compile_region(h, s, pc, host);
         }
         if r.func != 0 && r.func != u32::MAX { self.jit_free.push(r.func); }
-        self.regions[s] = Region { tag, host, cep: self.code_epoch, idle: self.idle_pc, hits: 1, func: 0, misses: 0, gen: 0 };
+        let pgen = self.code_pages.get(&host).copied().unwrap_or(0);
+        self.regions[s] = Region { tag, host, cep: self.code_epoch, idle: self.idle_pc, hits: 1, func: 0, misses: 0, gen: 0, pgen };
         None
     }
     /// The compiled page could not start at the current PC (code reached after it was compiled):
@@ -656,12 +665,13 @@ impl Machine {
     #[inline(never)]
     fn region_missed(&mut self) {
         let pc = self.pc;
-        let s = (((pc >> 12) ^ (pc >> 22)) as usize) & (RN - 1);
+        let Some(host) = self.fetch_ptr(pc) else { return };
+        let s = rslot(pc, host as usize);
         let r = &mut self.regions[s];
         r.misses += 1;
-        // Each recompile of the same page needs 4x the misses of the last (a page with many entry points
+        // At most two recompiles per page, each needing 4x the misses of the last (a page with many entry points
         // stops being recompiled; its uncompiled entries run in the interpreter's blocks).
-        if r.gen < 6 && r.misses >= (16u32 << (2 * r.gen)) && r.func != 0 && r.func != u32::MAX {
+        if r.gen < 2 && r.misses >= (16u32 << (2 * r.gen)) && r.func != 0 && r.func != u32::MAX {
             self.jit_free.push(r.func);
             r.func = 0; r.misses = 0; r.hits = JIT_THRESHOLD - 1; r.gen += 1;
         }
@@ -669,6 +679,7 @@ impl Machine {
     #[inline(never)]
     fn compile_region<H: Host>(&mut self, h: &mut H, s: usize, pc: u64, host: usize) -> Option<u32> {
         self.mark_code_page(host as *mut u8);
+        self.regions[s].pgen = self.code_pages.get(&host).copied().unwrap_or(0);
         // The instructions of every valid block built in this page: the code reached so far.
         let tag = self.vtag(pc);
         let page = pc & !0xFFF;

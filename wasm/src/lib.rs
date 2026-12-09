@@ -140,7 +140,7 @@ pub struct Machine {
     pub(crate) mem_epoch: u32,
     /// Host pages that hold built blocks. Writes to them never use the write cache (vwc),
     /// so every such write passes note_write(), which bumps `code_epoch` (all blocks stale).
-    pub(crate) code_pages: std::collections::HashSet<usize, BuildHasherDefault<PageHasher>>,
+    pub(crate) code_pages: std::collections::HashMap<usize, u32, BuildHasherDefault<PageHasher>>,
     pub(crate) code_epoch: u32,
     /// Block JIT (wasm only; set through state 15). Freed function-table slots are reused.
     pub jit_on: bool,
@@ -296,14 +296,16 @@ impl Machine {
     /// A write landed in host page `p`: if blocks were built from it, they are all stale.
     #[inline(always)]
     fn note_write(&mut self, p: *mut u8) {
-        if !self.code_pages.is_empty() && self.code_pages.contains(&(p as usize)) {
+        if self.code_pages.is_empty() { return; }
+        if let Some(g) = self.code_pages.get_mut(&(p as usize)) {
+            *g = g.wrapping_add(1);
             self.code_epoch = self.code_epoch.wrapping_add(1);
             #[cfg(feature = "prof")] crate::prof::ev(9);
         }
     }
     /// Page `p` now holds blocks: drop it from the write cache so writes reach note_write().
     pub(crate) fn mark_code_page(&mut self, p: *mut u8) {
-        if self.code_pages.insert(p as usize) {
+        if self.code_pages.insert(p as usize, 0).is_none() {
             for e in self.vwc.iter_mut() { if e.ptr == p { *e = VEnt::EMPTY; } }
         }
     }
@@ -320,7 +322,7 @@ impl Machine {
     fn vfill(&mut self, which: u8, va: u64, pa: u64) {
         if !self.in_step || !Self::is_ram(pa) { return; }
         let Some(p) = self.page(pa, which == 1).map(|p| p.as_mut_ptr()) else { return };
-        if which == 1 && self.code_pages.contains(&(p as usize)) { return; }
+        if which == 1 && self.code_pages.contains_key(&(p as usize)) { return; }
         let e = VEnt { tag: self.vtag(va), ep: self.mem_epoch, ptr: p };
         let s = vslot(va);
         match which { 0 => self.vrc[s] = e, 1 => self.vwc[s] = e, _ => self.vfc[s] = e }
