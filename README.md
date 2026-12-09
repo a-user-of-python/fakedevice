@@ -50,7 +50,8 @@ refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md)
 | **Keybag + effaceable** | **Working.** Effaceable storage holds BAG1 / Dkey / EMF! lockers; `systembag.kb` opens in the SEP model; MKB_INIT completes (r47–r53) |
 | **launchd boot** | **Continues the system boot.** CASP fixed in both cores (launchd's SIGSEGV, r54–r55), BRK delivered to EL1 (r56), SEP tag 25 answered (r57); "Early boot complete. Continuing system boot." and launchd spawns the system daemons |
 | **Shell** | **Works.** `krnl11#` prompt on the console at ~3.3e9 instructions; real iOS tools run (`/bin/df`, `/usr/bin/vm_stat`, …). Open: `ps` shows no rows, `mount` hangs (r60). Usage: [`shell/USAGE.md`](shell/USAGE.md) |
-| **SpringBoard** | Not yet. After the keybag: system daemons, then display, GPU and touch models, then backboardd → SpringBoard |
+| **SpringBoard** | The SpringBoard process launches (pid ~58 in `ps -A`), but nothing is drawn: backboardd exits because there is no display, GPU or touch model yet. Those models are the next stage |
+| **zsh** | Not ported yet. Building it needs an iOS libSystem sysroot (an SDK the user supplies locally, never committed) or a freestanding libc for our syscall layer. Until then the shell is the small `/usr/libexec/ksh` |
 
 **Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
 Processor. The emulator models the SEP's behavior: it has to answer the

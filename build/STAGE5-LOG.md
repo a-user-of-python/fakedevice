@@ -1038,3 +1038,4 @@ usr/libexec leaf has room for a 3-char name) and the job execs that path (launch
 Result: "krnl11-sh: root shell on the console", `krnl11# ` at ic 3.30e9. Acceptance transcript (runs/r60-uart.txt):
 `type`, /bin/df (all 7 volumes + both bind mounts), /usr/bin/vm_stat run as real iOS binaries.
 Open: /bin/ps prints only its header (no process rows); /sbin/mount did not return within 2e9 instructions.
+## r61: ps -A hang bisect. Hypothesis: ps hangs reading its own proc args (KERN_PROCARGS2) for the running pid; predict 'ps -p 1' completes, 'ps -A -o pid' hangs only if args read hangs.
