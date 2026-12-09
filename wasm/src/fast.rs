@@ -471,10 +471,12 @@ impl Machine {
         #[cfg(feature = "prof")] if checks { crate::prof::ev(6); }
         let mut n = 0u64;
         self.in_step = true;
+        // A block that branched back to its own start (a spin or tight loop) runs again without a lookup.
+        let mut again: Option<*mut Blk> = None;
         loop {
             // Compiled page (jit.rs) first: runs as far as it can; k == 0 means it could not even start.
             // Only when no page covers the PC is an interpreter block looked up (or built).
-            if self.jit_on && !(irq_live && self.irq_pin) {
+            if again.is_none() && self.jit_on && !(irq_live && self.irq_pin) {
                 let jb = (budget - n).min(lim.saturating_sub(self.icount)).min(u32::MAX as u64) as u32;
                 if jb > 0 {
                     if let Some(f) = self.region_for(h) {
@@ -499,7 +501,7 @@ impl Machine {
                     }
                 }
             }
-            let Some(bp) = self.block_at() else { break };
+            let bp = match again.take() { Some(p) => p, None => match self.block_at() { Some(p) => p, None => break } };
             #[cfg(feature = "prof")] crate::prof::ev(0);
             let b = unsafe { &*bp };
             let mut len = (b.len as u64).min(budget - n) as usize;
@@ -548,6 +550,7 @@ impl Machine {
             // (either would change irq_live / lim, which are computed once per run_block).
             if checks && (self.icount >= lim || (irq_live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0) { break; }
             if checks { self.pc_ring[self.pc_ring_idx] = self.pc; self.pc_ring_idx = (self.pc_ring_idx + 1) & 63; }
+            if self.pc == b.pc && b.ep == self.mem_epoch && b.cep == self.code_epoch && b.tag == self.vtag(b.pc) { again = Some(bp); }
         }
         self.in_step = false;
         if n == 0 { None } else { Some((n, true)) }
