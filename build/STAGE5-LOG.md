@@ -1023,3 +1023,10 @@ Change: tools/author_launchd_cache.cjs (build/launchd_cache.js, shared with the 
 both CodeDirectories (scheme verified: recomputing the stock hashes reproduces the stock slots), and the new cdhash
 joins our own trust-cache module (shell/build_tc.py --cdhash=). Apple's files are edited only in the local overlay.
 Prediction: "cdhash 63953ab5… is trusted", then launchd spawns /private/var/krnl11/bin/sh and `krnl11# ` appears.
+## r58 verdict — job loads; r59 the spawned shell dies at its first page-in
+"cdhash … is trusted" for the re-signed cache, and launchd's xpcproxy spawns /private/var/krnl11/bin/sh every
+~60M instructions (KeepAlive respawn). Trace (wasm svc/abort ring, krnl_svc_break): after the spawn the new address
+space shows exactly one event, an EL0 instruction-abort translation fault (ESR 0x80000007) at 0x1047fb79c, then
+nothing — no syscall, no abort_with_payload. Hypothesis for r60: that page-in fails (code-signing page validation of
+the shell's or dyld's page, or a Data-volume read) and the kernel kills the process before it executes.
+Next: identify the image at 0x1047fb79c (dyld or krnl11-sh) and the kill path (cs_invalid / vm_fault error).
