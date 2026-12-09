@@ -55,6 +55,18 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
 - The existing per-page JIT is slower (15–19 MIPS) because compiling costs about 2 ms per page. `build/lockstep_jit.cjs` showed JIT and interpreter stay lockstep-equal to 1.3e9 in 100k chunks, so the earlier UART difference may come from how runs are sliced. That still needs checking.
 - Plan: trace/superblock JIT for hot code only, batching many traces into each wasm module, guest registers in locals, chained traces, SIMD for bulk memory ops and NEON. Turn it on by default only when lockstep-equal and faster. Measure with `build/prof_wasm.cjs` on a frozen worktree (other work changes the boot).
 
+### 4. SpringBoard (userland), the end goal
+Order of dependencies, from boot to pixels:
+1. **Kernel graphics stack up.** IOMFB (display) already loads. AGX must reach "accelerator registered" (workstreams 1 and 2). Then IOSurfaceRoot, IOGPU and AGXAccelerator user clients exist. Check with `ioreg -l | grep -E "IOSurfaceRoot|AGXAccelerator|IOMobileFramebuffer"` from the krnl11 shell.
+2. **Launchd boots the real system, not just the test shell.** Today boot reaches `krnl11#` (the kb overlay, `shell/out/krnl11.tc`). SpringBoard needs the full launchd job set: the shell overlay must not replace launchd's normal daemons. Find which LaunchDaemons the overlay disables, and re-enable them in order. Watch for daemons that crash on missing hardware (keybagd/SEP, mobileactivationd, baseband `CommCenter`, `wifid`, `locationd`, `aggregated`).
+   - SEP keystore: the selector 101 (absinthe) fix is in commit 2fa1575, unverified. Other SEP/keystore failures are likely when daemons unlock or create keybags.
+   - Activation / Setup.app: a fresh device boots into Setup, not SpringBoard. Note what MobileActivation and purplebuddy state the rootfs has. Do NOT fake activation records; treat the finding as a blocker and report it to the owner.
+3. **backboardd** (the window server, part of BackBoardServices/QuartzCore) opens IOMFB (the framebuffer) and the GPU through IOSurface and Metal/AGX. It is the first process that needs a working GPU. Its log is `log stream --process backboardd`, or its stderr through the UART if piped. The first expected blockers: Metal device creation (AGX user client calls, i.e. firmware command submission in workstream 2, S3), and the display's IOMFB swap and vsync interrupts (disp0 model).
+4. **SpringBoard** starts from launchd (`com.apple.SpringBoard`) once backboardd is up. It also needs FrontBoard, `assertiond`/`runningboardd`, `cfprefsd`, `lsd` and `installd`, and the app icons on disk.
+5. **Screenshot.** The IOMFB-composited frame reaches the emulator's Screen panel through the disp0 framebuffer model (check how docs/index.html draws disp0 scanout). Capture it from the page or from a framebuffer dump. It must show real composited pixels.
+
+Decisions already made by the owner: no faking anything (activation, frames, kernel state). The QuartzCore CPU/software render path was offered on 2026-12-09 and not accepted (the owner wants the GPU path). The owner wants SpringBoard as fast as possible: parallelise steps 2–3 (daemon bring-up) with GPU work when usage allows.
+
 ## Next action
 ```bash
 cd /home/user/fakedevice && git fetch && git checkout claude/happy-cori-8bd9d7 && git pull
