@@ -61,7 +61,7 @@ impl E {
 }
 
 /// Field offsets (from the machine pointer) and the cache arrays' absolute addresses.
-pub(crate) struct Addrs { r: u32, n: u32, z: u32, c: u32, v: u32, pc: u32, icount: u32, mem_epoch: u32, vrc: u32, vwc: u32 }
+pub(crate) struct Addrs { r: u32, n: u32, z: u32, c: u32, v: u32, pc: u32, icount: u32, mem_epoch: u32, vrc: u32, vwc: u32, pac_lo: u32, pac_hi: u32 }
 impl Addrs {
     pub(crate) fn of(m: &Machine) -> Addrs {
         Addrs {
@@ -70,6 +70,7 @@ impl Addrs {
             v: std::mem::offset_of!(Machine, v) as u32, pc: std::mem::offset_of!(Machine, pc) as u32,
             icount: std::mem::offset_of!(Machine, icount) as u32, mem_epoch: std::mem::offset_of!(Machine, mem_epoch) as u32,
             vrc: m.vrc_ptr() as usize as u32, vwc: m.vwc_ptr() as usize as u32,
+            pac_lo: std::mem::offset_of!(Machine, pac_lo) as u32, pac_hi: std::mem::offset_of!(Machine, pac_hi) as u32,
         }
     }
 }
@@ -190,6 +191,17 @@ impl<'a> G<'a> {
         let next = pc.wrapping_add(4);
         let (rd, rn, rm) = (x.a(), x.b(), x.c());
         let w64 = x.sf();
+        if let Some(k) = x.pac_branch() {
+            // target = pac_strip(reg): bit 55 set -> reg | !pac_hi, else reg & pac_lo (Machine::pac_strip)
+            self.ld_reg(if k == 0 { 30 } else { rn }); self.e.set(LA);
+            self.e.get(LA); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.pac_hi); self.e.i64c(u64::MAX); self.e.b(I64_XOR); self.e.b(I64_OR);
+            self.e.get(LA); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.pac_lo); self.e.b(I64_AND);
+            self.e.get(LA); self.e.i64c(55); self.e.b(I64_SHR_U); self.e.i64c(1); self.e.b(I64_AND); self.e.b(I32_WRAP);
+            self.e.b(SELECT); self.e.set(LPC);
+            if k == 2 { self.e.i64c(next); self.e.set(LR); self.st_reg(30, LR); }
+            self.redispatch();
+            return true;
+        }
         match crate::fast::jit_kind(x) {
             J::None => return self.hcall(x, pc),
             J::AddI(sub, flags) => {

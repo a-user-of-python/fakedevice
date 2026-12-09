@@ -56,11 +56,13 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   // installed in the core's function table; the core calls it by index. Off unless KJIT=1.
   const table = e.__indirect_function_table;
   let jitCompiled = 0;
+  let jitMs = 0, jitBytes = 0;
   function jitInstall(ptr, len, reuse) {
+    const t0 = performance.now(); jitBytes += len;
     const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr, len).slice());
     const f = new WebAssembly.Instance(mod, { env: { mem: e.memory } }).exports.f;
     const idx = reuse || table.grow(1);
-    table.set(idx, f); jitCompiled++;
+    table.set(idx, f); jitCompiled++; jitMs += performance.now() - t0;
     return idx;
   }
   e.krnl_reset();
@@ -139,6 +141,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     setIrqPin(b) { irqPin = !!b; e.krnl_set_state(6, irqPin ? 1n : 0n); },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },
+    get jitStats() { return { compiled: jitCompiled, ms: jitMs, bytes: jitBytes }; },
     setJit() {},                                  // emu.js's own JIT switch; ours is KJIT
     get jitCompiled() { return jitCompiled; },
     run(max) {

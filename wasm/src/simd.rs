@@ -228,7 +228,8 @@ impl Machine {
         let u = (insn >> 29) & 1;
         let width = if q != 0 { 128 } else { 64 };
         let clear_hi = |x: u128| if q != 0 { x } else { x & M64 };
-        let v = self.vr;
+        // A view, not a 512-byte copy: every handler reads its sources before writing its destination.
+        let v: &[u128; 32] = unsafe { &*(&self.vr as *const [u128; 32]) };
 
         // FP three-same, single/double
         if insn & 0x9F20_0400 == 0x0E20_0400 && (insn >> 11) & 0x18 == 0x18 {
@@ -651,7 +652,8 @@ impl Machine {
         }
         // Below: op0 = x111 plus the LD/ST-structure words; integer loads/stores leave here.
         if (insn >> 25) & 7 != 7 && insn & 0xBE00_0000 != 0x0C00_0000 { return Ok(None); } // + LD/ST structures
-        let v = self.vr;
+        // A view, not a 512-byte copy: every handler reads its sources before writing its destination.
+        let v: &[u128; 32] = unsafe { &*(&self.vr as *const [u128; 32]) };
         let q = (insn >> 30) & 1;
         let u = (insn >> 29) & 1;
         let qm = if q != 0 { u128::MAX } else { M64 };

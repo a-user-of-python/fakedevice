@@ -422,6 +422,14 @@ impl Machine {
         if b.pc == pc && b.tag == tag && b.ep == self.mem_epoch && b.idle == self.idle_pc && b.cep == self.code_epoch {
             return if b.len == 0 { None } else { Some(unsafe { self.blocks.as_mut_ptr().add(s) }) };
         }
+        // Built under an older memory epoch (TLB flush, address-space switch): the decoded words depend only on
+        // the host page they came from (code-page writes are tracked by code_epoch), so if the PC still maps to
+        // that same page the block is still exact. Re-key it instead of rebuilding.
+        if b.pc == pc && b.tag == tag && b.idle == self.idle_pc && b.cep == self.code_epoch && b.len > 0 {
+            if let Some(p) = self.fetch_ptr(pc) {
+                if p == b.ptr { self.blocks[s].ep = self.mem_epoch; return Some(unsafe { self.blocks.as_mut_ptr().add(s) }); }
+            }
+        }
         self.build_block(s, tag)
     }
     #[inline(never)]
@@ -458,6 +466,7 @@ impl Machine {
         let lim = if self.daif & 0x40 != 0 || self.fire_at_vt == f64::INFINITY { u64::MAX } else { self.fiq_icount_limit() };
         let irq_live = self.daif & 0x80 == 0;
         let checks = lim != u64::MAX || irq_live;
+        let (daif0, fat0) = (self.daif, self.fire_at_vt.to_bits());
         #[cfg(feature = "prof")] if checks { crate::prof::ev(6); }
         let mut bp: *mut Blk = b;
         let mut b = unsafe { &*bp };
@@ -475,7 +484,8 @@ impl Machine {
                         if k == 0 { self.region_missed(); }
                         if k > 0 {
                             n += k;
-                            if checks || n >= budget || self.idle_pc == Some(self.pc) { break; }
+                            if n >= budget || self.idle_pc == Some(self.pc) { break; }
+                            if checks && (self.icount >= lim || (irq_live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0) { break; }
                             match self.block_at() { Some(nb) => { bp = nb; b = unsafe { &*bp }; continue; } None => break }
                         }
                     }
@@ -509,7 +519,12 @@ impl Machine {
             }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
-            if done != b.len as usize || checks || n >= budget || self.idle_pc == Some(self.pc) { break; }
+            if done != b.len as usize || n >= budget || self.idle_pc == Some(self.pc) { break; }
+            // With interrupts live or a timer armed, chain only while the run loop would have nothing to do:
+            // no IRQ pending, the timer not due, and the block did not change DAIF or reprogram the timer
+            // (either would change irq_live / lim, which are computed once per run_block).
+            if checks && (self.icount >= lim || (irq_live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0) { break; }
+            if checks { self.pc_ring[self.pc_ring_idx] = self.pc; self.pc_ring_idx = (self.pc_ring_idx + 1) & 63; }
             match self.block_at() { Some(nb) => { #[cfg(feature = "prof")] crate::prof::ev(0); bp = nb; b = unsafe { &*bp } }, None => break }
         }
         self.in_step = false;
@@ -544,6 +559,8 @@ impl D {
     pub(crate) fn e_u32(&self) -> u32 { self.e as u32 }
     pub(crate) fn is_nz(&self) -> bool { self.op == CBNZ || self.op == TBNZ }
     pub(crate) fn insn(&self) -> u32 { self.insn }
+    /// RETAA/RETAB (0), BRAA/BRAB (1), BLRAA/BLRAB (2).
+    pub(crate) fn pac_branch(&self) -> Option<u8> { match self.op { RETPAC => Some(0), BRPAC => Some(1), BLRPAC => Some(2), _ => None } }
     pub(crate) fn hcall(&self) -> Option<u8> { if self.op == HCALL { Some(self.e) } else { None } }
 }
 #[allow(dead_code)]
@@ -567,13 +584,13 @@ pub(crate) fn jit_kind(x: &D) -> JitOp {
 }
 /// Block entries into a page before the page is compiled.
 pub(crate) const JIT_THRESHOLD: u32 = 64;
-pub(crate) const RN: usize = 1024;
+pub(crate) const RN: usize = 8192;
 /// A compiled code page. Keyed by the page's fetch tag, the host page it was compiled from (so a
 /// remapped VA never runs stale code; TLB flushes alone do not retire it), the code epoch and the
 /// idle PC (baked into the code).
 #[derive(Clone, Copy)]
-pub(crate) struct Region { tag: u64, host: usize, cep: u32, idle: Option<u64>, hits: u32, func: u32, misses: u32 }
-pub(crate) const REGION_EMPTY: Region = Region { tag: u64::MAX, host: 0, cep: 0, idle: None, hits: 0, func: 0, misses: 0 };
+pub(crate) struct Region { tag: u64, host: usize, cep: u32, idle: Option<u64>, hits: u32, func: u32, misses: u32, gen: u32 }
+pub(crate) const REGION_EMPTY: Region = Region { tag: u64::MAX, host: 0, cep: 0, idle: None, hits: 0, func: 0, misses: 0, gen: 0 };
 
 impl Machine {
     /// The compiled page for the current PC, compiling it once it is hot.
@@ -590,7 +607,7 @@ impl Machine {
             return self.compile_region(h, s, pc, host);
         }
         if r.func != 0 && r.func != u32::MAX { self.jit_free.push(r.func); }
-        self.regions[s] = Region { tag, host, cep: self.code_epoch, idle: self.idle_pc, hits: 1, func: 0, misses: 0 };
+        self.regions[s] = Region { tag, host, cep: self.code_epoch, idle: self.idle_pc, hits: 1, func: 0, misses: 0, gen: 0 };
         None
     }
     /// The compiled page could not start at the current PC (code reached after it was compiled):
@@ -601,9 +618,11 @@ impl Machine {
         let s = (((pc >> 12) ^ (pc >> 22)) as usize) & (RN - 1);
         let r = &mut self.regions[s];
         r.misses += 1;
-        if r.misses >= 16 && r.func != 0 && r.func != u32::MAX {
+        // Each recompile of the same page needs 4x the misses of the last (a page with many entry points
+        // stops being recompiled; its uncompiled entries run in the interpreter's blocks).
+        if r.gen < 6 && r.misses >= (16u32 << (2 * r.gen)) && r.func != 0 && r.func != u32::MAX {
             self.jit_free.push(r.func);
-            r.func = 0; r.misses = 0; r.hits = JIT_THRESHOLD - 1;
+            r.func = 0; r.misses = 0; r.hits = JIT_THRESHOLD - 1; r.gen += 1;
         }
     }
     #[inline(never)]

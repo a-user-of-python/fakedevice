@@ -39,7 +39,9 @@ pub trait Host {
 pub struct NullHost;
 impl Host for NullHost {}
 
-type Page = Box<[u8; 4096]>;
+/// A RAM page: a pointer into one of Machine::slabs (fixed heap blocks of SLAB pages, never moved until clear_ram).
+type Page = *mut [u8; 4096];
+const SLAB: usize = 256;
 
 pub(crate) const VC: usize = 256;
 #[derive(Clone, Copy)]
@@ -81,12 +83,15 @@ pub struct Machine {
     pub z: u8,
     pub c: u8,
     pub v: u8,
+    /// PAC strip masks from TCR_EL1 (T0SZ, T1SZ), refreshed by upd_pac() on every path that can change TCR_EL1.
+    pub pac_lo: u64, pub pac_hi: u64,
     pub icount: u64,
     pub status: Status,
     pub last_insn: u32,
     pub sysregs: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
     pub uart_rx: std::collections::VecDeque<u8>,
     pages: HashMap<u64, Page, BuildHasherDefault<PageHasher>>,
+    slabs: Vec<Box<[[u8; 4096]]>>, slab_used: usize, slab_len: usize,
     // Direct-mapped cache of page pointers (key = PA >> 12). Boxes never move and are
     // only freed by clear_ram(), which also clears this cache.
     pc_keys: [u64; PCACHE],
@@ -223,14 +228,14 @@ impl Machine {
             r: [0; 34], vr: [0; 32], pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
             status: Status::Ready, last_insn: 0,
             sysregs: HashMap::default(), uart_rx: Default::default(),
-            pages: HashMap::default(), pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
+            pages: HashMap::default(), slabs: Vec::new(), slab_used: 0, slab_len: 0, pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
             sp_alt: 0, spsel: 1, cur_el: 1, daif: 0x3C0, irq_pin: false, idle_skip: 0,
             fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, mmu_on: false, in_gl: false,
             gxf_bank: HashMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
             idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
-            tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
+            pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
             vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
@@ -256,18 +261,22 @@ impl Machine {
     }
     #[inline(never)]
     fn page_slow(&mut self, key: u64, slot: usize, create: bool) -> Option<&mut [u8; 4096]> {
-        let p: *mut [u8; 4096] = match self.pages.get_mut(&key) {
-            Some(p) => &mut **p,
+        let p: *mut [u8; 4096] = match self.pages.get(&key) {
+            Some(p) => *p,
             None if create => {
-                // Grow geometrically: past each threshold, reserve heap for as many pages again (allocate + free one
-                // block; dlmalloc keeps freed wasm memory) and the map's capacity with it. One page at a time made
-                // wasm memory grow in thousands of small steps, each costing the JS engine a garbage collection.
-                let n = self.pages.len();
-                if n >= 4096 && n.is_power_of_two() {
-                    drop(std::hint::black_box(Vec::<u8>::with_capacity(n * 4096 + 65536)));
-                    self.pages.reserve(n);
+                // Pages come from slabs of SLAB zeroed pages: one allocation per 1 MB instead of one per page.
+                // Slabs grow geometrically (half the pages so far, at least SLAB), so wasm memory grows in a few
+                // large steps: each memory.grow costs the JS engine a garbage collection.
+                if self.slab_used == self.slab_len {
+                    let len = SLAB.max(self.pages.len() / 2).min(65536);
+                    self.slabs.push(vec![[0u8; 4096]; len].into_boxed_slice());
+                    self.slab_used = 0; self.slab_len = len;
+                    let n = self.pages.len(); if n >= 4096 && n.is_power_of_two() { self.pages.reserve(n); }
                 }
-                &mut **self.pages.entry(key).or_insert_with(|| Box::new([0u8; 4096]))
+                let p: *mut [u8; 4096] = &mut self.slabs.last_mut().unwrap()[self.slab_used];
+                self.slab_used += 1;
+                self.pages.insert(key, p);
+                p
             }
             None => return None,     // absent pages are not cached: a later write creates them
         };
@@ -276,7 +285,7 @@ impl Machine {
         Some(unsafe { &mut *p })
     }
 
-    pub fn clear_ram(&mut self) { self.pages.clear(); self.code_pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; self.bump_mem_epoch(); }
+    pub fn clear_ram(&mut self) { self.pages.clear(); self.slabs.clear(); self.slab_used = 0; self.slab_len = 0; self.code_pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; self.bump_mem_epoch(); }
     /// A write landed in host page `p`: if blocks were built from it, they are all stale.
     #[inline(always)]
     fn note_write(&mut self, p: *mut u8) {
@@ -513,13 +522,12 @@ impl Machine {
         };
         if (cond & 1) != 0 && cond != 15 { !r } else { r }
     }
-    fn pac_strip(&self, p: u64) -> u64 {
+    #[inline(always)]
+    pub(crate) fn pac_strip(&self, p: u64) -> u64 { if (p >> 55) & 1 == 1 { p | !self.pac_hi } else { p & self.pac_lo } }
+    pub(crate) fn upd_pac(&mut self) {
         let tcr = self.sysregs.get(&TCR_EL1).copied().unwrap_or(0);
-        let upper = (p >> 55) & 1 == 1;
-        let mut tsz = if upper { (tcr >> 16) & 0x3F } else { tcr & 0x3F } as u32;
-        if tsz == 0 { tsz = 25; }
-        let mask = if tsz == 0 { u64::MAX } else { (1u64 << (64 - tsz)) - 1 };
-        if upper { p | !mask } else { p & mask }
+        let m = |t: u64| { let t = if t == 0 { 25 } else { t }; (1u64 << (64 - t)) - 1 };
+        self.pac_lo = m(tcr & 0x3F); self.pac_hi = m((tcr >> 16) & 0x3F);
     }
 
     #[inline(always)]

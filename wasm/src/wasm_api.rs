@@ -66,7 +66,7 @@ pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BU
 
 // ---- system state (sys.rs): fuzzers and the boot bridge ----
 #[no_mangle] pub extern "C" fn krnl_get_sysreg(key: u32) -> u64 { m().sr(key) }
-#[no_mangle] pub extern "C" fn krnl_set_sysreg(key: u32, v: u64) { m().sysregs.insert(key, v); }
+#[no_mangle] pub extern "C" fn krnl_set_sysreg(key: u32, v: u64) { m().sysregs.insert(key, v); m().upd_pac(); }
 #[no_mangle] pub extern "C" fn krnl_clear_sysregs() { let mm = m(); mm.sysregs.clear(); mm.gxf_bank.clear(); mm.cntv_deadline = None; mm.recompute_timer(); mm.flush_tlb(); }
 /// Sorted list of present sysreg keys, written to the scratch buffer; returns the count.
 #[no_mangle]

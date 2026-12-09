@@ -1057,3 +1057,9 @@ Open: /bin/ps prints only its header (no process rows); /sbin/mount did not retu
 ## r71: disp0 +0x2b0130 bit0 self-clears (PCC soft reset). Predict PCC did_program_static passes; next blocker further in did_power_on.
 ## r72: VFTG h_total read back as 1118 (JS bp at fffffff0098afaa0); videoClock table knows 682/974/1127/1158/1272/1650/2256/2418/2772 only, so 1118 -> videoClock 0. Searching for where 1118 is programmed.
 - r72 checkpoint: display-target chosen DisplayTarget5 (index 9 reported); next blocker is panel timing (h_total 1118 not in videoClock table). Shell unaffected (ps OK).
+
+## Speed checkpoint (core changes, interpreter path)
+- Changes: block chaining continues while IRQ/timer checks are live (it breaks only when DAIF, fire_at or the IRQ pin changes); block revalidation on mem_epoch change when the fetch pointer is unchanged; geometric page-slab allocation instead of a per-page Box; PAC strip masks cached from TCR_EL1 (updated on TLB flush, GENTER/GEXIT and sysreg set); SIMD dispatch reads the vector file through a view instead of copying 512 bytes per instruction; JIT region backoff (RN 8192, retire after 16·4^gen misses).
+- Hypothesis: the guest-visible behaviour is unchanged and only host speed moves. Prediction: same UART text (digits masked) at 9e8 and 1.2e9 instructions, and the ksh `ps` check still passes.
+- Result: UART hash unchanged (89cf3bf747e1 at 9e8, a4a7d2e99fc4 at 1.2e9); wasm_diff 20000 cases with 0 mismatches; SIMDX 30/30; ksh `ps` OK at ic 3.29e9.
+- Speed (tools/speed.cjs, interpreter): 30.1 MIPS before, now 38–46 MIPS depending on host noise (an A/B of alternating runs on the same host spreads ±5 MIPS). The late window (0.9–1.2e9, launchd/userland) is the slowest at about 25–30 MIPS. 120 MIPS is not reached; the remaining cost is per-instruction dispatch in `run` (about 52% of the profile) and NEON (about 20%).

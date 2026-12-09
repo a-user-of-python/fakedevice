@@ -195,6 +195,7 @@ impl Machine {
 
     pub(crate) fn flush_tlb(&mut self) {
         self.mmu_stat[4] += 1;
+        self.upd_pac();
         self.bump_mem_epoch();
         if !self.tlb_map.is_empty() || self.tlb_live { self.tlb_map.clear(); self.tlb_tag.fill(u64::MAX); self.tlb_live = false; }
     }
@@ -348,6 +349,7 @@ impl Machine {
                 self.sysregs.insert(kk, b);
                 self.gxf_bank.insert(kk, a);
             }
+            self.upd_pac();
             self.in_gl = enter;
             if enter {
                 let pan = (self.sr(PAN) & 1) << 22;
