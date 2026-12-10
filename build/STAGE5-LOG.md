@@ -1696,3 +1696,13 @@ from 0xfffffff008131810; w24=0xe00002c2 +0x20 = NotPermitted when the MAC result
 evaluation (0x93e787c bad string, 0x93e7e0c regex, 0x93e7144 platform sandbox, 0x93ea318 collection). Next: capture which hook returns nonzero
 (breakpoint the indirect policy call under the combiner) and what operation/filter fails; also check whether Sandbox's platform profile
 initialisation succeeded at boot. After that the UAT PPL panic (r116) needs the firmware to write handoff+8.
+
+## r118: Metal device creation FIXED -- the shell lacked com.apple.security.iokit-user-client-class (Claude, 2026-12-10)
+Kernel log (bp at the log function 0x8060ac4, arg buffer) printed: "System Policy: ksh deny(1) iokit-open AGXDeviceUserClient / IOSurfaceRootUserClient.
+This must be in your com.apple.security.iokit-user-client-class entitlement". Fix: shell/sign_ents.py re-signs krnl11-sh (lld ad-hoc -> ad-hoc with
+an embedded XML entitlements blob, special slot 5, linker-signed flag dropped, page hashes recomputed); shell/entitlements.plist lists the AGX/IOSurface/
+IOAccel client classes; shell/build.sh runs it before build_tc.py. New shell cdhash 3c59a2ec... (was 25d384f3). Boot on the new pack tags (872be52):
+shell at ic 3,970,469,207. gputest from that snapshot: device 0x112012400, queue, cmdbuf, "gt: commit", "gt: wait", status 0x4 (Completed), error 0x0,
+"gt: done" at ic 8.57e9; no panic through 1.6e10 (the r116 microPPL panic is gone with the pack fix; the later AGXSecureGart unmap timeout from the speed
+thread's notes did not appear in this run). Note: the 50,320-byte shell cap only applies to ksh_into_overlay (saved overlay); fresh author_volumes takes the
+signed 50,896-byte binary.
