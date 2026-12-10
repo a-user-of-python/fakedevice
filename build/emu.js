@@ -1232,7 +1232,7 @@ function createMachine(onUart, onLog, opts = {}) {
       const nstruct = opc === 0 ? 4 : opc === 4 ? 3 : opc === 8 ? 2 : 1;
       const Q = (insn >>> 30) & 1, esize = 8 << size, ebytes = esize / 8;
       const lanes = (Q ? 128 : 64) / esize, em = (1n << BigInt(esize)) - 1n;
-      if (size === 3 && !Q && nregs > 1) return undef(insn);
+      if (size === 3 && !Q && nstruct > 1) return undef(insn);   // LD2/3/4 reserve 1D; LD1 with 2-4 registers allows it
       let addr = getReg(rn, true);
       const total = BigInt(nregs * lanes * ebytes);
       // element (lane j, register i) sits at memory element j*nstruct + i
