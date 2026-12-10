@@ -1663,3 +1663,24 @@ short/slow result, why the chunk size halves) plus identifying the compressed fi
 live-tree extent walk (block 0x1a64f78 is in no System extent in rootfs/sysrecs.pkl). Local
 artifacts: runs/ckpt/js1.shell.snap, runs/jsboot_probe.cjs, runs/probe_js_progress.cjs,
 runs/js1-progress.log, runs/js1-progress2.log, runs/convert_snap.cjs (abandoned converter).
+
+## r116: baseline rebuilt from the IPSW; the "inflate stall" is not a hang (Claude, cloud container, 2026-12-10)
+Assets rebuilt from scratch in a fresh container with the repo's own tools (kernelcache sha 2bf684f4 exact; rootfs carve sha
+3daf5221 = repo r1; sep img4 8,161,067 B; armfw 776,480 B; shell cdhash 25d384f3; launchd-cache cdhash f58dffb1 for both overlays;
+krnl11.tc 2 entries; packcheck 3 identical). Wasm core built (rustup target add wasm32-unknown-unknown). Shell reached at
+ic 4,045,469,234 (checkpoints.cjs, ~2.5 min wall at ~34 MIPS) -- identical to Muse/g8/g10. gputest from that snapshot stops at "gt: dev"
+for 6e8 (baseline reproduced, 25 s per probe).
+Findings: (1) the decoder is Apple's inflate called through decmpfs for MANY different compressed daemon binaries, not one file.
+The input chunk matched by byte search is /System/Library/PrivateFrameworks/IMCore.framework/imagent.app/imagent (resource
+fork, file block 26): the earlier "block 0x1a64f78 is in no System extent" was a unit slip -- offset 0x1a64f786d is block 0x1a64f7,
+which IS covered (extent oid 1152921500312155951, a ResourceFork dstream). Other chunks seen: ReportCrash, cfprefsd, logd, a plist.
+(2) It is not a hang. Running gputest for 3e10 insns: UART "gt: dev" at ~4.1e9, then at ic 8.2e9 (4.2e9 insns after the command) it
+prints "AGX: agxa_trace_event.cpp:88 ... signpost enablement notifications queue is uninitialized", "device 0x0", "gt: no dev" and
+the shell prompt returns. The earlier 6e8/3e9 probes simply stopped before the decompress/daemon-launch work finished (~2 min wall).
+(3) New frontier: MTLCreateSystemDefaultDevice returns nil, and at ic 10.745e9 the kernel panics "UAT PPL: Invalid microPPL magic
+value found in the handoff region. Expected 0x4b1d000000000002, Actual 0x0" (the V7 Q1 panic, now reproduced on the kbgpu config).
+The handoff page (PA 0x913004000, kernel global 0xFFFFFFF009B58D20 -> ffffffe81cfa0000) holds the AP PPL's magic at +0 (written by
+the init at 0x99795f8-0x9979624) but the validator (0x9979d98-0x9979da8 and 0x9978874-0x9978888) reads [handoff+8], which stays 0.
+Hypothesis: +8 is written by the GPU firmware's microPPL once the firmware has progressed past its idle WFI (gfx pc ffffff8000030b50,
+icount ~171k, mailbox a2i 9 / i2a 8 never advance), i.e. the firmware bring-up stalls before it initialises its side. Next: why the AGX
+kext does not complete firmware start (what message the firmware waits for), not decompression.
