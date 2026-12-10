@@ -5403,6 +5403,20 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   if (pack.gfxCoproc && out.gfx && m.coproc && opts.gfxCoproc !== false && typeof require === 'function') {
     try { out.gfxCpu = require('./coproc.js').attachGfxCoproc(m, out.gfx, pack, Object.assign({ aic: out.aic }, opts), log); } catch (err) { log('gfx coproc: ' + err.message); }
   }
+  // microPPL handoff seed. The kernel's UAT PPL validates [gfx-handoff-base + 8] == 0x4b1d000000000002, a header the GFX
+  // firmware's microPPL init writes into the page named by its PplB boot tag. When no firmware coprocessor is attached
+  // (the browser page: coproc.js is Node-only and the Apple firmware is not shipped) nothing writes it and the kernel panics
+  // "UAT PPL: Invalid microPPL magic value found in the handoff region ... Actual: 0x0". Write what the firmware would.
+  if (pack.gfxCoproc && !out.gfxCpu && typeof m.loadBytes === 'function' && opts.gfxHandoffSeed !== false) {
+    try {
+      const ppl = pack.gfxCoproc.bootTags && pack.gfxCoproc.bootTags.PplB;
+      if (typeof ppl === 'string' && /^0x/i.test(ppl)) {
+        const hdr = new Uint8Array(8); new DataView(hdr.buffer).setBigUint64(0, 0x4b1d000000000002n, true);
+        m.loadBytes(BigInt(ppl) + 8n, hdr);
+        log('gfx handoff: no firmware coprocessor, seeded microPPL magic at PA 0x' + (BigInt(ppl) + 8n).toString(16));
+      }
+    } catch (err) { log('gfx handoff seed: ' + err.message); }
+  }
   return out;
 }
 
