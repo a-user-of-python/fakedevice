@@ -32,13 +32,13 @@ static int gpu_main(int argc, char **argv) {
       sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80 /*BGRA8Unorm*/, 64, 64, 0);
     MSG(void, id, SEL, unsigned long)(td, sel_registerName("setUsage:"), 4 /*RenderTarget*/);
     id tex = MSG(id, id, SEL, id)(dev, sel_registerName("newTextureWithDescriptor:"), td); hex("texture ", (unsigned long)tex);
-    id rp = m0(objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
+    puts_("gt: rpd\n"); id rp = m0(objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor"); hex("rpd ", (unsigned long)rp);
     id ca = MSG(id, id, SEL, unsigned long)(m0(rp, "colorAttachments"), sel_registerName("objectAtIndexedSubscript:"), 0);
-    MSG(void, id, SEL, id)(ca, sel_registerName("setTexture:"), tex);
+    puts_("gt: ca\n"); MSG(void, id, SEL, id)(ca, sel_registerName("setTexture:"), tex); puts_("gt: tex set\n");
     MSG(void, id, SEL, unsigned long)(ca, sel_registerName("setLoadAction:"), 2 /*Clear*/);
     MSG(void, id, SEL, unsigned long)(ca, sel_registerName("setStoreAction:"), 1 /*Store*/);
     MSG(void, id, SEL, double, double, double, double)(ca, sel_registerName("setClearColor:"), 0.0, 0.5, 1.0, 1.0);
-    id enc = MSG(id, id, SEL, id)(cb, sel_registerName("renderCommandEncoderWithDescriptor:"), rp); hex("encoder ", (unsigned long)enc);
+    puts_("gt: clr done\n"); puts_("gt: encoder\n"); id enc = MSG(id, id, SEL, id)(cb, sel_registerName("renderCommandEncoderWithDescriptor:"), rp); hex("encoder ", (unsigned long)enc);
     if (enc) m0(enc, "endEncoding");
   }
   puts_("gt: commit\n"); m0(cb, "commit");
