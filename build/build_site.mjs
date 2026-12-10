@@ -24,6 +24,8 @@ const fdop = 'var VOLUMES_FDOP_B64 = "' + readFileSync(new URL('./volumes.fdop',
 import { execFileSync } from 'child_process';
 const shHash = execFileSync('python3', ['-c', 'import sys; sys.path.insert(0, "shell"); import build_tc; print(build_tc.cdhash("shell/out/krnl11-sh").hex())'], { cwd: new URL('..', import.meta.url).pathname }).toString().trim();
 const shc = 'var KRNL11_SH_CDHASH_B64 = "' + Buffer.from(shHash, 'hex').toString('base64') + '";\n';
+try { process.stdout.write(execFileSync('python3', ['tools/fdop_ksh_cdhash.py', 'build/volumes.fdop', 'shell/out/krnl11-sh'], { cwd: new URL('..', import.meta.url).pathname }).toString()); }
+catch (e) { console.warn('WARNING: build/volumes.fdop carries an older krnl11-sh than shell/out/krnl11-sh (the page trusts the patch copy, so it still boots; rebuild the patch with tools/make_overlay_patch.py to ship the new shell):\n' + (e.stdout || '').toString()); }
 const coreAll = core + fdop + shc + fast;
 let h = readFileSync(page, 'utf8');
 const i = h.indexOf('<script>') + 8, j = h.indexOf('</script>', i);

@@ -5403,6 +5403,20 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   if (pack.gfxCoproc && out.gfx && m.coproc && opts.gfxCoproc !== false && typeof require === 'function') {
     try { out.gfxCpu = require('./coproc.js').attachGfxCoproc(m, out.gfx, pack, Object.assign({ aic: out.aic }, opts), log); } catch (err) { log('gfx coproc: ' + err.message); }
   }
+  // microPPL handoff seed. The kernel's UAT PPL validates [gfx-handoff-base + 8] == 0x4b1d000000000002, a header the GFX
+  // firmware's microPPL init writes into the page named by its PplB boot tag. When no firmware coprocessor is attached
+  // (the browser page: coproc.js is Node-only and the Apple firmware is not shipped) nothing writes it and the kernel panics
+  // "UAT PPL: Invalid microPPL magic value found in the handoff region ... Actual: 0x0". Write what the firmware would.
+  if (pack.gfxCoproc && !out.gfxCpu && typeof m.loadBytes === 'function' && opts.gfxHandoffSeed !== false) {
+    try {
+      const ppl = pack.gfxCoproc.bootTags && pack.gfxCoproc.bootTags.PplB;
+      if (typeof ppl === 'string' && /^0x/i.test(ppl)) {
+        const hdr = new Uint8Array(8); new DataView(hdr.buffer).setBigUint64(0, 0x4b1d000000000002n, true);
+        m.loadBytes(BigInt(ppl) + 8n, hdr);
+        log('gfx handoff: no firmware coprocessor, seeded microPPL magic at PA 0x' + (BigInt(ppl) + 8n).toString(16));
+      }
+    } catch (err) { log('gfx handoff seed: ' + err.message); }
+  }
   return out;
 }
 
@@ -6224,8 +6238,11 @@ async function authorShellJob(disk) {
   try {
     var r = LaunchdCache.authorBlocks(function (b) { return got.get(b); });
     r.blocks.forEach(function (blk, lba) { disk.ov.set(lba, blk); });
-    ipswExtraTc = LaunchdCache.trustCacheModule([b64ToBytes(KRNL11_SH_CDHASH_B64), r.cdhash]);
-    setupLog("shell: krnl11-sh job added to launchd's job cache (re-signed, cdhash in our trust cache)");
+    var shHashes = kshCdhashesInOverlay(disk), want = b64ToBytes(KRNL11_SH_CDHASH_B64), hx = function (h) { return Array.prototype.map.call(h, function (c) { return ("0" + c.toString(16)).slice(-2); }).join(""); };
+    if (!shHashes.length) throw new Error("no krnl11-sh binary found in the authored volumes");
+    ipswExtraTc = LaunchdCache.trustCacheModule(shHashes.map(function (e) { return e.hash; }).concat([r.cdhash]));
+    shHashes.forEach(function (e) { setupLog("shell: krnl11-sh on disk at block " + e.lba + ", cdhash " + hx(e.hash) + (hx(e.hash) === hx(want) ? "" : " (differs from the page's current shell build " + hx(want) + "; the disk copy is the one that runs, so this one is trusted)")); });
+    setupLog("shell: krnl11-sh job added to launchd's job cache (re-signed); " + shHashes.length + " shell + 1 launchd-cache cdhash in our trust cache");
   } catch (e) { setupLog("shell: launchd job cache not edited (" + e.message + ")"); }
 }
 // Rebuild the restore-authored volumes (Preboot, Data, xART, ...) as an overlay over the IPSW's System image:
@@ -6252,6 +6269,31 @@ async function applyVolumesPatch(disk, p, im4p) {
   }
   setupLog("volumes: " + n.toLocaleString("en-US") + " blocks authored (Preboot, Data, xART, Hardware, ...) over the System image");
   return true;
+}
+// CDHash of every krnl11-sh copy the authored overlay really contains (SHA-256 of the CodeDirectory, first 20 bytes).
+// The trust cache must list the hashes of the bytes on the disk. A hash baked into the page at build time can drift
+// from the binary inside the volumes patch (it did: AMFI then refuses /usr/libexec/ksh with "has no CMS blob?").
+function kshCdhashesInOverlay(disk) {
+  var BS = 4096, out = [], seen = {};
+  disk.ov.forEach(function (blk, lba) {
+    if (!(blk[0] === 0xcf && blk[1] === 0xfa && blk[2] === 0xed && blk[3] === 0xfe && blk[4] === 0x0c && blk[5] === 0 && blk[6] === 0 && blk[7] === 1)) return;
+    var dv = new DataView(blk.buffer, blk.byteOffset, blk.byteLength), nc = dv.getUint32(16, true), off = 32, sig = null;
+    for (var i = 0; i < nc && off + 16 <= BS; i++) { var cmd = dv.getUint32(off, true), sz = dv.getUint32(off + 4, true); if (cmd === 0x1d) { sig = [dv.getUint32(off + 8, true), dv.getUint32(off + 12, true)]; break; } off += sz; }
+    if (!sig || sig[1] > 65536) return;
+    var end = sig[0] + sig[1], buf = new Uint8Array(Math.ceil(end / BS) * BS);
+    for (var b = 0; b * BS < end; b++) { var x = disk.ov.get(lba + b); if (!x) return; buf.set(x, b * BS); }
+    var sb = new DataView(buf.buffer, sig[0], sig[1]);
+    if (sb.getUint32(0, false) !== 0xfade0cc0) return;
+    for (var k = 0, cnt = sb.getUint32(8, false); k < cnt; k++) {
+      var typ = sb.getUint32(12 + 8 * k, false), bo = sb.getUint32(16 + 8 * k, false);
+      if (typ !== 0 || sb.getUint32(bo, false) !== 0xfade0c02) continue;
+      var cd = buf.subarray(sig[0] + bo, sig[0] + bo + sb.getUint32(bo + 4, false));
+      if (cd[37] !== 2) return;                                   // SHA-256 code directory only
+      var h = LaunchdCache.sha(cd, 2).subarray(0, 20), key = Array.prototype.join.call(h, ",");
+      if (!seen[key]) { seen[key] = 1; out.push({ lba: lba, hash: new Uint8Array(h) }); }
+    }
+  });
+  return out;
 }
 async function extractKernelFromReader(reader) {
   var entry = await zipFindEntry(reader, KERNEL_ENTRY);
