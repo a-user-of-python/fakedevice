@@ -1,5 +1,5 @@
+process.env.CORE = 'wasm';   // runs before this fix used the JS engine (no coprocessor, no tickDiv): r94 invalid
 const S=require('/home/user/fakedevice/build/snap.cjs'); let u=''; const m=S.machine(c=>u+=String.fromCharCode(c));
-process.env.CORE = 'wasm';   // r94 runs before this line used the JS engine (no coprocessor, no tickDiv): invalid
 const max=+(process.env.MAX||6e9); let last=0;
 while(m.icount<max && (m.status==='ready'||m.status==='wfi')) { m.run(5e6);
   if (/panic\(|krnl11#/.test(u.slice(Math.max(0,last-200)))) break; last=u.length;
