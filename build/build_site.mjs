@@ -2,7 +2,7 @@
 // (one <script>, the page's first). Run after any core change; keeps the site and the repo core identical.
 import { readFileSync, writeFileSync } from 'fs';
 const page = new URL('../docs/index.html', import.meta.url);
-const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'udif_disk.js', 'launchd_cache.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
+const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
 if (src.some(s => s.includes('</script'))) throw new Error('script body contains </script');
 const core = src.map(s => s.endsWith('\n') ? s : s + '\n').join('');
 // The fast engine: Rust/WASM core (wasm/) + its JS host (wasm_machine.cjs), wrapped in its own scope (its createMachine

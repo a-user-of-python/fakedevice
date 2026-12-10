@@ -328,6 +328,7 @@
   </div>
 </div>
 <div id="dropzone">
+  <div class="row"><label class="small"><input type="checkbox" id="logobox"> Show the Apple boot logo (graphics mode)</label> <span class="small" id="logostatus">logo: not loaded (it is read from a dropped IPSW, or pick <code>applelogo@1792~iphone.im4p</code> here)</span> <input type="file" id="logofile" accept=".im4p,.ibootim"></div>
   <div class="row"><input type="file" id="kfile"><span class="small">Drop the IPSW, a <code>kernelcache.release</code> (IM4P) or an extracted <code>kernelcache.raw</code> here.</span></div>
 </div>
 
@@ -5407,6 +5408,42 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
 
 if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk };
 if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };
+// iBootIm decoder (the image format iBoot uses for the boot logo, Firmware/all_flash/applelogo@1792~iphone.im4p after IM4P unwrap).
+// Header (0x40 bytes): "iBootIm\0", crc32, compression fourcc ('lzss', stored reversed), colour fourcc ('grey' = gray+alpha, 2 bytes/pixel),
+// u16 width, u16 height, then LZSS data (N=4096, F=18, threshold 2, ring buffer pre-filled with spaces). The asset is Apple's and is
+// never committed; this file only decodes it. drawBootLogo() does what iBoot does: black screen, logo centred, white.
+const IBootIm = (function () {
+function lzss(src, n) {
+  const N = 4096, T = 2, buf = new Uint8Array(N).fill(0x20), out = new Uint8Array(n); let r = N - 18, i = 0, o = 0;
+  while (i < src.length && o < n) {
+    const fl = src[i++];
+    for (let b = 0; b < 8 && o < n && i < src.length; b++) {
+      if (fl >> b & 1) { const c = src[i++]; out[o++] = c; buf[r] = c; r = (r + 1) & (N - 1); }
+      else { if (i + 1 >= src.length) break; const a = src[i], c2 = src[i + 1]; i += 2; const pos = a | ((c2 & 0xF0) << 4), len = (c2 & 0xF) + T + 1;
+        for (let k = 0; k < len && o < n; k++) { const c = buf[(pos + k) & (N - 1)]; out[o++] = c; buf[r] = c; r = (r + 1) & (N - 1); } }
+    }
+  }
+  return out;
+}
+function decode(bytes) {
+  const s = String.fromCharCode(...bytes.slice(0, 7)); if (s !== 'iBootIm') throw new Error('not an iBootIm image');
+  const f4 = o => String.fromCharCode(bytes[o + 3], bytes[o + 2], bytes[o + 1], bytes[o]);
+  const comp = f4(12), col = f4(16), w = bytes[20] | bytes[21] << 8, h = bytes[22] | bytes[23] << 8;
+  if (comp !== 'lzss' || col !== 'grey') throw new Error('unsupported iBootIm ' + comp + '/' + col);
+  return { width: w, height: h, data: lzss(bytes.subarray(0x40), w * h * 2) };   // per pixel: gray (always 255), alpha (255 = outside the logo, 0 = inside, i.e. the logo is 255 - alpha on black)
+}
+// Black framebuffer (xRGB, B,G,R,x in memory) with the logo centred. fb = { width, height }.
+function renderBootLogo(bytes, fb) {
+  const im = decode(bytes), out = new Uint8Array(fb.width * fb.height * 4), x0 = (fb.width - im.width) >> 1, y0 = (fb.height - im.height) >> 1;
+  for (let y = 0; y < im.height; y++) for (let x = 0; x < im.width; x++) {
+    const v = 255 - im.data[(y * im.width + x) * 2 + 1], i = ((y0 + y) * fb.width + x0 + x) * 4;
+    out[i] = v; out[i + 1] = v; out[i + 2] = v; out[i + 3] = 255;
+  }
+  return out;
+}
+return { decode, renderBootLogo, lzss };
+})();
+if (typeof module !== 'undefined') module.exports = IBootIm;
 // On-demand disk backed by an Apple UDIF image (the IPSW's root-filesystem .dmg), for the web page: the page never
 // hosts Apple's root filesystem; it reads it out of the IPSW the visitor drops, chunk by chunk, as the kernel asks.
 // Port of tools/udif_extract.py: koly trailer -> XML plist -> blkx "mish" chunk table of the Apple_APFS partition.
@@ -6146,6 +6183,20 @@ async function zipEntryBytes(reader, entry) {
 var KERNEL_ENTRY = "kernelcache.release.iphone12b";
 var SEP_ENTRY = "Firmware/all_flash/sep-firmware.n104.RELEASE.im4p";
 var ipswDisk = null, ipswSep = null, ipswExtraTc = null;
+var LOGO_ENTRY = "Firmware/all_flash/applelogo@1792~iphone.im4p", bootLogo = null;
+// iBoot draws Apple's boot logo into the framebuffer before the kernel runs. The asset is Apple's, so the page never ships it:
+// it comes from the dropped IPSW (LOGO_ENTRY) or a file the visitor picks. IBootIm (build/ibootim.js) decodes it.
+function setBootLogo(bytes, name) {
+  var at = -1; for (var i = 0; i + 8 < Math.min(bytes.length, 4096); i++) if (bytes[i] === 0x69 && bytes[i + 1] === 0x42 && bytes[i + 2] === 0x6f && bytes[i + 3] === 0x6f && bytes[i + 4] === 0x74 && bytes[i + 5] === 0x49 && bytes[i + 6] === 0x6d) { at = i; break; }
+  if (at < 0) throw new Error("no iBootIm image inside " + name);
+  var im = IBootIm.decode(bytes.subarray(at)); bootLogo = bytes.subarray(at);
+  var st = document.getElementById('logostatus'); if (st) st.textContent = "logo: " + name + " (" + im.width + "x" + im.height + ")";
+  setupLog("boot logo: " + name + " (" + im.width + "x" + im.height + " iBootIm)");
+}
+document.getElementById('logofile').addEventListener('change', function () {
+  var f = this.files[0]; if (!f) return;
+  f.arrayBuffer().then(function (b) { try { setBootLogo(new Uint8Array(b), f.name); document.getElementById('logobox').checked = true; } catch (e) { setupLog("boot logo FAILED: " + e.message); } });
+});
 // The IPSW the visitor dropped also holds the root filesystem (the largest .dmg, an Apple UDIF image) and the SEP
 // firmware. The page reads the filesystem out of the file on demand (makeUdifDisk) — nothing is uploaded or hosted.
 async function attachIpswMedia(reader, fname) {
@@ -6157,6 +6208,8 @@ async function attachIpswMedia(reader, fname) {
   setupLog("root filesystem: " + ent.name + " (" + (ent.usize / 1e9).toFixed(2) + " GB) — read on demand from " + fname);
   ipswDisk = await makeUdifDisk(reader, off, { lzfse: lzfseDecode, zlib: function (c) { return inflateRaw(c.subarray(2)); } }, { size: ent.usize });
   setupLog("root filesystem: " + ipswDisk.chunks.toLocaleString("en-US") + " chunks, " + (ipswDisk.blocks * 4096 / 1e9).toFixed(2) + " GB APFS container");
+  var lg = ents.filter(function (e) { return e.name === LOGO_ENTRY; })[0];
+  if (lg) { try { setBootLogo(await zipEntryBytes(reader, lg), lg.name); } catch (e) { setupLog("boot logo: " + e.message); } }
   var sep = ents.filter(function (e) { return e.name === SEP_ENTRY; })[0];
   if (sep) { ipswSep = await zipEntryBytes(reader, sep); setupLog("SEP firmware: " + sep.name + " (" + ipswSep.length.toLocaleString("en-US") + " bytes)"); }
   if (ipswSep && typeof VOLUMES_FDOP_B64 === "string" && await applyVolumesPatch(ipswDisk, b64ToBytes(VOLUMES_FDOP_B64), ipswSep)) await authorShellJob(ipswDisk);
@@ -6628,14 +6681,17 @@ function startKernel(bytes) {
   uartEl.textContent = ""; uartText = ""; uartPending = ""; logEl.textContent = "";
   logEvent("stage", "Boot started", true);
   try {
+    var useLogo = !!(bootLogo && document.getElementById('logobox').checked || /[?&]logo=1\b/.test(location.search) && bootLogo);   // graphics mode: the kernel leaves iBoot's picture alone
+    if (document.getElementById('logobox').checked && !bootLogo) setupLog("boot logo requested but none loaded (drop an IPSW or pick the logo file) — booting in text mode");
     var bootPack = loadedPack || BUILTIN_PACK; window._shellReady = false; shellEl.textContent = '';
     if (bootPack.buttonsModel) bootPack.buttonsModel.enabled = !/[?&]buttons=0\b/.test(location.search);   // hardware buttons (GPIO model + ADT node)
-    bootKernel(machine, bytes, function (s) { logEl.textContent += "[boot] " + s + "\n"; logEvent("boot", s, true); }, bootPack, { sepFirmware: ipswSep, extraTrustCache: ipswExtraTc, framebuffer: FRAMEBUFFER_N104 });
+    bootKernel(machine, bytes, function (s) { logEl.textContent += "[boot] " + s + "\n"; logEvent("boot", s, true); }, bootPack, { sepFirmware: ipswSep, extraTrustCache: ipswExtraTc, framebuffer: (useLogo ? Object.assign({}, FRAMEBUFFER_N104, { display: 1 }) : FRAMEBUFFER_N104) });
     fbStart();
     // The emulated hardware (interrupt controller, power manager, storage processor, NVMe, AES, SMC, SEP) — the
     // same device models the Node harness attaches. No root filesystem image is hosted, so the disk reads zeros.
     machine.dev = attachDevices(machine, loadedPack || BUILTIN_PACK, function (s) { logEl.textContent += "[dev] " + s + "\n"; logEvent("dev", s); }, ipswDisk ? { image: null, disk: ipswDisk } : { image: null });
     logEvent("stage", "Devices attached (" + (machine.devices || []).length + " models)", true);
+    if (useLogo && machine.dev && machine.dev.display) { machine.dev.display.putFrame(IBootIm.renderBootLogo(bootLogo, machine.dev.display.fb)); logEvent("stage", "Boot logo drawn into the framebuffer (iBoot's role), graphics mode", true); }
   } catch (e) { bd("boot failed: " + e.message); logEvent("stop", "Boot failed: " + e.message, true); return; }
   bd("boot chain finished — kernel running.");
   runChunks();

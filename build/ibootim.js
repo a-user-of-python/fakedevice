@@ -2,6 +2,7 @@
 // Header (0x40 bytes): "iBootIm\0", crc32, compression fourcc ('lzss', stored reversed), colour fourcc ('grey' = gray+alpha, 2 bytes/pixel),
 // u16 width, u16 height, then LZSS data (N=4096, F=18, threshold 2, ring buffer pre-filled with spaces). The asset is Apple's and is
 // never committed; this file only decodes it. drawBootLogo() does what iBoot does: black screen, logo centred, white.
+const IBootIm = (function () {
 function lzss(src, n) {
   const N = 4096, T = 2, buf = new Uint8Array(N).fill(0x20), out = new Uint8Array(n); let r = N - 18, i = 0, o = 0;
   while (i < src.length && o < n) {
@@ -30,4 +31,6 @@ function renderBootLogo(bytes, fb) {
   }
   return out;
 }
-if (typeof module !== 'undefined') module.exports = { decode, renderBootLogo, lzss };
+return { decode, renderBootLogo, lzss };
+})();
+if (typeof module !== 'undefined') module.exports = IBootIm;
