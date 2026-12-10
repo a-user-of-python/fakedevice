@@ -1158,7 +1158,8 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     };
   }
   // GPU coprocessor (pack.gfxCoproc): Apple's GFX firmware on a second emulated ARM64 core, started by a RUN write
-  // to gfx-asc CPU_CONTROL. Node only, wasm core only, and only when the firmware file is present locally.
+  // to gfx-asc CPU_CONTROL. Wasm core only, and only when the firmware is present: the local file (Node) or opts.gfxFirmware, bytes
+  // from the visitor's IPSW (the page; build_site.mjs serves coproc.js/agx_hw.js through the page's require shim).
   if (pack.gfxCoproc && out.gfx && m.coproc && opts.gfxCoproc !== false && typeof require === 'function') {
     try { out.gfxCpu = require('./coproc.js').attachGfxCoproc(m, out.gfx, pack, Object.assign({ aic: out.aic }, opts), log); } catch (err) { log('gfx coproc: ' + err.message); }
   }
