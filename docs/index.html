@@ -233,6 +233,22 @@
   .problems { border-left:0; background:color-mix(in srgb, var(--bad) 14%, var(--panel)); }
   #dropzone { background:var(--panel); border:1.5px dashed var(--line); }
   .ovbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 6px; }
+
+  .bpwrap { position:relative; display:inline-block; line-height:0; }
+  .bpwrap canvas { display:block; }
+  .bpdbg { position:absolute; left:8px; right:8px; bottom:8px; line-height:1.35; pointer-events:none; }
+  .bpdbg pre { background:color-mix(in srgb, #000 62%, transparent); -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); color:#f2f2f7; border-radius:12px; padding:8px 10px; font-size:11px; margin:0; white-space:pre-wrap; overflow:hidden; max-height:40%; }
+  .bpctl { display:none; position:absolute; top:10px; right:10px; gap:6px; line-height:1; }
+  .bpwrap:fullscreen { background:#000; display:flex; align-items:center; justify-content:center; }
+  .bpwrap:fullscreen canvas { height:100vh; width:auto; max-width:100vw; border:0 !important; border-radius:0 !important; aspect-ratio:828/1792; }
+  .bpwrap:fullscreen .bpctl { display:flex; }
+  .bpwrap:fullscreen .bpdbg { left:auto; right:auto; width:min(100vw, 56.4vh); bottom:12px; }
+  mark { background:color-mix(in srgb, var(--warn) 45%, transparent); color:inherit; border-radius:3px; }
+  .hl-bad { color:var(--bad); font-weight:600; } .hl-warn { color:var(--warn); }
+  .heat { display:inline-block; height:9px; border-radius:3px; background:var(--accent); vertical-align:middle; }
+  .heat.hot { background:var(--bad); }
+  .diffcol { display:grid; grid-template-columns:1fr 1fr; gap:10px; } @media (max-width:700px) { .diffcol { grid-template-columns:1fr; } }
+  .changed { color:var(--warn); font-weight:600; }
   /* compact density + hidden sections */
   :root[data-density=compact] body { font-size:13px; } :root[data-density=compact] main { padding-top:10px; }
   :root[data-density=compact] h2 { margin:16px 0 6px; } :root[data-density=compact] .card { padding:8px 10px; }
@@ -385,12 +401,15 @@
     </div>
   </div>
   <div id="scr_large" hidden>
-    <div class="bigphone"><canvas id="bigcanvas" width="828" height="1792"></canvas>
+    <div class="bigphone"><div class="bpwrap" id="bpwrap"><canvas id="bigcanvas" width="828" height="1792"></canvas>
+        <div class="bpdbg" id="bpdbg" hidden><pre id="bpdbgtxt"></pre></div>
+        <div class="bpctl"><button id="bp_dbgbtn" class="secondary small">Debug</button><button id="bp_fs2" class="secondary small">Exit full screen</button></div></div>
       <div class="bigside">
         <div><div class="k">State</div><div class="v" id="bp_state">—</div></div>
         <div><div class="k">Instructions</div><div class="v" id="bp_ic">—</div></div>
         <div><div class="k">Speed</div><div class="v" id="bp_ips">—</div></div>
         <div><div class="k">Pixels drawn</div><div class="v" id="bp_lit">—</div></div>
+        <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:14px"><input type="checkbox" id="bp_dbgchk"> Debug overlay</label>
         <button id="bp_fs" class="secondary">Full screen</button>
       </div></div>
   </div>
@@ -7219,7 +7238,7 @@ autoAcquire();
   $('scrtabs').addEventListener('click', function (e) { var t = e.target.getAttribute && e.target.getAttribute('data-st'); if (t) setScr(t); });
   document.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('[data-screen]'); if (a) setScr(a.getAttribute('data-screen')); });
   if (location.hash === '#screen-large') { setScr('large'); location.hash = '#screen'; }
-  $('bp_fs').addEventListener('click', function () { var el = $('bigcanvas'); (el.requestFullscreen || el.webkitRequestFullscreen || function () {}).call(el); });
+  $('bp_fs').addEventListener('click', function () { var el = $('bpwrap'); (el.requestFullscreen || el.webkitRequestFullscreen || function () {}).call(el); });
   // strip tiles: every stat tile of the Run card, mirrored into the Debug tab
   var strip = $('dbgstrip'); strip.classList.add('wide'); strip.innerHTML = '';
   var tiles = [['State','s_state'],['Boot stage','x_stage'],['Instructions','s_ic'],['Speed now','s_ips'],['Speed avg / peak','x_avgpk'],['Wall time','s_time'],['PC','s_pc'],['EL · MMU · DAIF','s_el'],['Exceptions · IRQs','s_exc'],['IRQs delivered','s_irq'],['JIT blocks · hit','s_jit'],['Engine','s_eng'],['UART bytes','s_uart'],['Undefined insns','s_undef'],['Devices','s_dev'],['RAM backing','s_ram'],['Disk writes','s_diskw'],['Pixels drawn','x_lit'],['Panic','s_panic']];
@@ -7369,6 +7388,155 @@ autoAcquire();
     if (p._h !== out) { p._h = out; p.innerHTML = out; }
   }
   setInterval(function () { perf(); map(); }, 700);
+})();
+
+/* UI v6: kernel log search + panic decode, PC/symbols/disasm/backtrace, watch list + register diff, device heatmap + mailbox logs + exception timeline, milestones vs known-good, state compare, phone overlay. Page-side only; no core changes. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function M() { try { return machine; } catch (e) { return null; } }
+  function G(name, d) { try { return eval(name); } catch (e) { return d; } }
+  function hx(n) { try { return '0x' + BigInt(n).toString(16); } catch (e) { return String(n); } }
+  function N(n) { return Number(n).toLocaleString('en-US'); }
+  function ls(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }
+  function lset(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  var tabs = $('dbgtabs'), sel = $('dbgsel'), anchor = $('dbgcpu');
+  function addTab(key, label, html) {
+    var b = document.createElement('button'); b.setAttribute('data-t', key); b.textContent = label; tabs.appendChild(b);
+    var o = document.createElement('option'); o.value = key; o.textContent = label; sel.appendChild(o);
+    var d = document.createElement('div'); d.className = 'panel'; d.id = 'dbg_' + key; d.setAttribute('data-p', key); d.hidden = true; d.innerHTML = html; anchor.parentNode.insertBefore(d, anchor); return d;
+  }
+  function vis(key) { var e = $('dbg_' + key); return e && !e.hidden; }
+  function table(head, rows) { return '<table class="dbg">' + (head ? '<tr>' + head.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '</tr>' : '') + rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>'; }
+  function put(el, h) { if (el._h !== h) { el._h = h; el.innerHTML = h; } }
+
+  /* ---- symbols ---- */
+  var syms = []; function loadSyms() { syms = (ls('fd-syms-text', '') || '').split('\n').map(function (l) { var m = l.trim().match(/^(?:0x)?([0-9a-fA-F]+)\s+(?:[A-Za-z]\s+)?(\S+)/); return m ? [BigInt('0x' + m[1]), m[2]] : null; }).filter(Boolean).sort(function (a, b) { return a[0] < b[0] ? -1 : 1; }); }
+  loadSyms();
+  function sym(addr) { try { var a = BigInt(addr), best = null; for (var i = 0; i < syms.length; i++) { if (syms[i][0] <= a) best = syms[i]; else break; } if (best && a - best[0] < 0x100000n) return best[1] + (a === best[0] ? '' : '+' + hx(a - best[0])); } catch (e) {} return ''; }
+  function lab(addr) { var s = sym(addr); return hx(addr) + (s ? ' <span class="small">' + esc(s) + '</span>' : ''); }
+
+  /* ---- Kernel log ---- */
+  var kl = addTab('klog', 'Kernel log', '<div class="ovbar"><input class="txtin" id="klq" placeholder="Search the kernel log…" style="flex:1;min-width:180px"><select class="dbgsel" id="klmode" style="min-width:0"><option value="all">all lines</option><option value="match">matching only</option><option value="bad">errors and panics</option></select><label class="small"><input type="checkbox" id="klre"> regex</label><button class="secondary small" id="klcopy">Copy shown</button><span class="small" id="klcount"></span></div><div id="klpanic"></div><pre id="kltext" style="max-height:440px"></pre>');
+  var BAD = /panic|assert|fatal|abort|Debugger message|kernel data|SError|corrupt/i, WARN = /warn|fail|error|timeout|denied|invalid|cannot|unable/i;
+  function klog() {
+    if (!vis('klog')) return; var text = G('uartText', ''), lines = text.split('\n').slice(-4000), q = $('klq').value, mode = $('klmode').value, re = null;
+    if (q) { try { re = new RegExp($('klre').checked ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'); } catch (e) { re = null; } }
+    var shown = lines.filter(function (l) { return mode === 'bad' ? BAD.test(l) : (mode === 'match' && re ? (re.lastIndex = 0, re.test(l)) : true); });
+    $('klcount').textContent = shown.length + ' of ' + lines.length + ' lines';
+    var out = shown.slice(-700).map(function (l) { var h = esc(l); if (re) { re.lastIndex = 0; h = esc(l).replace(new RegExp($('klre').checked ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), function (m) { return '<mark>' + m + '</mark>'; }); } return BAD.test(l) ? '<span class="hl-bad">' + h + '</span>' : WARN.test(l) ? '<span class="hl-warn">' + h + '</span>' : h; }).join('\n');
+    var el = $('kltext'), stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 30; if (el._h !== out) { el._h = out; el.innerHTML = out; if (stick) el.scrollTop = el.scrollHeight; }
+    var pm = null; for (var i = lines.length - 1; i >= 0 && !pm; i--) { var m = lines[i].match(/panic\(cpu (\d+) caller (0x[0-9a-fA-F]+)\):\s*(.*)/); if (m) pm = { i: i, cpu: m[1], caller: m[2], msg: m[3] }; }
+    var ptxt = G('panicText', ''), card = '';
+    if (pm || ptxt) {
+      var tail = pm ? lines.slice(pm.i + 1, pm.i + 14).filter(function (l) { return /Panicked task|Debugger message|Kernel version|lr:|Backtrace|0xffff/i.test(l); }) : [];
+      card = '<div class="card problems" style="margin-bottom:8px"><h3>Kernel panic decoded</h3>' + table(null, [['Message', esc(pm ? pm.msg : ptxt)], ['CPU', pm ? pm.cpu : '—'], ['Caller', pm ? lab(pm.caller) : '—'], ['Extra lines', esc(tail.join('  |  ') || '—')]]) + '</div>';
+    }
+    put($('klpanic'), card);
+  }
+  $('klcopy').addEventListener('click', function () { var t = $('kltext').textContent; if (navigator.clipboard) navigator.clipboard.writeText(t); $('klcount').textContent = 'copied ' + t.length + ' chars'; });
+
+  /* ---- PC, symbols, disassembly, backtrace ---- */
+  var pcp = addTab('pc', 'PC & disassembly', '<div id="pcbody">—</div><h4>Symbols</h4><p class="small" style="margin:0 12px 6px">The kernelcache symbol table is not in this repository, so addresses are shown raw unless you label them. Paste lines like <code>0xfffffff007123456 _panic</code> (nm format also works); they are saved in this browser.</p><textarea id="symtxt" class="txtin" rows="4" style="width:100%" placeholder="0xADDR name"></textarea><div class="ovbar" style="margin-top:6px"><button class="secondary small" id="symsave">Save labels</button><span class="small" id="symmsg"></span></div>');
+  $('symtxt').value = ls('fd-syms-text', ''); $('symsave').addEventListener('click', function () { lset('fd-syms-text', $('symtxt').value); loadSyms(); $('symmsg').textContent = syms.length + ' labels saved'; });
+  function rd(m, a, n) { try { return m.peekQuiet(a, n); } catch (e) { return null; } }
+  function u64(b, o) { var v = 0n; for (var i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[o + i]); return v; }
+  function pcView() {
+    if (!vis('pc')) return; var m = M(), out; if (!m) { put($('pcbody'), '<p class="small">No machine yet.</p>'); return; }
+    var pc = BigInt(m.pc), start = pc - 32n, b = rd(m, start, 80), rows = [];
+    if (b) for (var i = 0; i < 20; i++) { var a = start + BigInt(i * 4), w = (b[i * 4] | (b[i * 4 + 1] << 8) | (b[i * 4 + 2] << 16) | (b[i * 4 + 3] << 24)) >>> 0, cur = a === pc; var d = ''; try { d = G('disasm', function () { return ''; })(w, a); } catch (e) {} rows.push([(cur ? '▶ ' : '') + lab(a), ('00000000' + w.toString(16)).slice(-8), esc(d)]); }
+    var bt = [], fp = BigInt(m.regs[29]), lr = BigInt(m.regs[30]);
+    bt.push(['lr', lab(lr)]); for (var f = 0; f < 12 && fp > 0xffff && !(fp & 7n); f++) { var fr = rd(m, fp, 16); if (!fr) break; var nf = u64(fr, 0), ret = u64(fr, 8); if (!ret) break; bt.push(['#' + f, lab(ret)]); if (nf <= fp) break; fp = nf; }
+    out = '<h4>Program counter</h4>' + table(null, [['PC', lab(pc)], ['SP', hx(m.sp)], ['EL · MMU', 'EL' + m.curEl + ' · ' + (m.mmuOn ? 'on' : 'off')], ['Symbols loaded', String(syms.length)]]) +
+      '<h4>Disassembly around PC</h4>' + (rows.length ? table(['Address', 'Word', 'Decode'], rows) + '<p class="small" style="margin:6px 12px">Decode is the page\'s partial AArch64 decoder; unknown encodings show as raw words.</p>' : '<p class="small" style="margin:0 12px">PC is not readable through the page tables right now.</p>') +
+      '<h4>Backtrace (frame-pointer walk)</h4>' + table(null, bt) + '<p class="small" style="margin:6px 12px">Pause, single-step and breakpoints live in the Trace &amp; breakpoints tab; the Memory tab is the hex viewer.</p>';
+    put($('pcbody'), out);
+  }
+
+  /* ---- Watch list + register diff ---- */
+  var wl = addTab('watch', 'Watch & reg diff', '<div class="ovbar"><input class="txtin numin" id="wladdr" placeholder="0xaddress" style="width:180px"><select class="dbgsel" id="wllen" style="min-width:0"><option>8</option><option>4</option><option>16</option><option>32</option></select><button class="secondary small" id="wladd">Add watch</button><span class="small">Live values read through the page tables; changes are highlighted.</span></div><div id="wlbody"></div><h4>Registers changed since the previous pause</h4><div class="ovbar"><button class="secondary small" id="rdsnap">Set baseline now</button><span class="small" id="rdmsg"></span></div><div id="rdbody"></div>');
+  var watches = ls('fd-watch', []), lastW = {};
+  $('wladd').addEventListener('click', function () { var a = $('wladdr').value.trim(); if (!a) return; watches.push([a, parseInt($('wllen').value, 10)]); lset('fd-watch', watches); $('wladdr').value = ''; });
+  $('wlbody').addEventListener('click', function (e) { var i = e.target.getAttribute && e.target.getAttribute('data-rm'); if (i !== null && i !== undefined) { watches.splice(+i, 1); lset('fd-watch', watches); $('wlbody')._h = null; } });
+  function watchView() {
+    if (!vis('watch')) return; var m = M(), rows = watches.map(function (w, i) { var v = '—', ch = false; try { var a = BigInt(w[0]), b = rd(m, a, w[1]); if (b) { v = Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join(' '); ch = lastW[w[0]] !== undefined && lastW[w[0]] !== v; lastW[w[0]] = v; } else v = '(unmapped)'; } catch (e) { v = '(bad address)'; } return [esc(w[0]), w[1] + ' B', '<span class="' + (ch ? 'changed' : '') + '">' + v + '</span>', '<button class="secondary small" data-rm="' + i + '">Remove</button>']; });
+    var h = rows.length ? table(['Address', 'Size', 'Bytes', ''], rows) : '<p class="small" style="margin:0 12px">No watches yet.</p>'; $('wlbody').innerHTML = h;
+  }
+  var pausedSnap = null, prevSnap = null, wasRunning = false;
+  function snap(m) { var o = { pc: hx(m.pc), sp: hx(m.sp), ic: Number(m.icount) }; for (var i = 0; i < 31; i++) o['x' + i] = hx(m.regs[i]); return o; }
+  function regDiffTick() {
+    var m = M(); if (!m) return; var r = !!G('running', false);
+    if (wasRunning && !r) { prevSnap = pausedSnap; pausedSnap = snap(m); } else if (!pausedSnap && !r && m.icount) { pausedSnap = snap(m); }
+    wasRunning = r;
+    if (!vis('watch')) return;
+    var cur = r ? null : snap(m), base = prevSnap, rows = [];
+    if (cur && base) Object.keys(cur).forEach(function (k) { if (k !== 'ic' && cur[k] !== base[k]) rows.push([k, base[k], '<span class="changed">' + cur[k] + '</span>']); });
+    $('rdmsg').textContent = r ? 'running — pause to see a diff' : (base ? 'compared with the pause at instruction ' + N(base.ic) : 'pause once more (or set a baseline) to compare');
+    put($('rdbody'), rows.length ? table(['Register', 'Before', 'Now'], rows) : '<p class="small" style="margin:0 12px">' + (base ? 'No registers changed.' : '—') + '</p>');
+  }
+  $('rdsnap').addEventListener('click', function () { var m = M(); if (m) { prevSnap = snap(m); $('rdmsg').textContent = 'baseline set — step or run, then pause'; } });
+
+  /* ---- Devices, mailboxes, interrupts ---- */
+  var dv = addTab('devs', 'Devices & IRQs', '<h4>Unmodelled MMIO touches (heatmap)</h4><div id="dvmmio"></div><h4>Coprocessor mailbox logs (GPU, storage, SEP, …)</h4><div id="dvmbox"></div><h4>Exceptions and interrupts</h4><div id="dvexc"></div>');
+  var prevMmio = new Map(), prevT = 0, hotCount = {}, rates = {}, excHist = [], lastExcT = 0;
+  function sampleMmio() {
+    var m = M(); if (!m || !m.mmioLog) return; var now = performance.now(), dt = (now - prevT) / 1000; if (!prevT || dt < 0.5) { if (!prevT) prevT = now; return; }
+    m.mmioLog.forEach(function (c, k) { var r = (c - (prevMmio.get(k) || 0)) / dt; rates[k] = r; if (r > 2000) hotCount[k] = (hotCount[k] || 0) + 1; else if (r < 200) hotCount[k] = 0; prevMmio.set(k, c); }); prevT = now;
+    if (now - lastExcT > 1000) { lastExcT = now; excHist.push([Number(m.exceptions || 0), Number(m.asyncExceptions || 0)]); if (excHist.length > 90) excHist.shift(); }
+  }
+  function spark(a) { var ch = '▁▂▃▄▅▆▇█', mx = Math.max.apply(null, a) || 1; return a.map(function (v) { return ch[Math.min(7, Math.floor(v / mx * 7.99))]; }).join(''); }
+  function devView() {
+    if (!vis('devs')) return; var m = M(); if (!m) return;
+    var rows = m.mmioLog ? Array.from(m.mmioLog).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 25) : [], mx = rows.length ? rows[0][1] : 1;
+    put($('dvmmio'), rows.length ? table(['Register', 'Touches', 'Rate /s', 'Heat', ''], rows.map(function (e) { var r = rates[e[0]] || 0, stuck = (hotCount[e[0]] || 0) >= 3; return [e[0], N(e[1]), N(Math.round(r)), '<span class="heat' + (stuck ? ' hot' : '') + '" style="width:' + Math.max(2, Math.round(120 * e[1] / mx)) + 'px"></span>', stuck ? '<span class="hl-bad">likely stuck poll loop</span>' : '']; })) + '<p class="small" style="margin:6px 12px">Only MMIO that no device model claims is counted here. A register read thousands of times a second for several seconds is flagged: the guest is spinning on hardware that is not modelled. Reads and writes of modelled devices have their own counters in the Processors &amp; mailbox tab.</p>' : '<p class="small" style="margin:0 12px">No unmodelled MMIO touched yet.</p>');
+    var mb = '', dev = m.dev || {}, any = false;
+    Object.keys(dev).forEach(function (k) { var d = dev[k]; if (!d || !Array.isArray(d.log)) return; var ev = d.log.filter(function (e) { return e && (e[0] === 'a2i' || e[0] === 'i2a'); }); if (!ev.length) return; any = true;
+      var rn = G('rtkitName', function () { return ''; }); mb += '<h4>' + esc(String(d.name || k)) + ' — ' + ev.length + ' messages retained</h4>' + table(['Dir', 'Message', 'Endpoint', 'Type'], ev.slice(-18).reverse().map(function (e) { return [e[0] === 'a2i' ? 'AP → IOP' : 'IOP → AP', '0x' + e[1], String(e[2]), esc(rn(e))]; })); });
+    put($('dvmbox'), any ? mb : '<p class="small" style="margin:0 12px">No coprocessor has exchanged mailbox messages yet.</p>');
+    var el = G('excLog', []), cnt = {}; el.forEach(function (e) { cnt[e.kind] = (cnt[e.kind] || 0) + 1; });
+    var h = table(null, [['Synchronous exceptions', N(m.exceptions || 0)], ['Async (IRQ/FIQ)', N(m.asyncExceptions || 0)]].concat(Object.keys(cnt).map(function (k) { return [esc(k) + ' (last ' + el.length + ' kept)', N(cnt[k])]; })));
+    if (excHist.length > 1) { var d1 = [], d2 = []; for (var i = 1; i < excHist.length; i++) { d1.push(Math.max(0, excHist[i][0] - excHist[i - 1][0])); d2.push(Math.max(0, excHist[i][1] - excHist[i - 1][1])); } h += table(null, [['Sync per second', spark(d1)], ['IRQ per second', spark(d2)]]); }
+    h += '<h4>Recent exceptions</h4>' + (el.length ? table(['At instruction', 'Kind', 'ELR', 'FAR', 'EC'], el.slice(-15).reverse().map(function (e) { return [N(e.ic), esc(e.kind), lab(e.elr), hx(e.far), '0x' + e.ec.toString(16)]; })) : '<p class="small" style="margin:0 12px">None recorded.</p>');
+    put($('dvexc'), h + '<p class="small" style="margin:6px 12px">Syscalls and process spawns cannot be seen from here: the emulator observes instructions, exceptions and device accesses, not what userspace means by them. For userspace activity read the kernel log.</p>');
+  }
+
+  /* ---- Milestones vs known-good ---- */
+  var ms = addTab('mile', 'Milestones', '<div id="msbody">—</div>');
+  var REF = [['Shell prompt (krnl11#), GFX mailbox on', 3970469207], ['Shell prompt (krnl11#), GFX mailbox off', 4045469234]];
+  function mileView() {
+    if (!vis('mile')) return; var ev = G('events', []).filter(function (e) { return e.stage; }), m = M(), ic = m ? Number(m.icount) : 0, t0 = G('bootT0', 0);
+    var shell = ev.filter(function (e) { return /krnl11#|shell/i.test(e.text); })[0];
+    var h = '<h4>Known-good reference</h4>' + table(['Milestone', 'Reference instruction count', 'This run', 'Difference'], REF.map(function (r) { return [r[0], N(r[1]), shell ? N(shell.ic) : '<span class="small">not reached (now ' + N(ic) + ', ' + (100 * ic / r[1]).toFixed(1) + '%)</span>', shell ? (shell.ic - r[1] >= 0 ? '+' : '') + N(shell.ic - r[1]) : '—']; })) +
+      '<div class="bar"><div style="width:' + Math.min(100, 100 * ic / REF[0][1]).toFixed(1) + '%"></div></div><p class="small" style="margin:4px 12px">Reference values come from the repo notes (build/GFX-HANDSHAKE.md). No known-good counts are recorded for earlier stages, so those are shown without a comparison rather than guessed.</p>' +
+      '<h4>Stages seen this run</h4>' + (ev.length ? table(['Wall', 'Instructions', 'Δ instructions', 'Stage'], ev.map(function (e, i) { return [((e.t - t0) / 1000).toFixed(1) + ' s', N(e.ic), i ? '+' + N(e.ic - ev[i - 1].ic) : '', esc(e.text)]; })) : '<p class="small" style="margin:0 12px">Nothing yet.</p>');
+    put($('msbody'), h);
+  }
+
+  /* ---- Compare two exported states ---- */
+  var cp = addTab('cmp', 'Compare states', '<p class="small" style="margin:0 12px 8px">Export with <b>Download state JSON</b> in the Overview tab, then load two files to see only what differs.</p><div class="ovbar">A <input type="file" id="cmpa" accept=".json"> B <input type="file" id="cmpb" accept=".json"></div><div id="cmpbody"></div>');
+  var cmpS = {}; function loadCmp(k, f) { if (!f) return; var r = new FileReader(); r.onload = function () { try { cmpS[k] = JSON.parse(r.result); } catch (e) { cmpS[k] = null; $('cmpbody').textContent = 'Could not parse ' + k; return; } cmpRender(); }; r.readAsText(f); }
+  $('cmpa').addEventListener('change', function () { loadCmp('a', this.files[0]); }); $('cmpb').addEventListener('change', function () { loadCmp('b', this.files[0]); });
+  function flat(o, p, out) { Object.keys(o || {}).forEach(function (k) { var v = o[k]; if (v && typeof v === 'object') flat(v, p + k + '.', out); else out[p + k] = String(v); }); return out; }
+  function cmpRender() {
+    var a = cmpS.a, b = cmpS.b; if (!a || !b) { $('cmpbody').innerHTML = '<p class="small" style="margin:0 12px">Load both files.</p>'; return; }
+    var fa = flat({ tiles: a.tiles, regs: a.regs, pc: a.pc, sp: a.sp, status: a.status, icount: a.icount, mmu: a.mmu, jit: a.jit }, '', {}), fb = flat({ tiles: b.tiles, regs: b.regs, pc: b.pc, sp: b.sp, status: b.status, icount: b.icount, mmu: b.mmu, jit: b.jit }, '', {}), keys = {}; Object.keys(fa).concat(Object.keys(fb)).forEach(function (k) { keys[k] = 1; });
+    var rows = Object.keys(keys).filter(function (k) { return fa[k] !== fb[k]; }).map(function (k) { return [esc(k), esc(fa[k] === undefined ? '—' : fa[k]), esc(fb[k] === undefined ? '—' : fb[k])]; });
+    $('cmpbody').innerHTML = '<p class="small" style="margin:0 12px">A exported ' + esc(a.exported || '?') + ' · B exported ' + esc(b.exported || '?') + ' · ' + rows.length + ' differences · events ' + (a.events || []).length + ' vs ' + (b.events || []).length + '</p>' + (rows.length ? table(['Field', 'A', 'B'], rows) : '<p class="small" style="margin:0 12px">The states are identical.</p>');
+  }
+
+  /* ---- phone overlay ---- */
+  var ovOn = ls('fd-bpdbg', false);
+  function bpApply() { $('bp_dbgchk').checked = ovOn; $('bpdbg').hidden = !ovOn; }
+  $('bp_dbgchk').addEventListener('change', function () { ovOn = this.checked; lset('fd-bpdbg', ovOn); bpApply(); });
+  $('bp_dbgbtn').addEventListener('click', function () { ovOn = !ovOn; lset('fd-bpdbg', ovOn); bpApply(); });
+  $('bp_fs2').addEventListener('click', function () { if (document.exitFullscreen) document.exitFullscreen(); });
+  bpApply();
+  function bpTick() {
+    if (!ovOn) return; var m = M(), t = function (id) { var e = $(id); return e ? e.textContent : '—'; }, up = G('uartText', '').split('\n').filter(Boolean).slice(-3).join('\n'), pan = t('s_panic');
+    $('bpdbgtxt').textContent = 'state ' + t('s_state') + '   insns ' + t('s_ic') + '   ' + t('s_ips') + '\nPC ' + (m ? hx(m.pc) : '—') + (m && sym(m.pc) ? ' ' + sym(m.pc) : '') + '   ' + t('s_el') + '\n' + (pan !== 'none' ? 'PANIC ' + G('panicText', '') + '\n' : '') + up;
+  }
+
+  setInterval(function () { sampleMmio(); regDiffTick(); klog(); pcView(); watchView(); devView(); mileView(); bpTick(); }, 700);
 })();
 </script>
 </body>
