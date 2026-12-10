@@ -1,3 +1,5 @@
+> **Historical.** Superseded by [HANDOFF-V7.md](HANDOFF-V7.md) (2026-12-10) and the log `build/STAGE5-LOG.md`. Status, speeds and next steps below are as of when this was written and may be wrong today.
+
 # HANDOFF V5 — Krnl11*: reconcile the two lines → full userspace boot with a shell (Project 1) → the actual UI (Project 2)
 
 **The master handoff, written 2026-12-08.** You are picking up a

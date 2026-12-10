@@ -1,3 +1,5 @@
+> **Historical.** Superseded by [HANDOFF-V7.md](HANDOFF-V7.md) (2026-12-10) and the log `build/STAGE5-LOG.md`. Status, speeds and next steps below are as of when this was written and may be wrong today.
+
 # HANDOFF V3 — Krnl11*: usable shell → iPad shell app → experimental test UI
 
 **Prompt for a fresh agent session, written 2026-12-07.** You are picking

@@ -1,3 +1,5 @@
+> **Historical.** Superseded by [HANDOFF-V7.md](HANDOFF-V7.md) (2026-12-10) and the log `build/STAGE5-LOG.md`. Status, speeds and next steps below are as of when this was written and may be wrong today.
+
 # HANDOFF V6 — Krnl11*: GPU rendering → SpringBoard on the GPU → maximum speed → every browser (Project 1 finished on the way)
 
 **The master handoff, written 2026-12-09.** You are picking up a
