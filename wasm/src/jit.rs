@@ -32,9 +32,9 @@ const I64_STORE: u8 = 0x37; const I32_STORE8: u8 = 0x3a; const I64_STORE8: u8 = 
 const IF: u8 = 0x04; const END: u8 = 0x0b; const RETURN: u8 = 0x0f; const SELECT: u8 = 0x1b;
 const VOID: u8 = 0x40;
 
-const LOOP: u8 = 0x03; const BLOCK: u8 = 0x02; const BR: u8 = 0x0c; const BR_TABLE: u8 = 0x0e; const ELSE: u8 = 0x05;
+const BR_IF: u8 = 0x0d; const I32_STORE: u8 = 0x36; const LOOP: u8 = 0x03; const BLOCK: u8 = 0x02; const BR: u8 = 0x0c; const BR_TABLE: u8 = 0x0e; const ELSE: u8 = 0x05;
 const I64_DIV_U: u8 = 0x80; const I64_DIV_S: u8 = 0x7f; const I64_CLZ: u8 = 0x79; const I32_CLZ: u8 = 0x67;
-const I64_EQ: u8 = 0x51; const I32_GE_U: u8 = 0x4f; const I32_LT_U: u8 = 0x49;
+const I64_EQ: u8 = 0x51; const I32_MUL: u8 = 0x6c; const I32_SHR_U: u8 = 0x76; const I32_AND_: u8 = 0x71; const I32_EQ_: u8 = 0x46; const RETURN_CALL_INDIRECT: u8 = 0x13; const I32_GE_U: u8 = 0x4f; const I32_LT_U: u8 = 0x49;
 
 // params: 0 machine base (i32), 1 budget (i32); locals: i64 2..=7, i32 8..=12
 const LBASE: u32 = 0; const LBUDGET: u32 = 1;
@@ -42,6 +42,9 @@ const LA: u32 = 2; const LB: u32 = 3; const LR: u32 = 4; const LADDR: u32 = 5; c
 const LE: u32 = 8; const LP: u32 = 9; const LP2: u32 = 10; const LN: u32 = 11;
 /// Instructions already added to icount (and taken off LBUDGET) before an interpreter fallback.
 const LT: u32 = 12;
+/// First of 34 i64 locals caching Machine::r[0..34) while a page runs (register caching, `jit_rc`).
+const LRC: u32 = 13;
+const NREG: u32 = 34;
 const CALL: u8 = 0x10; const I32_SUB: u8 = 0x6b;
 
 
@@ -64,7 +67,7 @@ impl E {
 }
 
 /// Field offsets (from the machine pointer) and the cache arrays' absolute addresses.
-pub(crate) struct Addrs { r: u32, n: u32, z: u32, c: u32, v: u32, pc: u32, icount: u32, mem_epoch: u32, vrc: u32, vwc: u32, pac_lo: u32, pac_hi: u32, helper: u32, vr: u32 }
+pub(crate) struct Addrs { r: u32, n: u32, z: u32, c: u32, v: u32, pc: u32, icount: u32, mem_epoch: u32, code_epoch: u32, jit_acc: u32, vfc: u32, links: u32, chain: bool, vrc: u32, vwc: u32, pac_lo: u32, pac_hi: u32, helper: u32, vr: u32 }
 impl Addrs {
     pub(crate) fn of(m: &Machine) -> Addrs {
         Addrs {
@@ -72,6 +75,8 @@ impl Addrs {
             z: std::mem::offset_of!(Machine, z) as u32, c: std::mem::offset_of!(Machine, c) as u32,
             v: std::mem::offset_of!(Machine, v) as u32, pc: std::mem::offset_of!(Machine, pc) as u32,
             icount: std::mem::offset_of!(Machine, icount) as u32, mem_epoch: std::mem::offset_of!(Machine, mem_epoch) as u32,
+            code_epoch: std::mem::offset_of!(Machine, code_epoch) as u32, jit_acc: std::mem::offset_of!(Machine, jit_acc) as u32,
+            vfc: m.vfc_ptr() as usize as u32, links: m.links_ptr() as usize as u32, chain: m.jit_chain && cfg!(target_arch = "wasm32"),
             vrc: m.vrc_ptr() as usize as u32, vwc: m.vwc_ptr() as usize as u32,
             pac_lo: std::mem::offset_of!(Machine, pac_lo) as u32, pac_hi: std::mem::offset_of!(Machine, pac_hi) as u32, vr: std::mem::offset_of!(Machine, vr) as u32,
             #[cfg(target_arch = "wasm32")]
@@ -82,15 +87,26 @@ impl Addrs {
     }
 }
 
-struct G<'a> { e: E, a: &'a Addrs, hi: u64, depth: u32 }
+struct G<'a> { e: E, a: &'a Addrs, hi: u64, depth: u32, rc: bool, used: u64, dirty: u64, used_all: u64, dirty_all: u64 }
 
 impl<'a> G<'a> {
     // ---- guest state through the machine pointer ----
     fn ld_reg(&mut self, slot: u8) {
         if slot == 31 { self.e.i64c(0); return; }
+        if self.rc { self.used |= 1 << slot; self.e.get(LRC + slot as u32); return; }
         self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * slot as u32);
     }
-    fn st_reg(&mut self, slot: u8, l: u32) { self.e.get(LBASE); self.e.get(l); self.e.mem(I64_STORE, 3, self.a.r + 8 * slot as u32); }
+    fn st_reg(&mut self, slot: u8, l: u32) {
+        if self.rc { self.used |= 1 << slot; self.dirty |= 1 << slot; self.e.get(l); self.e.set(LRC + slot as u32); return; }
+        self.e.get(LBASE); self.e.get(l); self.e.mem(I64_STORE, 3, self.a.r + 8 * slot as u32);
+    }
+    /// Register caching: write the cached registers in `mask` back to the machine / reload them from it.
+    fn spill(&mut self, mask: u64) {
+        for s in 0..NREG { if mask >> s & 1 != 0 { self.e.get(LBASE); self.e.get(LRC + s); self.e.mem(I64_STORE, 3, self.a.r + 8 * s); } }
+    }
+    fn reload(&mut self, mask: u64) {
+        for s in 0..NREG { if mask >> s & 1 != 0 { self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * s); self.e.set(LRC + s); } }
+    }
     fn mask(&mut self, w64: bool) { if !w64 { self.e.i64c(0xFFFF_FFFF); self.e.b(I64_AND); } }
     fn flag(&mut self, off: u32, emit_i32: impl FnOnce(&mut Self)) { self.e.get(LBASE); emit_i32(self); self.e.mem(I32_STORE8, 0, off); }
     fn ld_flag(&mut self, off: u32) { self.e.get(LBASE); self.e.mem(I32_LOAD8_U, 0, off); }
@@ -102,6 +118,45 @@ impl<'a> G<'a> {
     fn exit_at(&mut self, pc: u64) { self.e.i64c(pc); self.e.set(LPC); self.e.b(BR); self.e.u(self.depth as u64); }
     /// The instruction completed and the next PC is in LPC: count it, re-dispatch.
     fn redispatch(&mut self) { self.count(); self.e.b(BR); self.e.u(self.depth as u64 + 1); }
+    /// Page chaining: the target PC is outside this page (LP2 == 1024), the budget has room and the target page is
+    /// compiled and still valid (fetch cache, region link table): store pc/icount, hand the instruction count to
+    /// Machine::jit_acc and tail-call the target page. Anything else falls through to the normal exit.
+    fn chain(&mut self, va_page: u64, rc: bool, dirty_all: u64) {
+        let (vfc, links, hi) = (self.a.vfc, self.a.links, self.hi);
+        let e = &mut self.e;
+        e.get(LP2); e.i32c(1024); e.b(I32_EQ_);
+        e.get(LN); e.get(LBUDGET); e.b(I32_LT_U); e.b(I32_AND_);
+        e.get(LPC); e.i64c(3); e.b(I64_AND); e.b(I64_EQZ); e.b(I32_AND_);
+        e.b(IF); e.b(VOID); e.b(BLOCK); e.b(VOID);
+        // fetch cache entry of the target page
+        e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.get(LPC); e.i64c(20); e.b(I64_SHR_U); e.b(I64_XOR);
+        e.i64c((crate::VC - 1) as u64); e.b(I64_AND); e.b(I32_WRAP); e.i32c(4); e.b(I32_SHL); e.i32c(vfc); e.b(I32_ADD); e.set(LE);
+        e.get(LE); e.mem(I64_LOAD, 3, crate::VENT_TAG); e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.i64c(hi); e.b(I64_OR); e.b(I64_NE);
+        e.get(LE); e.mem(I32_LOAD, 2, crate::VENT_EP); e.get(LBASE); e.mem(I32_LOAD, 2, self.a.mem_epoch); e.b(I32_NE); e.b(I32_OR);
+        e.b(BR_IF); e.u(0);
+        e.get(LE); e.mem(I32_LOAD, 2, crate::VENT_PTR); e.set(LP);
+        // link slot = rslot(pc, host)
+        e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.get(LPC); e.i64c(22); e.b(I64_SHR_U); e.b(I64_XOR); e.b(I32_WRAP);
+        e.get(LP); e.i32c(12); e.b(I32_SHR_U); e.i32c(0x9E37); e.b(I32_MUL); e.b(I32_XOR);
+        e.i32c(crate::fast::RN as u32 - 1); e.b(I32_AND_); e.i32c(24); e.b(I32_MUL); e.i32c(links); e.b(I32_ADD); e.set(LE);
+        e.get(LE); e.mem(I64_LOAD, 3, 0); e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.i64c(hi); e.b(I64_OR); e.b(I64_NE); e.b(BR_IF); e.u(0);
+        e.get(LE); e.mem(I32_LOAD, 2, 8); e.get(LP); e.b(I32_NE); e.b(BR_IF); e.u(0);
+        e.get(LE); e.mem(I32_LOAD, 2, 12); e.get(LBASE); e.mem(I32_LOAD, 2, self.a.code_epoch); e.b(I32_NE); e.b(BR_IF); e.u(0);
+        e.get(LE); e.mem(I32_LOAD, 2, 16); e.b(I32_EQZ); e.b(BR_IF); e.u(0);
+        let _ = va_page;
+        // commit: pc, icount += LN, jit_acc += LN + LT
+        let (icount, mpc, acc) = (self.a.icount, self.a.pc, self.a.jit_acc);
+        e.get(LBASE); e.get(LPC); e.mem(I64_STORE, 3, mpc);
+        e.get(LBASE); e.get(LBASE); e.mem(I64_LOAD, 3, icount); e.get(LN); e.b(I64_EXT_U); e.b(I64_ADD); e.mem(I64_STORE, 3, icount);
+        e.get(LBASE); e.get(LBASE); e.mem(I32_LOAD, 2, acc); e.get(LN); e.b(I32_ADD); e.get(LT); e.b(I32_ADD); e.mem(I32_STORE, 2, acc);
+        if rc { let _ = dirty_all; }
+        if rc { self.spill(dirty_all); }
+        let e = &mut self.e;
+        e.get(LBASE); e.get(LBUDGET); e.get(LN); e.b(I32_SUB);
+        e.get(LE); e.mem(I32_LOAD, 2, 16);
+        e.b(RETURN_CALL_INDIRECT); e.u(0); e.u(0);
+        e.b(END); e.b(END);
+    }
     /// Runs word `insn` at `pc` in the interpreter (Machine::jit_safe through the function table):
     /// icount is brought up to date first; if the word did not simply fall through, leave with the
     /// PC it left in the machine.
@@ -113,8 +168,11 @@ impl<'a> G<'a> {
         e.get(LBUDGET); e.get(LN); e.b(I32_SUB); e.i32c(1); e.b(I32_SUB); e.set(LBUDGET);
         e.i32c(0); e.set(LN);
         e.get(LBASE); e.i64c(pc); e.mem(I64_STORE, 3, mpc);
+        if self.rc { let d = self.dirty_all; self.spill(d); }
+        let e = &mut self.e;
         let _ = helper; e.get(LBASE); e.i32c(insn); e.b(CALL); e.u(0);              // import 0: env.h = krnl_jit_safe
-        e.b(I32_EQZ);
+        if self.rc { let u = self.used_all; self.reload(u); }
+        self.e.b(I32_EQZ);
         self.open_if(); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, mpc); self.e.set(LPC); self.e.b(BR); self.e.u(self.depth as u64); self.close();
     }
     fn count(&mut self) { self.e.get(LN); self.e.i32c(1); self.e.b(I32_ADD); self.e.set(LN); }
@@ -548,11 +606,21 @@ impl<'a> G<'a> {
 /// idle PC, before which the code always leaves (the run loop handles it).
 pub(crate) fn compile_page(m: &Machine, va_page: u64, tag: u64, host: *const u8, idle: Option<u64>, pcs: &[u64]) -> Vec<u8> {
     let a = Addrs::of(m);
-    let mut g = G { e: E { c: Vec::new() }, a: &a, hi: tag & !((1u64 << 52) - 1), depth: 0 };
+    let hi = tag & !((1u64 << 52) - 1);
+    if !m.jit_rc { return module(&gen_page(&a, hi, va_page, host, idle, pcs, false, 0, 0).0); }
+    // Register caching: pass 1 finds the registers the page reads and writes; pass 2 loads those into locals on
+    // entry, writes the written ones back on every exit, and syncs them around interpreter fallbacks.
+    let (_, used, dirty) = gen_page(&a, hi, va_page, host, idle, pcs, true, 0, 0);
+    module(&gen_page(&a, hi, va_page, host, idle, pcs, true, used, dirty).0)
+}
+
+fn gen_page(a: &Addrs, hi: u64, va_page: u64, host: *const u8, idle: Option<u64>, pcs: &[u64], rc: bool, used_all: u64, dirty_all: u64) -> (Vec<u8>, u64, u64) {
+    let mut g = G { e: E { c: Vec::new() }, a, hi, depth: 0, rc, used: 0, dirty: 0, used_all, dirty_all };
     let n = pcs.len();
     // label of each page slot: its position in `pcs`, or n (-> $X)
     let mut slot = vec![n as u32; 1024];
     for (k, &pc) in pcs.iter().enumerate() { slot[((pc - va_page) >> 2) as usize] = k as u32; }
+    if rc { g.reload(used_all); }
     g.e.get(LBASE); g.e.mem(I64_LOAD, 3, a.pc); g.e.set(LPC);
     g.e.b(LOOP); g.e.b(VOID);
     g.e.b(BLOCK); g.e.b(VOID);                                   // $X: exit
@@ -564,6 +632,7 @@ pub(crate) fn compile_page(m: &Machine, va_page: u64, tag: u64, host: *const u8,
     g.e.get(LA); g.e.i64c(4096); g.e.b(I64_LT_U); g.e.get(LPC); g.e.i64c(3); g.e.b(I64_AND); g.e.b(I64_EQZ); g.e.b(I32_AND);
     g.e.get(LN); g.e.get(LBUDGET); g.e.b(I32_LT_U); g.e.b(I32_AND);
     g.e.b(IF); g.e.b(VOID); g.e.get(LA); g.e.i64c(2); g.e.b(I64_SHR_U); g.e.b(I32_WRAP); g.e.set(LP2); g.e.b(END);
+    if a.chain { g.chain(va_page, rc, dirty_all); }
     g.e.get(LP2);
     g.e.b(BR_TABLE); g.e.u(1024); for i in 0..1024 { g.e.u(slot[i] as u64); } g.e.u(n as u64);
     for (k, &pc) in pcs.iter().enumerate() {
@@ -585,12 +654,13 @@ pub(crate) fn compile_page(m: &Machine, va_page: u64, tag: u64, host: *const u8,
     }
     g.depth = 0;
     g.e.b(END);                                                     // end $X
+    if rc { g.spill(dirty_all); }
     g.e.get(LBASE); g.e.get(LPC); g.e.mem(I64_STORE, 3, a.pc);
     g.e.get(LBASE); g.e.get(LBASE); g.e.mem(I64_LOAD, 3, a.icount); g.e.get(LN); g.e.b(I64_EXT_U); g.e.b(I64_ADD); g.e.mem(I64_STORE, 3, a.icount);
     g.e.get(LN); g.e.get(LT); g.e.b(I32_ADD); g.e.b(RETURN);
     g.e.b(END);                                                     // end loop
     g.e.i32c(0); g.e.b(END);                                        // end function
-    module(&g.e.c)
+    (g.e.c, g.used, g.dirty)
 }
 
 fn module(body: &[u8]) -> Vec<u8> {
@@ -598,15 +668,17 @@ fn module(body: &[u8]) -> Vec<u8> {
     let sec = |m: &mut Vec<u8>, id: u8, content: Vec<u8>| { m.push(id); let mut e = E { c: Vec::new() }; e.u(content.len() as u64); m.extend(e.c); m.extend(content); };
     sec(&mut m, 1, vec![1, 0x60, 2, 0x7f, 0x7f, 1, 0x7f]);                           // type: (i32, i32) -> i32
     let mut imp = vec![1]; for s in ["env", "mem"] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); }
-    imp[0] = 2;
+    imp[0] = 3;
     imp.extend([0x02, 0x00, 0x00]);
+    for s in ["env", "tab"] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); }
+    imp.extend([0x01, 0x70, 0x00, 0x00]);                                            // table: funcref, min 0 (page chaining)
     for s in ["env", "h"] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); }
     imp.extend([0x00, 0x00]);                                                        // func, type 0 (Machine::jit_safe)
     sec(&mut m, 2, imp);
     sec(&mut m, 3, vec![1, 0]);
     sec(&mut m, 7, vec![1, 1, b'f', 0x00, 0x01]);                                     // f = function 1 (0 is the import)
     let mut f = E { c: Vec::new() };
-    f.u(2); f.u(6); f.b(0x7e); f.u(5); f.b(0x7f);                                     // locals: 6 x i64, 5 x i32
+    f.u(3); f.u(6); f.b(0x7e); f.u(5); f.b(0x7f); f.u(NREG as u64); f.b(0x7e);          // locals: 6 x i64, 5 x i32, 34 x i64 (cached registers)
     f.c.extend_from_slice(body);
     let mut code = E { c: Vec::new() }; code.u(1); code.u(f.c.len() as u64); code.c.extend(f.c);
     sec(&mut m, 10, code.c);

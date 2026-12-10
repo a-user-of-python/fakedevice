@@ -400,7 +400,7 @@ impl Machine {
             }
             self.pc = next; return Ok(Some(true));
         }
-        if insn & 0xFFF0_F000 == 0xD503_3000 { self.pc = next; return Ok(Some(true)); }          // barriers
+        if insn & 0xFFFF_F01F == 0xD503_301F && matches!((insn >> 5) & 7, 4..=7) { self.pc = next; return Ok(Some(true)); }   // barriers: DSB / DMB / ISB / SB
         if insn & 0xFFC0_0000 == 0xD500_0000 {                                                  // MSR/MRS + SYS
             let l = (insn >> 21) & 1;
             let op0 = (insn >> 19) & 3;

@@ -1,0 +1,83 @@
+# Speed experiments log (emulator core)
+
+Harness: `build/jitbench/` — `./build.sh` compiles C workloads (clang, aarch64 freestanding) to flat
+binaries at DRAM_BASE; `node run.mjs` runs each on the Wasm core as interpreter and as page JIT
+(state 15), checks that the full end state (x0-x30, V0-V31, NZCV, PC, icount, 2 MB RAM hash) is
+identical, and prints MIPS (best of 3, 100k-instruction slices so V8 can tier wasm functions up).
+`prof.mjs` prints path/JIT counters from the `prof` build. Host: 4-core cloud container, node 22,
+no kernelcache (so no kernel-boot number is possible here; see "Open").
+
+## Baseline (2026-12-10, this container, interpreter vs page JIT, rc off)
+| workload | interp | page JIT |
+|---|---|---|
+| mix (ALU loop) | ~220 | ~2000 |
+| vm (switch dispatch) | ~150 | ~900 |
+| sort | ~150 | ~900 |
+| fib (calls) | ~150 | ~700 |
+| crc / matmul / mem (load/store heavy) | 120-200 | 550-800 |
+| spread (600 funcs over 40 pages, indirect calls, ~12 insns per page entry) | ~90 | ~110-170 |
+
+States are identical on every workload. So the page JIT is already 4-9x on hot loops and ~1.3-1.8x on
+code that hops between pages; the kernel boot (§10.1: blocks of ~4.6 insns, mostly cold code) sees none of it.
+
+## Experiment 1 — guest X registers cached in wasm locals (`jit_rc`, state 18)
+Registers read/written by a page are loaded into locals on entry, written back at the single exit
+epilogue, spilled/reloaded around the interpreter fallback. Differential: identical on all workloads.
+Result (jit+rc vs jit, MIPS): mix 1307 vs 2074, matmul 381 vs 593, crc 574 vs 611, fib 720 vs 695,
+sort 896 vs 871, vm 890 vs 862, **spread 165-176 vs 103-116 (+50%)**. Net: worse on tight loops (34 locals
+across a `br_table` dispatch loop gives V8 a bad register allocation), better only on short page visits.
+Verdict: kept in the tree **off by default**; not worth enabling.
+
+## What the numbers say about the 400-600 MIPS goal
+- Per-instruction cost inside JIT code is already 0.5 ns (mix) to 1.5 ns (loads/stores); the loss is at
+  page boundaries (JIT -> Rust run loop -> region lookup -> JIT) and in load/store translation.
+- Next candidate (not done): chain compiled pages without returning to Rust (publish a link table in
+  linear memory, JIT checks tag/epoch and hands the next function index to a Wasm trampoline). Needs the
+  kernel boot to validate because it only matters for call-heavy code.
+- Wasm SIMD for NEON and multi-core workers: not started. Workers need SharedArrayBuffer (§11.3).
+
+## Open
+- Real boot benchmark needs `kernelcache/kernelcache.raw` (not in the repo, CDN blocked here).
+
+## Experiment 2 — page chaining (state 19 / `KCHAIN=1`, tail calls between compiled pages)
+A compiled page that jumps to another compiled page looks it up (fetch cache + link table `Machine::links`, one
+entry per Region slot) and `return_call_indirect`s into it instead of returning to the Rust run loop; the retired
+instruction count travels in `Machine::jit_acc`. Needs wasm tail calls (feature-detected in `wasm_machine.cjs`).
+Correctness: lockstep_jit to 1.2e9 on the real boot OK (UART hash identical), test_jit 55,715 cases 0 mismatches,
+jitbench states identical. Speed: Rust-side JIT calls drop 8.2M -> 3.6M on `spread`, but MIPS does not move
+(spread 138-153 vs 141-169, boot 82 vs 90 wall). Verdict: opt-in, no measurable gain.
+
+## Real kernel boot (kernelcache rebuilt here per STAGE5-LOG r116; tools/speed.cjs, 1.2e9 insns, same UART hash)
+interpreter 86-95 MIPS wall; page JIT 90-95 wall (55-58 cpu); JIT + chaining 82 wall. Profile (prof build): 71% of
+instructions run in JIT pages but at only ~6 insns per page call, 16.5M single steps, 6M read-cache misses,
+5M MMIO reads; 78% of interpreter-run time is the monolithic Machine::run dispatch loop.
+
+## Where the real boot spends its instructions (tools/hotfn_windows.cjs, 2026-12-10)
+- 0.75e9-1.45e9 (about 17% of the 4.05e9-instruction boot to the shell): the kernel polls the unmodelled MMIO registers
+  0x23b098000 then 0x23b098004 (always reads 0xff) in a 94-instruction loop spanning 4 small functions, ~2.1M iterations
+  per 200M instructions. Each iteration costs an MMIO read through JS plus single-stepped instructions, so the JIT gets
+  ~73 MIPS here (same as the interpreter). It exits after a long time, apparently on a timeout, not on the value.
+  Candidate fix (not done, changes icount milestones, so needs the boot thread's sign-off): model the register or fast-forward
+  a poll loop that re-reads one MMIO address with an unchanged value, advancing virtual time instead of executing it.
+- 1.5e9-4.05e9: flat profile over many kernel functions (top function 7%), no single hot loop to optimise.
+
+## Experiment 3 — poll fast-forward (state 20 / `POLLSKIP=<chunk>`, opt-in)
+After 32 consecutive MMIO reads of one address returning one value (no MMIO write between), advance virtual time
+(`idle_skip`) by `chunk` instruction-equivalents. The 0x23b098000/4 polls are 1-second (24M tick) timeouts on the timer.
+Measured on the real boot (fresh boot to 2.2e9 insns, chunk 1,000,000, wall clock, same container):
+the boot reaches the same amount of UART output in 19.7 s instead of 35.0 s (-44%). **It changes the boot**: later driver
+start-ups interleave differently (stripped UART diverges at char 5177) and icount milestones (shell at 4,045,469,234) move,
+so it is off by default; whether the shell is still reached with it is not yet verified (needs the rootfs overlays).
+
+### POLLSKIP verification on the real boot to the shell (overlays rebuilt per Appendix A, kb overlay, 2 boots run in parallel)
+- GFX_MBOX=1 (GPU coprocessor on): **breaks** — kernel panics at 7.8e8 "RTBuddy(GFX) ... No response received in 20s": the polls
+  are waiting on the coprocessor and skipping virtual time makes its timeout fire first. Do not combine with GFX_MBOX=1.
+- GFX_MBOX off: baseline shell at 4,085,000,000 insns in 81 s; POLLSKIP=1000000 shell at 3,235,000,000 insns in 72 s (-12% wall).
+- With GFX_MBOX=1 and no POLLSKIP: shell at 4,045,469,234 in 88 s (this container, two boots in parallel).
+
+## Experiment 4 — barriers as NOPs (DSB/DMB/ISB/SB)
+The barrier test `insn & 0xFFF0_F000 == 0xD503_3000` could never match (the constant has bits inside the masked-off nibble),
+so every ISB/DSB/DMB went through the generic MSR/SYS path (including a pointless sysreg-map write). Fixed in fast.rs and sys.rs.
+Correctness: wasm_diff 0 mismatches, test_wasm/progs/smc/simd pass, real boot reaches the shell at 4,045,469,234 (identical).
+Speed (3 alternating A/B runs of tools/speed.cjs 1.2e9, interpreter): old 78.8/89.1/83.9, new 85.0/78.1/86.2 MIPS -> no measurable
+change (noise is +-6 MIPS on this container). Kept because it is correct and removes a sysreg pollution.

@@ -150,7 +150,7 @@ fn decode_raw(insn: u32) -> D {
         }
         // HINT space except WFI and XPACLRI-style x17 strips, and barriers: no-ops in sys_insn.
         if insn & 0xFFFF_F000 == 0xD503_2000 && (insn >> 5) & 0x7F != 3 && insn != 0xD503_219F && insn != 0xD503_21DF { return d(NOP, insn); }
-        if insn & 0xFFF0_F000 == 0xD503_3000 { return d(NOP, insn); }
+        if insn & 0xFFFF_F01F == 0xD503_301F && matches!((insn >> 5) & 7, 4..=7) { return d(NOP, insn); }   // DSB / DMB / ISB / SB
         return d(SLOW, insn);
     }
     if op0 & 5 == 4 {
@@ -479,9 +479,10 @@ impl Machine {
                 if jb > 0 {
                     if let Some(f) = self.region_for(h) {
                         #[cfg(feature = "prof")] crate::prof::ev(10);
-                        let k = crate::jit::call(f, self as *mut Machine, jb) as u64;
+                        let kr = crate::jit::call(f, self as *mut Machine, jb) as u64;
+                        let k = kr + std::mem::take(&mut self.jit_acc) as u64;
                         #[cfg(feature = "prof")] unsafe { crate::prof::EV[11] += k; }
-                        if k == 0 { self.region_missed(); }
+                        if kr == 0 { self.region_missed(); }
                         if self.jit_exit != 0 {
                             let keep = self.jit_exit == 2; self.jit_exit = 0; self.in_step = false;
                             return Some((n + k, keep));
@@ -540,6 +541,7 @@ impl Machine {
                 if may_store(x) && self.code_epoch != b.cep { done = usize::MAX; break; }
                 if checks && j + 1 < len && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
             }
+            #[cfg(feature = "prof")] if done == b.len as usize { crate::prof::edge(b.pc, b.len as u64, self.pc); }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
             if done != b.len as usize || n >= budget || self.idle_pc == Some(self.pc) || self.pc == self.bp { break; }
@@ -651,11 +653,16 @@ impl Machine {
             if g == r.pgen { r.cep = self.code_epoch; self.regions[s].cep = r.cep; }
         }
         if r.tag == tag && r.host == host && r.cep == self.code_epoch && r.idle == self.idle_pc {
-            if r.func != 0 { return if r.func == u32::MAX { None } else { Some(r.func) }; }
+            if r.func != 0 {
+                if r.func == u32::MAX { return None; }
+                if self.jit_chain { self.links[s] = crate::Link { tag, host: host as u32, cep: self.code_epoch, func: r.func, _p: 0 }; }
+                return Some(r.func);
+            }
             if r.hits + 1 < JIT_THRESHOLD { self.regions[s].hits += 1; return None; }
             return self.compile_region(h, s, pc, host);
         }
         if r.func != 0 && r.func != u32::MAX { self.jit_free.push(r.func); }
+        self.links[s].func = 0;
         let pgen = self.code_pages.get(&host).copied().unwrap_or(0);
         self.regions[s] = Region { tag, host, cep: self.code_epoch, idle: self.idle_pc, hits: 1, func: 0, misses: 0, gen: 0, pgen };
         None
@@ -673,6 +680,7 @@ impl Machine {
         // stops being recompiled; its uncompiled entries run in the interpreter's blocks).
         if r.gen < 2 && r.misses >= (16u32 << (2 * r.gen)) && r.func != 0 && r.func != u32::MAX {
             self.jit_free.push(r.func);
+            self.links[s].func = 0;
             r.func = 0; r.misses = 0; r.hits = JIT_THRESHOLD - 1; r.gen += 1;
         }
     }
