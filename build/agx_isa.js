@@ -174,4 +174,44 @@ function disasm(buf, off = 0, end = buf.length) {
   return lines.join('\n');
 }
 
-module.exports = { isa, decode, disasm, fmtOperand, Bits, readBits };
+
+// ---- encoder (inverse of decode; used to build test shaders) ----
+function deposit2(bits, v) { let out = 0n, n = 0n; for (const [a, b] of bits.ranges) { const sz = BigInt(b - a + 1); out |= ((v >> n) & ((1n << sz) - 1n)) << BigInt(a); n += sz; } return out; }
+function encodeOperand(enc, o) {
+  // o: { kind: 'reg'|'uniform'|'imm'|'fimm'|'cf'|..., value, size32, size64, count, mask, abs, neg, sx, hint }
+  for (const c of isa().encodings[enc] || []) {
+    if ((c.kind ? c.kind.name : 'none') !== (o.kind || 'none')) continue;
+    let v = c.value;
+    if (c.kind) v |= deposit2(c.kind.bits, BigInt(o.value >> c.kind.shift) & ((1n << BigInt(c.kind.bits.size())) - 1n));
+    let okMods = true;
+    for (const m of c.mods) {
+      let x = 0;
+      if (m.name === 'hint') x = o.hint || 1;
+      else if (m.name === 'count') x = (o.count || 4) & 3;
+      else if (m.name === 'zx') x = o.sx ? 0 : 1;
+      else if (m.name === 'mask') x = o.mask !== undefined ? o.mask : ((1 << (o.count || 1)) - 1);
+      else x = o[m.name] ? Number(o[m.name]) : 0;
+      v |= deposit2(m.bits, BigInt(x));
+    }
+    for (const [k, p] of Object.entries(c.props)) if (k in o && String(o[k]) !== String(p)) okMods = false;
+    if (okMods && (v & c.mask) === c.value) return v;
+  }
+  throw new Error('cannot encode ' + JSON.stringify(o) + ' as ' + enc);
+}
+// encode(name, { dests: [op], srcs: [op], imms: {name: v}, mods: {name: v or enum label} }) -> Buffer
+function encode(name, f = {}) {
+  const I = isa().instrs.find(i => i.name === name); if (!I) throw new Error('no instruction ' + name);
+  const n = I.long; let x = I.value;
+  if (I.long !== I.short) x |= 1n << BigInt(I.lengthBit);
+  (f.dests || []).forEach((o, k) => { x |= deposit2(I.dests[k].bits, encodeOperand(I.dests[k].kind, o)); });
+  (f.srcs || []).forEach((o, k) => { x |= deposit2(I.srcs[k].bits, encodeOperand(I.srcs[k].kind, o)); });
+  for (const im of I.imms) if (f.imms && im.name in f.imms) x |= deposit2(im.bits, BigInt.asUintN(im.bits.size(), BigInt(f.imms[im.name] >> (im.shift || 0))));
+  for (const m of I.mods) if (f.mods && m.name in f.mods) {
+    let v = f.mods[m.name];
+    if (typeof v === 'string') { const e = isa().enums[m.kind]; const k = e && Object.keys(e).find(k => e[k] === v); if (k === undefined) throw new Error('enum ' + v); v = Number(k); }
+    x |= deposit2(m.bits, BigInt(v));
+  }
+  const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = Number((x >> BigInt(8 * i)) & 0xffn); return b;
+}
+
+module.exports = { isa, decode, disasm, fmtOperand, Bits, readBits, encode, encodeOperand };

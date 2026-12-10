@@ -1498,3 +1498,8 @@ gputest shell now goes into a copy of kb in place: tools/ksh_into_overlay.py swa
 bytes: build.sh now uses -Oz, no unwind tables, -no_data_const (no extra page), stripped symbols, and gputest calls
 dlopen/dlsym through the GOT (no lazy-bind segment): 49968 bytes, zero-padded. Run g10 on rootfs/volumes-kbgpu.overlay.
 Prediction: krnl11# appears as in g8; `gputest` then hangs in waitUntilCompleted (no command-processor model yet).
+r104 correction: g10 panicked "boot task failure: launchd_cache_loader - SIGABRT": the cdhash of the authored launchd
+job cache (f58dff..., runs/launchd-cache.cdhash from tools/author_launchd_cache.cjs) was missing from the rebuilt trust
+cache. That is also why g9/gA (fresh overlays, no author_launchd_cache step) never started the shell; it was not
+first-boot tasks. shell/build.sh now adds --cdhash=runs/launchd-cache.cdhash when present (2 entries). Re-run g10.
+Full recipe for a fresh overlay: author_volumes.py -> author_effaceable.py -> author_launchd_cache.cjs -> build.sh.

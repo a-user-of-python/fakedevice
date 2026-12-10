@@ -15,7 +15,7 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
   0. DONE: from the g8 shell, IOCoreSurfaceRoot and AGXAcceleratorG12P_B0 are registered (ioreg -r -d 1 -c IOGPU).
   1. GPU command queue, completing each job straight away so nothing hangs: IN PROGRESS (r101).
      Test client: `gputest` builtin in krnl11-sh (shell/gpu.h, Metal via dlopen; `gputest clear` = 64x64 clear pass).
-     Boot for it: overlay rootfs/volumes-kbgpu.overlay = `python3 tools/ksh_into_overlay.py rootfs/volumes-kb.overlay <f45cc0d ksh: git show f45cc0d:shell/out/krnl11-sh> shell/out/krnl11-sh rootfs/volumes-kbgpu.overlay` (fresh overlays stall at first boot, r104; the old recipe was `python3 tools/author_volumes.py rootfs/rootfs-18H17.img
+     Boot for it: overlay rootfs/volumes-kbgpu.overlay = `python3 tools/ksh_into_overlay.py rootfs/volumes-kb.overlay <f45cc0d ksh: git show f45cc0d:shell/out/krnl11-sh> shell/out/krnl11-sh rootfs/volumes-kbgpu.overlay` (a fresh overlay also works if made with author_volumes -> author_effaceable -> author_launchd_cache.cjs, and shell/build.sh then puts that cdhash in krnl11.tc; the old recipe was `python3 tools/author_volumes.py rootfs/rootfs-18H17.img
      rootfs/volumes-gpu.overlay --systembag runs/systembag.kb --krnl11-sh shell/out/krnl11-sh` then `python3 tools/author_effaceable.py rootfs/volumes-gpu.overlay --bag1-key-out runs/bag1.key`, else MKB_INIT reboots to recovery), EXTRA_TC shell/out/krnl11.tc,
      GFX_MBOX=1; checkpoints runs/ckpt/g9.*. Type with scratch-style script: restore g9.shell.snap, m.queueUartRx('gputest\n'),
      run, print UART; then dump g.hw.census() (build/agx_hw.js) to see which sgx registers the firmware pokes on submit. Earlier check from the g8 shell:

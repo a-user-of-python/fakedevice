@@ -9,6 +9,7 @@ CF="-Oz -fno-unwind-tables -fno-asynchronous-unwind-tables -ffreestanding -fno-b
 $CLANG --target=arm64-apple-ios14.0 -DKSH_DARWIN $CF -c sh.c -o out/sh.o
 $LLD -arch arm64 -platform_version ios 14.0 14.0 -e _main -adhoc_codesign -no_data_const -dead_strip -x -S -no_function_starts -no_data_in_code_info -o out/krnl11-sh out/sh.o libSystem.tbd
 # Keep the binary within 50320 bytes: tools/ksh_into_overlay.py rewrites it in place in a saved overlay.
-python3 build_tc.py out/krnl11.tc out/krnl11-sh
+# The trust cache also carries the launchd job cache cdhash (tools/author_launchd_cache.cjs) when it exists.
+LC=../runs/launchd-cache.cdhash; if [ -f "$LC" ]; then python3 build_tc.py out/krnl11.tc out/krnl11-sh --cdhash=$LC; else python3 build_tc.py out/krnl11.tc out/krnl11-sh; fi
 $CLANG $CF -fno-pic -static -Wl,-z,noexecstack -o out/krnl11-sh-host sh.c start.S
 rm -f out/sh.o
