@@ -4569,8 +4569,9 @@
     ]
   },
   "timing": {
-    "note": "Virtual timer ticks (24 MHz CNTFRQ) charged per executed instruction. 41 (the historical value) made 60 s of kernel time ~35M instructions; sleeping waits are covered by WFI idle-skip.",
-    "ticksPerInsn": 4
+    "note": "Virtual timer ticks (24 MHz CNTFRQ) charged per executed instruction. 41 (the historical value) made 60 s of kernel time ~35M instructions; sleeping waits are covered by WFI idle-skip. r100: CHOSEN 1 tick per 16 instructions (384M insn per guest second, still below a 6-core A13). At 4 ticks/insn the AGX firmware mapper's 20 s waitForAccelerator deadline expired before root mounted; at 1/16 the boot reaches krnl11# with the GPU firmware running.",
+    "ticksPerInsn": 1,
+    "tickDiv": 16
   },
   "chosenBlobs": {
     "note": "iBoot-provided /chosen NVRAM handoff: nvram-total-size and nvram-proxy-data (a 64 KiB CHRP image holding one free 0x7F partition: an empty NVRAM).",

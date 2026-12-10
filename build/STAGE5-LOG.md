@@ -1456,3 +1456,9 @@ IOSurfaceRoot (root mounted), which does not happen within the mapper's 20 guest
 A real A13 runs about 2.6 GHz on 6 cores; 6M insn per guest second (the default) is 400x slower in guest time. Hypothesis:
 at 384M insn/s guest, root mounts and AGX publishes the handle before the 20 s mapper deadline. Prediction: no
 waitForAccelerator panic; the next stop is either a later GFX/RTBuddy issue or krnl11#.
+
+## r100 result: krnl11# with the GPU firmware running
+g8 (GFX_MBOX=1, TPI=1 TPD=16): no waitForAccelerator panic. RTBuddy(GFX) resumes, root mounts, launchd finishes early
+boot, and the shell comes up at ic 4045469234. Pack timing is now ticksPerInsn 1, tickDiv 16 (CHOSEN, noted).
+Not yet checked: whether AGXAcceleratorG12P/IOSurfaceRoot registered (ioreg from the shell), and the GPU firmware's
+command queue state. Next: S1-S3 of AGX-HW.md (initdata, power/status, command processor).
