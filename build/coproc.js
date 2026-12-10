@@ -82,7 +82,9 @@ function loadGfxFirmware(m, cfg, root, log = () => {}) {
     if (pa + s.vmsize > limit) throw new Error('segment ' + s.name + ' does not fit the carveout');
     const img = new Uint8Array(Number(s.vmsize));                       // zero fill past filesize (bss)
     img.set(mo.subarray(s.fileoff, s.fileoff + Math.min(s.filesize, Number(s.vmsize))));
-    patchBootTags(img, cfg.bootTags || {}, base, log, s.name);
+    // GFX_TAGS='GptB=0x913000000,PplB=0x913004000' overrides/extends the pack's boot tags (experiments).
+    const envTags = Object.fromEntries((process.env.GFX_TAGS || '').split(',').filter(Boolean).map(t => t.split('=')));
+    patchBootTags(img, Object.assign({}, cfg.bootTags || {}, envTags), base, log, s.name);
     m.loadBytes(pa, img);
     out.push({ name: s.name, va: s.vmaddr, pa, size: s.vmsize });
   }
