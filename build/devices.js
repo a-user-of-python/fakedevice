@@ -203,6 +203,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
     },
     pending() { return later.length > 0; },
     tick(ic) { for (let i = 0; i < later.length;) { if (Number(ic) >= later[i][2]) { const [msg, ep] = later.splice(i, 1)[0]; push(msg, ep); } else i++; } },
+    push, pushLater,                                                    // host-side injection of an IOP -> AP message (hardware buttons, probes)
     afterRestore() { aic.raise(irq, q.length ? 1 : 0); },
     snapshot() { return { q: q.slice(), regs: [...regs], st: Object.assign({}, st), later: later.slice(), app: opts.onApp && opts.onApp.snapshot ? opts.onApp.snapshot() : null }; },
     restore(s) { if (s.app && opts.onApp && opts.onApp.restore) opts.onApp.restore(s.app); q.length = 0; q.push(...s.q); later.length = 0; if (s.later) later.push(...s.later); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
@@ -941,6 +942,67 @@ function makeGptDisk(inner, gpt, lbaShift = 12) {
   });
 }
 
+// ---------------- GPIO controller + hardware buttons (opt-in: pack.buttonsModel.enabled) ----------------
+// Layout of Apple's GPIO block as AppleGPIOIC / Asahi apple-gpio use it: CFG(pin) at 4*pin (bit0 DATA, bits3:1 MODE:
+// 0 in, 1 out, 2 irq-high, 3 irq-low, 4 irq-up, 5 irq-down, 6 irq-any, 7 irq-off; bits18:16 interrupt GROUP); per-group
+// IRQ status words at 0x800 + 0x40*group + 4*word (bit = pin&31, write-1-to-clear). The group's AIC line is high while
+// any status bit of the group is set. Buttons are active-low inputs on fixed pins (pack.buttonsModel, CHOSEN).
+function makeGpio(m, aic, base, size, bm, log) {
+  const NP = 0xd4, cfg = new Uint32Array(NP), pend = new Uint32Array(8 * 8);   // 8 groups x 8 words
+  const byPin = new Map(), byName = new Map(), rel = [], MIN_HOLD = Number(bm.minHoldInsns || 8e6);   // rel: releases deferred so the kernel's threaded handler sees the press
+  for (const b of bm.buttons) { const s = { name: b.name, pin: b.pin, latch: !!b.latch, level: 1, down: false, at: 0 }; byPin.set(b.pin, s); byName.set(b.name, s); }
+  const mode = p => (cfg[p] >> 1) & 7, grp = p => (cfg[p] >> 16) & 7;
+  const lineUpdate = g => { let any = 0; for (let w = 0; w < 8; w++) any |= pend[g * 8 + w]; const irq = bm.gpioIrqs[g]; if (irq !== undefined && aic) aic.raise(irq, any ? 1 : 0); };
+  const level = p => { const s = byPin.get(p); return s ? s.level : (cfg[p] & 1); };
+  function evalLevel(p) {   // level-sensitive modes: status follows the pin while the mode matches
+    const m = mode(p), g = grp(p), w = (g * 8) + (p >> 5), bit = 1 << (p & 31), l = level(p);
+    if ((m === 2 && l) || (m === 3 && !l)) pend[w] |= bit;
+    lineUpdate(g);
+  }
+  const dev = {
+    name: 'gpio', base, size, log: [], buttons: null,
+    read(off, sz) {
+      off = Number(off); let v = 0;
+      if (off < NP * 4) { const p = off >> 2; v = cfg[p]; if (byPin.has(p) && mode(p) !== 1) v = (v & ~1) | level(p); }
+      else if (off >= 0x800 && off < 0x800 + 8 * 0x40) { const r = off - 0x800; v = pend[(r >> 6) * 8 + ((r & 0x3f) >> 2)]; }
+      if (dev.log.length < 4096) dev.log.push(['r', off, sz, v]);
+      return BigInt(v >>> 0);
+    },
+    write(off, val, sz) {
+      off = Number(off); const v = Number(BigInt(val) & 0xFFFFFFFFn);
+      if (dev.log.length < 4096) dev.log.push(['w', off, sz, v]);
+      if (off < NP * 4) { const p = off >> 2; cfg[p] = v; evalLevel(p); }
+      else if (off >= 0x800 && off < 0x800 + 8 * 0x40) {
+        const r = off - 0x800, g = r >> 6, w = (r & 0x3f) >> 2; pend[g * 8 + w] &= ~v;
+        for (let b = 0; b < 32; b++) if (v & (1 << b)) { const p = w * 32 + b; if (p < NP && grp(p) === g) evalLevel(p); }
+        lineUpdate(g);
+      }
+    },
+    pending() { return rel.length > 0; },
+    tick(ic) { for (let i = 0; i < rel.length;) { if (Number(ic) >= rel[i][1]) { const n = rel.splice(i, 1)[0][0]; dev.buttons.press(n, false, true); } else i++; } },
+    snapshot() { return { cfg: cfg.slice(), pend: pend.slice(), lv: [...byPin].map(([p, s]) => [p, s.level, s.down, s.at]), rel: rel.map(r => r.slice()) }; },
+    restore(s) { cfg.set(s.cfg); pend.set(s.pend); rel.length = 0; for (const r of (s.rel || [])) rel.push(r.slice()); for (const [p, l, d, a] of s.lv) { const b = byPin.get(p); b.level = l; b.down = d; b.at = a || 0; } for (let g = 0; g < 8; g++) lineUpdate(g); },
+  };
+  // press(name, down): true when the pin changed. Edge modes latch status on the transition; level modes follow the pin.
+  dev.buttons = {
+    names: () => [...byName.keys()],
+    state: () => Object.fromEntries([...byName].map(([n, s]) => [n, s.down])),
+    // press(name, down): a release sooner than minHoldInsns after the press is deferred (taps stay visible to the kernel).
+    press(name, down, now) {
+      const s = byName.get(name); if (!s) return false;
+      if (!s.latch && !down && s.down && !now) { const due = s.at + MIN_HOLD; if (Number(m.icount) < due) { if (!rel.some(r => r[0] === name)) rel.push([name, due]); return true; } }
+      if (s.latch) { if (!down) return false; s.down = !s.down; } else { if (s.down === !!down) return false; s.down = !!down; if (down) s.at = Number(m.icount); }
+      const old = s.level; s.level = s.latch ? (s.down ? 0 : 1) : (down ? 0 : 1);
+      const p = s.pin, mo = mode(p), g = grp(p), w = g * 8 + (p >> 5), bit = 1 << (p & 31);
+      if (s.level !== old && ((mo === 6) || (mo === 4 && s.level) || (mo === 5 && !s.level))) pend[w] |= bit;
+      evalLevel(p); lineUpdate(g);
+      log('button ' + name + (s.down ? ' down' : ' up') + ' pin ' + p + ' mode ' + mo + ' grp ' + g + ' status ' + pend[w].toString(16));
+      return true;
+    },
+  };
+  return dev;
+}
+
 function nodeRegs(pack, name, armIoBase) {
   const n = (pack.armIoMirror || []).find(x => x.name === name); if (!n) return null;
   const b = Buffer.from((n.props.find(p => p.name === 'reg') || {}).hex || '', 'hex');
@@ -990,6 +1052,13 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
       nsTable, nsTyped: (typeof process !== "undefined" && process.env && process.env.NS_TYPED) ? process.env.NS_TYPED.split(',').map(Number) : undefined, nsStore: nm.cow ? (disk.ov || new Map()) : null }));
     m.addDevice(out.nvme); claimed.add(nm.node + '#' + w);
   }
+  // Hardware buttons: the GPIO controller model only when the pack opts in; otherwise the hook exists but is inert.
+  const bm = pack.buttonsModel;
+  if (bm && bm.enabled && out.aic) {
+    const r = nodeRegs(pack, 'gpio', armIoBase);
+    if (r) { out['gpio#0'] = makeGpio(m, out.aic, r[0][0], r[0][1], bm, log); m.addDevice(out['gpio#0']); claimed.add('gpio#0'); out.buttons = out['gpio#0'].buttons; }
+  }
+  if (!out.buttons) out.buttons = { names: () => [], state: () => ({}), press() { return false; }, enabled: false };
   // Every other reg window of every mirrored node is a logged window until a model claims it.
   for (const n of pack.armIoMirror || []) {
     const regs = nodeRegs(pack, n.name, armIoBase);
