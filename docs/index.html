@@ -124,6 +124,15 @@
   .tabs.dbgtabs-wide { display:none; } /* guess: the dropdown replaces the long tab row on small screens only; see media query */
   @media (min-width:900px) { .tabs.dbgtabs-wide { display:flex; } }
   @media (max-width:700px) { .top .in { flex-wrap:wrap; gap:8px; } .g2 { grid-template-columns:1fr; } .hero h1 { font-size:24px; } }
+  .bigphone { display:flex; gap:24px; align-items:flex-start; justify-content:center; flex-wrap:wrap; }
+  .bigphone canvas { height:min(78vh,900px); max-width:100%; aspect-ratio:828/1792; background:#000; border:clamp(8px,1.4vmin,16px) solid #222; border-radius:clamp(24px,5vmin,56px); }
+  .bigside .k { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.8px; margin-top:12px; } .bigside .v { font-family:var(--mono); font-size:18px; }
+  .bigside button { margin-top:16px; }
+  #livebar { border-top:1px solid var(--line); background:#0d1017; }
+  #livebar .in { flex-wrap:nowrap; max-width:1180px; margin:0 auto; padding:5px 20px; display:flex; gap:16px; overflow-x:auto; font-family:var(--mono); font-size:12px; white-space:nowrap; scrollbar-width:thin; }
+  #livebar b { color:var(--muted); font-weight:500; margin-right:5px; font-family:-apple-system,system-ui,sans-serif; font-size:10.5px; text-transform:uppercase; letter-spacing:.6px; }
+  #livebar .bad { color:var(--bad); }
+  .dbgstrip.wide { grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); }
   footer { color:var(--muted); font-size:12.5px; border-top:1px solid var(--line); margin-top:40px; padding-top:16px; }
 </style>
 </head>
@@ -134,7 +143,7 @@
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Overview</button><div class="ddmenu">
       <a href="#state">Boot state<small>Where the boot stands</small></a><a href="#timeline">Boot timeline<small>Stamped events</small></a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Run</button><div class="ddmenu">
-      <a href="#setup">Setup<small>Translator pack and kernel</small></a><a href="#run">Controls<small>Boot, pause, step</small></a><a href="#screen">Screen<small>828 &times; 1792 display</small></a><a href="phone.html" target="_blank" rel="noopener">Phone view &#8599;<small>Large display, opens in a new tab</small></a></div></div>
+      <a href="#setup">Setup<small>Translator pack and kernel</small></a><a href="#run">Controls<small>Boot, pause, step</small></a><a href="#screen">Screen<small>828 &times; 1792 display</small></a><a href="#screen" data-screen="large">Large phone view<small>Tab inside the Screen section</small></a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Consoles</button><div class="ddmenu">
       <a href="#serial">Serial (UART)</a><a href="#shell">Shell terminal</a><a href="#console">Backdoor console</a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Debug</button><div class="ddmenu" id="dbgmenu">
@@ -143,7 +152,8 @@
   </nav>
   <div style="flex:1"></div>
   <span class="pill" id="runpill">idle</span>
-</div></header>
+</div>
+<div id="livebar"><div class="in" id="livebarin"></div></div></header>
 <main>
 <section class="hero">
   <div class="small">iOS 14.8 (18H17) · iPhone 11 (t8030 / A13) · ARM64 interpreter + JIT in your browser</div>
@@ -252,15 +262,27 @@
 </div>
 
 <h2 id="screen">Screen — the iPhone 11 display (828 × 1792)</h2>
-<div class="card" style="display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start">
-  <canvas id="fbcanvas" width="828" height="1792" style="width:276px; height:597px; background:#000; border:10px solid #222; border-radius:36px; image-rendering:auto"></canvas>
-  <div style="flex:1; min-width:260px">
-    <p class="small">The boot chain hands the kernel a real framebuffer in <code>boot_args.Video</code> (828×1792, 32 bpp, at
-    physical 0x9_0000_0000), the way iBoot does. Everything drawn here is drawn by the unmodified iOS kernel's own video console;
-    the page only copies that memory onto the canvas. The display controller (AppleCLCD) is being modelled and there is no GPU model yet, so backboardd and
-    SpringBoard cannot draw here yet. The console and the shell stay on the serial port below, never on this screen.</p>
-    <p class="small" id="fbinfo">No framebuffer yet.</p>
-    <p><a class="btn" href="phone.html" target="_blank" rel="noopener">Open large phone display ↗</a></p>
+<div class="card">
+  <div class="tabs" id="scrtabs" role="tablist"><button data-st="small" class="on" role="tab">Compact</button><button data-st="large" role="tab">Large phone view</button></div>
+  <div id="scr_small" style="display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start">
+    <canvas id="fbcanvas" width="828" height="1792" style="width:276px; height:597px; background:#000; border:10px solid #222; border-radius:36px; image-rendering:auto"></canvas>
+    <div style="flex:1; min-width:260px">
+      <p class="small">The boot chain hands the kernel a real framebuffer in <code>boot_args.Video</code> (828×1792, 32 bpp, at
+      physical 0x9_0000_0000), the way iBoot does. Everything drawn here is drawn by the unmodified iOS kernel's own video console;
+      the page only copies that memory onto the canvas. The display controller (AppleCLCD) is being modelled and there is no GPU model yet, so backboardd and
+      SpringBoard cannot draw here yet. The console and the shell stay on the serial port below, never on this screen.</p>
+      <p class="small" id="fbinfo">No framebuffer yet.</p>
+    </div>
+  </div>
+  <div id="scr_large" hidden>
+    <div class="bigphone"><canvas id="bigcanvas" width="828" height="1792"></canvas>
+      <div class="bigside">
+        <div><div class="k">State</div><div class="v" id="bp_state">—</div></div>
+        <div><div class="k">Instructions</div><div class="v" id="bp_ic">—</div></div>
+        <div><div class="k">Speed</div><div class="v" id="bp_ips">—</div></div>
+        <div><div class="k">Pixels drawn</div><div class="v" id="bp_lit">—</div></div>
+        <button id="bp_fs" class="secondary">Full screen</button>
+      </div></div>
   </div>
 </div>
 
@@ -6078,9 +6100,6 @@ document.getElementById('selftest').addEventListener('click', function () {
 
 // Screen: copy the guest framebuffer (xRGB8888 little-endian: B,G,R,x in memory) onto the canvas a few times a second.
 var fbTimer = null;
-// Mirror the screen to the large phone page (phone.html) in another tab: it asks over a BroadcastChannel, we send frames only while it is listening.
-var fbChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fakedevice-screen') : null, fbViewers = 0, fbViewerSeen = 0;
-if (fbChan) fbChan.onmessage = function (e) { if (e.data && e.data.t === 'hello') { fbViewers = 1; fbViewerSeen = Date.now(); } };
 function fbStart() {
   var cv = document.getElementById('fbcanvas'), ctx = cv.getContext('2d'), FB = FRAMEBUFFER_N104, n = FB.width * FB.height * 4;
   var img = ctx.createImageData(FB.width, FB.height), info = document.getElementById('fbinfo'), last = -1;
@@ -6093,10 +6112,9 @@ function fbStart() {
     var d = img.data, lit = 0;
     for (var j = 0; j < n; j += 4) { d[j] = src[j + 2]; d[j + 1] = src[j + 1]; d[j + 2] = src[j]; d[j + 3] = 255; if (src[j] | src[j + 1] | src[j + 2]) lit++; }
     ctx.putImageData(img, 0, 0);
-    if (fbChan && fbViewers && Date.now() - fbViewerSeen < 5000) {
-      var st = document.getElementById('runpill');
-      fbChan.postMessage({ t: 'frame', w: FB.width, h: FB.height, pix: new Uint8ClampedArray(d), lit: lit, state: st ? st.textContent : '', ic: (document.getElementById('s_ic') || {}).textContent, ips: (document.getElementById('s_ips') || {}).textContent });
-    } else fbViewers = 0;
+    var big = document.getElementById('bigcanvas');
+    if (big && !document.getElementById('scr_large').hidden) big.getContext('2d').putImageData(img, 0, 0);
+    window.__fbLit = lit;
     if (lit !== last) { last = lit; info.textContent = lit ? lit.toLocaleString() + ' pixels drawn by the guest.' : 'Framebuffer handed over; nothing drawn yet.'; }
   }, machine && machine.readBlock ? 250 : 3000);
 }
@@ -7074,6 +7092,42 @@ autoAcquire();
     for (var k in map) { var a = $(k), b = $(map[k]); if (a && b && a.textContent !== b.textContent) a.textContent = b.textContent; }
     var e = $('dbgenv'); if (e && !e.hidden) env();
   }, 500);
+})();
+
+/* UI redesign v3: Large phone view as a tab inside Screen, always-visible live status bar, full-width debug strip. Reads existing ids only. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function setScr(which) {
+    var big = which === 'large';
+    $('scr_small').style.display = big ? 'none' : 'flex'; $('scr_large').hidden = !big;
+    Array.prototype.forEach.call(document.querySelectorAll('#scrtabs button'), function (b) { b.classList.toggle('on', b.getAttribute('data-st') === which); });
+    if (big) { var c = $('fbcanvas'), g = $('bigcanvas').getContext('2d'); try { g.drawImage(c, 0, 0); } catch (e) {} }
+  }
+  $('scrtabs').addEventListener('click', function (e) { var t = e.target.getAttribute && e.target.getAttribute('data-st'); if (t) setScr(t); });
+  document.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('[data-screen]'); if (a) setScr(a.getAttribute('data-screen')); });
+  if (location.hash === '#screen-large') { setScr('large'); location.hash = '#screen'; }
+  $('bp_fs').addEventListener('click', function () { var el = $('bigcanvas'); (el.requestFullscreen || el.webkitRequestFullscreen || function () {}).call(el); });
+  // strip tiles: every stat tile of the Run card, mirrored into the Debug tab
+  var strip = $('dbgstrip'); strip.classList.add('wide'); strip.innerHTML = '';
+  var tiles = [['State','s_state'],['Boot stage','x_stage'],['Instructions','s_ic'],['Speed now','s_ips'],['Speed avg / peak','x_avgpk'],['Wall time','s_time'],['PC','s_pc'],['EL · MMU · DAIF','s_el'],['Exceptions · IRQs','s_exc'],['IRQs delivered','s_irq'],['JIT blocks · hit','s_jit'],['Engine','s_eng'],['UART bytes','s_uart'],['Undefined insns','s_undef'],['Devices','s_dev'],['RAM backing','s_ram'],['Disk writes','s_diskw'],['Pixels drawn','x_lit'],['Panic','s_panic']];
+  var dsEls = {};
+  tiles.forEach(function (t) { var d = document.createElement('div'); d.innerHTML = '<div class="k"></div><div class="v"></div>'; d.firstChild.textContent = t[0]; strip.appendChild(d); dsEls[t[1]] = d.lastChild; var oid = {s_state:'ds_state',s_pc:'ds_pc',s_ic:'ds_ic',s_ips:'ds_ips',s_eng:'ds_eng',s_panic:'ds_panic'}[t[1]]; if (oid) d.lastChild.id = oid; });
+  var peak = 0, sum = 0, n = 0;
+  function txt(id) { var e = $(id); return e ? e.textContent : '—'; }
+  function tick() {
+    var ips = 0; try { if (typeof lastIps === 'number') ips = lastIps; } catch (e) {}
+    var running = txt('s_state').toLowerCase().indexOf('run') >= 0;
+    if (running && ips > 0) { peak = Math.max(peak, ips); sum += ips; n++; }
+    var stage = '—'; var rows = document.querySelectorAll('#tlbody tr'); if (rows.length && rows[rows.length - 1].children.length > 3) stage = rows[rows.length - 1].children[0].textContent;
+    var x = { x_stage: stage, x_avgpk: n ? (sum / n / 1e6).toFixed(2) + ' / ' + (peak / 1e6).toFixed(2) + ' M/s' : '—', x_lit: window.__fbLit ? window.__fbLit.toLocaleString() : '—' };
+    for (var k in dsEls) { var v = x[k] !== undefined ? x[k] : txt(k); if (dsEls[k].textContent !== v) dsEls[k].textContent = v; }
+    var panic = txt('s_panic'), bad = panic && panic !== 'none' && panic !== '—';
+    var bar = [['state', txt('s_state')], ['stage', stage], ['insns', txt('s_ic')], ['speed', txt('s_ips')], ['avg/peak', x.x_avgpk], ['pc', txt('s_pc')], ['el', txt('s_el')], ['exc·irq', txt('s_exc')], ['uart', txt('s_uart')], ['jit', txt('s_jit')], ['panic', panic]];
+    var h = bar.map(function (r) { return '<span' + (r[0] === 'panic' && bad ? ' class="bad"' : '') + '><b>' + r[0] + '</b>' + String(r[1]).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>'; }).join('');
+    var lb = $('livebarin'); if (lb.getAttribute('data-h') !== h) { lb.innerHTML = h; lb.setAttribute('data-h', h); }
+    $('bp_state').textContent = txt('s_state'); $('bp_ic').textContent = txt('s_ic'); $('bp_ips').textContent = txt('s_ips'); $('bp_lit').textContent = x.x_lit;
+  }
+  setInterval(tick, 500); tick();
 })();
 </script>
 </body>
