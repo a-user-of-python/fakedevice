@@ -230,10 +230,10 @@
     "extraProps": [
       {
         "name": "pmap-io-ranges",
-        "hex": "00000020060000000000004000000000270000006549435000002c4102000000004000000000000007400000545241440040003502000000004000000000000007400000545241440000c04a02000000004000000000000007400000545241440000303b02000000004000000000000007400000545241440040023902000000004000000000000007400000545241440080023902000000004000000000000007400000545241440000036702000000004000000000000007400000545241440000046702000000004000000000000007400000545241440000026702000000004000000000000007400000554d4d530000016902000000004000000000000007400000545241440000806b02000000004000000000000007400000545241440000816b02000000004000000000000007400000545241440000826b020000000040000000000000074000005452414400400065020000000040000000000000074000005452414400c0006502000000004000000000000007400000545241440000206302000000004000000000000007400000545241440080ac2b020000000040000000000000074000005452414400c0ac2b02000000004000000000000007400000554d4d530000ad2b02000000004000000000000007400000545241440040ad2b02000000004000000000000007400000554d4d530080ad2b02000000004000000000000007400000545241440040703002000000004000000000000007400000545241440000703002000000004000000000000007400000554d4d530080000106000000004000000000000007400000444953440080000206000000004000000000000007400000444953440080000306000000004000000000000007400000444953440080000406000000004000000000000007400000444953440080ce7a02000000004000000000000007400000654d564e0040cf7a02000000004000000000000007400000654d564e0000c57a02000000008000000000000007400000315452530080323d020000000040000000000000074000005452414400400012090000000040000000000000074000005441554700800012090000000040000000000000074000005441554700c000120900000000400000000000000740000054415547"
+        "hex": "00000020060000000000004000000000270000006549435000002c4102000000004000000000000007400000545241440040003502000000004000000000000007400000545241440000c04a02000000004000000000000007400000545241440000303b02000000004000000000000007400000545241440040023902000000004000000000000007400000545241440080023902000000004000000000000007400000545241440000036702000000004000000000000007400000545241440000046702000000004000000000000007400000545241440000026702000000004000000000000007400000554d4d530000016902000000004000000000000007400000545241440000806b02000000004000000000000007400000545241440000816b02000000004000000000000007400000545241440000826b020000000040000000000000074000005452414400400065020000000040000000000000074000005452414400c0006502000000004000000000000007400000545241440000206302000000004000000000000007400000545241440080ac2b020000000040000000000000074000005452414400c0ac2b02000000004000000000000007400000554d4d530000ad2b02000000004000000000000007400000545241440040ad2b02000000004000000000000007400000554d4d530080ad2b02000000004000000000000007400000545241440040703002000000004000000000000007400000545241440000703002000000004000000000000007400000554d4d530080000106000000004000000000000007400000444953440080000206000000004000000000000007400000444953440080000306000000004000000000000007400000444953440080000406000000004000000000000007400000444953440080ce7a02000000004000000000000007400000654d564e0040cf7a02000000004000000000000007400000654d564e0000c57a02000000008000000000000007400000315452530080323d020000000040000000000000074000005452414400001010090000000040000000000000074000005441554700800012090000000040000000000000074000005441554700c000120900000000400000000000000740000054415547"
       }
     ],
-    "note": "pmap-io-ranges is the template's list plus three CHOSEN (iBoot-filled) entries at the end: 'GUAT' 0x912004000/0x912008000/0x91200c000, 0x4000 each, flags 0x4007 (as the template's DART entries; the PPL UAT init needs flag bit 14 and signature 'GUAT'): the sgx UAT pages (see sgx note)."
+    "note": "pmap-io-ranges is the template's list plus three CHOSEN (iBoot-filled) entries at the end: 'GUAT' 0x910100000 (r97, the firmware TTBR1 L1)/0x912008000/0x91200c000, 0x4000 each, flags 0x4007 (as the template's DART entries; the PPL UAT init needs flag bit 14 and signature 'GUAT'): the sgx UAT pages (see sgx note)."
   },
   "options": {
     "name": "options"
@@ -3990,7 +3990,7 @@
         },
         {
           "name": "gfx-shared-region-base",
-          "hex": "0040001209000000"
+          "hex": "0000101009000000"
         },
         {
           "name": "ttbat-phys-addr-base",
@@ -4002,7 +4002,7 @@
         }
       ],
       "children": [],
-      "note": "CHOSEN (iBoot-filled; absent from the ADT template, values are ours, not Apple data): gfx-shared-region-base (u64 PA of the UAT TTBR1 L1 table) 0x912004000, ttbat-phys-addr-base (u32 16K page number of the TTB array) 0x248002 = PA 0x912008000, gfx-handoff-base (u64 PA) 0x91200c000. Three 16K DRAM pages after /pram (0x912000000), above memSize, never handed to the kernel, left zero (fresh DRAM): IOUAT::mapHardwareResources (0x...8164714) and the PPL UAT init (0x...9979470) read none of their contents; the PPL writes the handoff page itself. Each page also has a 'GUAT' entry in /defaults pmap-io-ranges, which the PPL requires (0x...997223c)."
+      "note": "CHOSEN (iBoot-filled; absent from the ADT template, values are ours, not Apple data): gfx-shared-region-base (u64 PA of the UAT TTBR1 L1 table) 0x910100000, the GPU firmware's own TTBR1 L1 (gfxCoproc bootTags PTPB; r97: the AP mapper adds L1 entries here and the firmware walks the same table; before r97 it was 0x912004000 and the firmware never saw AP mappings), ttbat-phys-addr-base (u32 16K page number of the TTB array) 0x248002 = PA 0x912008000, gfx-handoff-base (u64 PA) 0x91200c000. Three 16K DRAM pages after /pram (0x912000000), above memSize, never handed to the kernel, left zero (fresh DRAM): IOUAT::mapHardwareResources (0x...8164714) and the PPL UAT init (0x...9979470) read none of their contents; the PPL writes the handoff page itself. Each page also has a 'GUAT' entry in /defaults pmap-io-ranges, which the PPL requires (0x...997223c)."
     },
     {
       "name": "gfx-asc",
@@ -4096,17 +4096,17 @@
             {
               "name": "pre-loaded",
               "hex": "01000000",
-              "why": "CHOSEN (iBoot-added when it preloads the GFX firmware; absent from the template ADT, cf. the iop-smc-nub placeholder). RTBuddy reads its presence (0x\u202683a6644 -> state+0x2168); without it AGX start passes a NULL firmware-image buffer that nothing in the kernel ever fills (STAGE5-LOG r92)."
+              "why": "CHOSEN (iBoot-added when it preloads the GFX firmware; absent from the template ADT, cf. the iop-smc-nub placeholder). RTBuddy reads its presence (0x…83a6644 -> state+0x2168); without it AGX start passes a NULL firmware-image buffer that nothing in the kernel ever fills (STAGE5-LOG r92)."
             },
             {
               "name": "region-base",
               "hex": "0000001009000000",
-              "why": "CHOSEN (iBoot-added with the preload, as on the preloaded smc/pmp/aop nubs; = gfxCoproc carveout that coproc.js loads the firmware into). RTBuddy _attemptFirmwareLoad (pre-loaded path) requires region-base/size or segment-ranges (0x\u202683ab548 / 0x\u202683ab18c, STAGE5-LOG r92)."
+              "why": "CHOSEN (iBoot-added with the preload, as on the preloaded smc/pmp/aop nubs; = gfxCoproc carveout that coproc.js loads the firmware into). RTBuddy _attemptFirmwareLoad (pre-loaded path) requires region-base/size or segment-ranges (0x…83ab548 / 0x…83ab18c, STAGE5-LOG r92)."
             },
             {
               "name": "region-size",
               "hex": "0000000200000000",
-              "why": "CHOSEN (iBoot-added with the preload, as on the preloaded smc/pmp/aop nubs; = gfxCoproc carveout that coproc.js loads the firmware into). RTBuddy _attemptFirmwareLoad (pre-loaded path) requires region-base/size or segment-ranges (0x\u202683ab548 / 0x\u202683ab18c, STAGE5-LOG r92)."
+              "why": "CHOSEN (iBoot-added with the preload, as on the preloaded smc/pmp/aop nubs; = gfxCoproc carveout that coproc.js loads the firmware into). RTBuddy _attemptFirmwareLoad (pre-loaded path) requires region-base/size or segment-ranges (0x…83ab548 / 0x…83ab18c, STAGE5-LOG r92)."
             }
           ],
           "children": []
@@ -4465,7 +4465,7 @@
     ]
   },
   "iopModel": {
-    "note": "The ANS2 IOP is played by the emulator (no firmware). mailboxIrq = outbox (IOP->AP) not-empty = ans interrupts[2] = AIC 419, the line AppleA7IOP unmasks. windowResets['sgx#1'] = AP-side sgx ID block (0x204d00000): ID_VERSION +0x4000 = 0x03001000 (G12P B0: the only {gen,rev} in AGXAcceleratorG12P's support table 0x\u2026720f270, decoded by 0x\u20269347e78), ID_COUNTS_1 +0x4010 = 4 cores / 4 frags (frags = cores CHOSEN), ID_CLUSTERS +0x401c [19:12] = 1 cluster; see STAGE5-LOG r91.",
+    "note": "The ANS2 IOP is played by the emulator (no firmware). mailboxIrq = outbox (IOP->AP) not-empty = ans interrupts[2] = AIC 419, the line AppleA7IOP unmasks. windowResets['sgx#1'] = AP-side sgx ID block (0x204d00000): ID_VERSION +0x4000 = 0x03001000 (G12P B0: the only {gen,rev} in AGXAcceleratorG12P's support table 0x…720f270, decoded by 0x…9347e78), ID_COUNTS_1 +0x4010 = 4 cores / 4 frags (frags = cores CHOSEN), ID_CLUSTERS +0x401c [19:12] = 1 cluster; see STAGE5-LOG r91.",
     "node": "ans",
     "mailboxIrq": 419,
     "appEps": [
@@ -4531,7 +4531,7 @@
     }
   },
   "nvmeModel": {
-    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true \u2014 writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 \u2014 the field was dropped from this pack copy).",
+    "note": "ANS2 NVMe controller behind the RTKit endpoint (model build/nvme-model/nvme.js, host test 74/74). Window = ans reg[3]. irq = ans interrupts[4] (the ans node's nvme-interrupt-idx property = 4). Image = the prepared rootfs, opened read-only, never written. cow: true — writes land in the sparse RAM copy-on-write overlay (nvme-model/nvme.js opts.cow); the image is never opened writable. Mission write path, stage-5 2026-12-04. resets: +0x1300 = ANS BOOT_STATUS, BOOT_STATUS_OK 0xde71ce55 (H-ANSBOOT; restored r8 — the field was dropped from this pack copy).",
     "node": "ans",
     "window": 3,
     "irq": 422,

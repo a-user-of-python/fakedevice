@@ -1421,3 +1421,12 @@ instructions during the skip. Fix: core state 17 (no_skip) makes a WFI/idle-loop
 coproc.js sets it while the GPU core is busy, runs the GPU until it idles (cap gfxCoproc.idleCap, default 5e7), then
 lets the AP skip. Snapshots now carry the core build hash and refuse a mismatched build.
 Prediction: the firmware runs after RUN, the mapper gets the handle before the deadline, no panic at 9.34e8.
+
+## r97: one UAT L1 table for the AP and the GPU firmware
+r96 + normal clock (GFX_MBOX=1): the mapper timeout is gone; the next panic is "RTBuddy(GFX)::_setManagedStateGated No response
+received in 20s" (ic 9.75e8). Cause: the AP sends the crashlog buffer (ep1 0x104fa003340000, VA 0xffffffa003340000), and
+the firmware takes a data abort writing it (ESR 0x96000045, FAR 0xffffffa003340000), then spins. Firmware TTBR1 =
+0x910100000 (our bootTags PTPB), whose L1 has only its own entries 0/1. The AP mapper wrote its entry (L1 +0x10 ->
+0x80c450003) into gfx-shared-region-base 0x912004000, a table the firmware never walks. Both are CHOSEN; on hardware
+they must be one table. Fix: gfx-shared-region-base and its GUAT pmap-io-ranges entry = 0x910100000 (PTPB).
+Prediction: the crashlog write succeeds, RTBuddy gets its response, the boot goes past 9.75e8.
