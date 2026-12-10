@@ -31,7 +31,7 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
   shell/out/krnl11.tc with 2 entries, GFX_MBOX=1). If runs/ckpt/g10.shell.snap exists: restore it, type `gputest`
   (m.queueUartRx('gputest\n')), run ~1e9, read UART and g.hw.census() (dev gfxCpu .hw). Expected: hang in
   waitUntilCompleted. Then NEXT STEPS in order:
-  0. r106: gputest aborts in dyld (assertion) before Metal runs; fix the client first (STAGE5-LOG r106).
+  0. r107 FIXED the dyld assertion (gputest runs in-process). Now MTLCreateSystemDefaultDevice never returns (3e9 insns): find what it waits on, from g11.shell.snap (STAGE5-LOG r107 result).
   a. From the census/mailbox log, find how the firmware starts work on the GPU (sgx register writes) and model
      completion (busy bit clear + IRQ to the coprocessor + stamp write) so gputest prints "gt: done". (item 1)
   b. Dump the command buffer the firmware hands the hardware; parse with agx_genxml (VDM/PDM/CDM words) and feed

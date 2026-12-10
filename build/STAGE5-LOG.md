@@ -1521,3 +1521,7 @@ link gputest as a normal libSystem client (crt + _main via libSystem initialiser
 an unused file, or make ksh exec a launchd-job binary; or call dyld's dlopen only after libSystem_initializer.
 r107: gputest now runs in the shell process (shell_builtins), not a fork()ed child, to test whether the dyld
 assertion is the fork-without-exec. Boot g11 on the re-patched volumes-kbgpu.overlay.
+r107 result (g11 shell): in-process gputest passes the dyld stage ("gt: dev" printed; no assertion, so r106 was the
+fork-without-exec). MTLCreateSystemDefaultDevice has not returned after 3e9 more instructions: next, find what it
+waits on (sample the AP pc / backtrace of the shell thread from runs/ckpt/g11.shell.snap after typing gputest;
+likely the AGX user client open or a GPU firmware round trip that the hardware model never completes).

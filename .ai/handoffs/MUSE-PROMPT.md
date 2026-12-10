@@ -26,6 +26,7 @@ Where things stand:
   - SpringBoard.
 - Latest blocker: the `gputest` shell builtin (a Metal client, shell/gpu.h) hit a dyld assertion when it ran in a forked
   child (r106). r107 runs it in-process instead. Boot g11 (`runs/ckpt/g11.*`) was started to test it.
+  - UPDATE: the r107 fix worked (no dyld assert); MTLCreateSystemDefaultDevice now hangs, so find what it waits on first.
   - If `runs/ckpt/g11.shell.snap` exists, restore it, type `gputest` with `m.queueUartRx('gputest\n')`, and run about
     6e8 instructions.
   - If it still asserts, build gputest as a normal libSystem program. It has to replace an unused file, because the
