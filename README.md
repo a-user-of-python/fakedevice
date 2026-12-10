@@ -15,6 +15,7 @@ underneath it.
 ![License](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey?style=flat-square)
 
 [**▶ Live website**](https://a-user-of-python.github.io/fakedevice/) ·
+[**User manual → docs/MANUAL.md**](docs/MANUAL.md) ·
 [**Project state → HANDOFF-V7.md**](HANDOFF-V7.md)
 
 </div>
