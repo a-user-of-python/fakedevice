@@ -74,3 +74,10 @@ so it is off by default; whether the shell is still reached with it is not yet v
   are waiting on the coprocessor and skipping virtual time makes its timeout fire first. Do not combine with GFX_MBOX=1.
 - GFX_MBOX off: baseline shell at 4,085,000,000 insns in 81 s; POLLSKIP=1000000 shell at 3,235,000,000 insns in 72 s (-12% wall).
 - With GFX_MBOX=1 and no POLLSKIP: shell at 4,045,469,234 in 88 s (this container, two boots in parallel).
+
+## Experiment 4 — barriers as NOPs (DSB/DMB/ISB/SB)
+The barrier test `insn & 0xFFF0_F000 == 0xD503_3000` could never match (the constant has bits inside the masked-off nibble),
+so every ISB/DSB/DMB went through the generic MSR/SYS path (including a pointless sysreg-map write). Fixed in fast.rs and sys.rs.
+Correctness: wasm_diff 0 mismatches, test_wasm/progs/smc/simd pass, real boot reaches the shell at 4,045,469,234 (identical).
+Speed (3 alternating A/B runs of tools/speed.cjs 1.2e9, interpreter): old 78.8/89.1/83.9, new 85.0/78.1/86.2 MIPS -> no measurable
+change (noise is +-6 MIPS on this container). Kept because it is correct and removes a sysreg pollution.

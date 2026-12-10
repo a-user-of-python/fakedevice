@@ -150,7 +150,7 @@ fn decode_raw(insn: u32) -> D {
         }
         // HINT space except WFI and XPACLRI-style x17 strips, and barriers: no-ops in sys_insn.
         if insn & 0xFFFF_F000 == 0xD503_2000 && (insn >> 5) & 0x7F != 3 && insn != 0xD503_219F && insn != 0xD503_21DF { return d(NOP, insn); }
-        if insn & 0xFFF0_F000 == 0xD503_3000 { return d(NOP, insn); }
+        if insn & 0xFFFF_F01F == 0xD503_301F && matches!((insn >> 5) & 7, 4..=7) { return d(NOP, insn); }   // DSB / DMB / ISB / SB
         return d(SLOW, insn);
     }
     if op0 & 5 == 4 {
