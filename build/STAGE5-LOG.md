@@ -1465,3 +1465,11 @@ command queue state. Next: S1-S3 of AGX-HW.md (initdata, power/status, command p
 r100 check from the g8 shell (`ioreg -r -d 1 -c IOSurfaceRoot`, `-c IOGPU`, `-n sgx`): IOCoreSurfaceRoot and
 AGXAcceleratorG12P_B0 are registered (sgx@4000000 -> AGXAcceleratorG12P_B0). The kernel graphics stack is up on the real
 GPU firmware. Next: item 1, the command queue (see what the firmware does when a client submits work).
+
+## r101: gputest, a real Metal client (item 1: command queue)
+New `gputest` fallback builtin in krnl11-sh (shell/gpu.h; Darwin only, runs in the forked child): dlopens libobjc and
+Metal, then MTLCreateSystemDefaultDevice -> newCommandQueue -> commandBuffer -> commit -> waitUntilCompleted
+(`gputest clear` adds a 64x64 clear render pass). A standalone binary (gputest/) could not be added: every System
+directory b-tree leaf is full and sys_insert does not split leaves. Overlay: rootfs/volumes-gpu.overlay (systembag + new
+ksh). Hypothesis: the device and queue are created; commit reaches the firmware as a submission over the mailbox and
+hangs in waitUntilCompleted because the hardware model never completes work. That hang is what item 1 fixes.

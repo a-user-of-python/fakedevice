@@ -5,5 +5,5 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 current-version: 1292.100.5
 exports:
   - targets:     [ arm64-ios, arm64e-ios ]
-    symbols:     [ dyld_stub_binder ]
+    symbols:     [ dyld_stub_binder, _dlopen, _dlsym ]
 ...

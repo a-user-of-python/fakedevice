@@ -26,6 +26,9 @@ from apfs import *
 IMG, OUT = sys.argv[1], sys.argv[2]
 SBAG = sys.argv[sys.argv.index('--systembag') + 1] if '--systembag' in sys.argv else None
 KSH = sys.argv[sys.argv.index('--krnl11-sh') + 1] if '--krnl11-sh' in sys.argv else None
+# --bin NAME=PATH (repeatable): our own test binaries (e.g. gputest/) at /usr/libexec/NAME on System.
+BIN_DIRS = ('usr/libexec', 'usr/sbin', 'usr/bin', 'sbin', 'bin', 'usr/local/bin', 'usr/standalone', 'Developer', 'usr/share', 'Library', 'System/Library/CoreServices', 'System/Library', 'usr', 'private/etc', 'Applications')
+BINS = [sys.argv[i + 1].split('=', 1) for i, a in enumerate(sys.argv) if a == '--bin']
 d = Disk(IMG)
 b0 = d.read(0); nx = nx_fields(b0); XID = hdr(b0)['xid']
 desc_base = nx['xp_desc_base']
@@ -315,6 +318,13 @@ if KSH:
     # The launchd job execs the System-volume copy: exec from the Data volume is refused with EPERM (STAGE5-LOG r60).
     ino, pa = SysTree(d, SYSVOL_PADDR).add_file('usr/libexec', 'ksh', open(KSH, 'rb').read(), alloc_contig, mode=0o100755)
     print(f'System: /usr/libexec/ksh inode {ino:#x} @ {pa:#x}')
+for _n, _p in BINS:
+    from sys_insert import SysTree
+    for _dir in BIN_DIRS:   # first System directory whose b-tree leaf has room (sys_insert does not split leaves)
+        try: ino, pa = SysTree(d, SYSVOL_PADDR).add_file(_dir, _n, open(_p, 'rb').read(), alloc_contig, mode=0o100755); break
+        except (ValueError, KeyError, IndexError) as e: print(f'System: {_dir} unusable ({e}); trying next')
+    else: raise SystemExit(f'no System directory has room for {_n}')
+    print(f'System: /{_dir}/{_n} inode {ino:#x} @ {pa:#x}')
 # Preboot: <boot-manifest-hash>/usr/standalone/firmware is bind-mounted over /usr/standalone/firmware by mount-phase-1.
 # The hash is the one the fake iBoot publishes in /chosen/boot-manifest-hash (pack deviceTree.bootManifestHashHex).
 import json as _json

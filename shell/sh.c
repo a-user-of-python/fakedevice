@@ -95,7 +95,12 @@ static char *lookup(const char *cmd) {                    /* PATH search; NULL w
 
 /* ---------------- built-ins ---------------- */
 static const char *const shell_builtins[] = { "cd", "exit", "export", "unset", "type", "pwd", "help", 0 };
-static const char *const fallback_builtins[] = { "echo", "cat", "ls", 0 };   /* only when no binary on PATH */
+#ifdef KSH_DARWIN
+#include "gpu.h"
+static const char *const fallback_builtins[] = { "echo", "cat", "ls", "gputest", 0 };
+#else
+static const char *const fallback_builtins[] = { "echo", "cat", "ls", 0 };
+#endif   /* only when no binary on PATH */
 static int in(const char *const *l, const char *s) { for (; *l; l++) if (seq(*l, s)) return 1; return 0; }
 static int b_echo(char **av) { int nl = 1, i = 1; if (av[1] && seq(av[1], "-n")) { nl = 0; i = 2; } for (; av[i]; i++) { out(av[i]); if (av[i + 1]) out(" "); } if (nl) out("\n"); return 0; }
 static int b_cat(char **av) {
@@ -130,7 +135,11 @@ static int run_builtin(char **av, int *handled) {
   if (seq(c, "help")) { out("krnl11-sh: real binaries via PATH; | < > >> 2> 2>&1 ; && || '' \"\" $VAR $?\nshell builtins: cd pwd exit export unset type help\nfallbacks (only if no binary on PATH): echo cat ls\n"); return 0; }
   *handled = 0; return 0;
 }
-static int run_fallback(char **av) { if (seq(av[0], "echo")) return b_echo(av); if (seq(av[0], "cat")) return b_cat(av); return b_ls(av); }
+static int run_fallback(char **av) {
+#ifdef KSH_DARWIN
+  if (seq(av[0], "gputest")) { int n = 0; while (av[n]) n++; return gpu_main(n, av); }
+#endif
+  if (seq(av[0], "echo")) return b_echo(av); if (seq(av[0], "cat")) return b_cat(av); return b_ls(av); }
 
 /* ---------------- execution ---------------- */
 struct cmd { char *av[128]; int ac; char *in, *outf, *errf; int app, err2out, out2err; };
