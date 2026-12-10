@@ -40,3 +40,10 @@ Findings:
   in which the kernel leaves iBoot's picture alone. Default boots (text console, v_display 0) are unchanged.
 - `tools/fb_png.cjs <snap|-> <ic> <out.png>` writes the framebuffer as PNG. Screenshot: project files ui-redesign/display-test/boot-logo.png.
 - Page integration (reading the logo from the visitor's IPSW) is not done.
+
+## Cold boot past the shell on main c5e1c1f (5e6 slices, kb overlay, GFX_MBOX=1; tools/long_run.cjs, 4e10 insns in ~25 min)
+- backboardd is exec'd at ic 3.574e10, 4.762e10, 5.18e10 (tools/spawn_argv.cjs; dyld stub 0x1c0b1dee0 works with slide 0 here). SpringBoard is never spawned.
+- Between 3.5e10 and 4.8e10 no backboardd exit()/pthread_kill/abort_with_payload is seen by tools/proc_stub.cjs (needle backboardd), so it is killed
+  another way (signal from an EL0 fault, kernel kill, or the needle misses): next step is the kernel side (proc exit reason / EXC_BAD_ACCESS).
+- disp0, dart-disp0, dapf-disp0 logged windows are byte-identical between the 3e10 and 4e10 snapshots (tools/disp_regs.cjs): nothing has touched
+  the display after boot-time init, framebuffer has 128 lit pixels (the kernel text cursor). No swap registers to map yet.
