@@ -81,3 +81,11 @@ so every ISB/DSB/DMB went through the generic MSR/SYS path (including a pointles
 Correctness: wasm_diff 0 mismatches, test_wasm/progs/smc/simd pass, real boot reaches the shell at 4,045,469,234 (identical).
 Speed (3 alternating A/B runs of tools/speed.cjs 1.2e9, interpreter): old 78.8/89.1/83.9, new 85.0/78.1/86.2 MIPS -> no measurable
 change (noise is +-6 MIPS on this container). Kept because it is correct and removes a sysreg pollution.
+
+## Experiment 5 — native build of the same Rust interpreter (wasm/examples/runbin.rs, 2026-12-10)
+`cargo build --release --example runbin; target/release/examples/runbin build/jitbench/out/<w>.bin` runs the jitbench binaries on the
+core compiled for x86-64 (NullHost, best of 3). Native interpreter MIPS vs the Wasm interpreter column above:
+mix 340 (220), vm 177 (150), sort 193 (150), fib 199 (150), crc 202 (~150), matmul 206 (~150), mem 248, spread 118 (90).
+So a native build of the *interpreter* is only 1.2-1.5x: expect ~110-130 MIPS on the boot, not 1000. A native runner only pays off with a
+native (x86-64/aarch64) JIT using patched direct block chaining, where an exit costs ~1 ns instead of the Wasm 5-10 ns; that, plus
+porting the JS devices (devices.js, coproc.js, agx_hw.js) behind the Host trait or an in-process Node addon, is the real project.
