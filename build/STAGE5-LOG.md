@@ -1722,3 +1722,17 @@ signed 50,896-byte binary.
   findOrCreateBackgroundObjectProgramVariant_block_invoke`; ksh aborts and the shell prompt returns. The clear's background-object
   program is built through MTLCompilerService (spawned 3x per gputest, see BACKBOARDD.md); its reply carries an error.
   Next: find why the compiler service fails (its exit status / kernel Sandbox denies / missing AGX compiler plugin).
+
+## r120: buttons-on + GFX_MBOX waitForAccelerator panic (analysis, not fixed)
+- Repro: `BUTTONS=1 GFX_MBOX=1 OVERLAY=rootfs/volumes-kb.overlay EXTRA_TC=shell/out/krnl11.tc node runs/p/bpanic.cjs` (5e6 slices):
+  panic AGXk agxk_fwc_arm_mapper.cpp:355 waitForAccelerator at ic 1.5001e9, idleSkip 7.78e9. BUTTONS=0 runs on to the shell (3.97e9).
+- It is a guest-side deadlock, not a starved JS reply: at the panic no device has a reply in flight (iop/sio/pmp/smc/sep/gfx/gpio all
+  pending()==false), the firmware is idle, and READY (i2a ep 0x20 word 0) was delivered in both boots.
+- Difference in the ApplePMP traffic (pmp log): passing order = a2i 0x60000100002710, a2i 0x20e00000810001 (cmd 14), a2i 0x20a000006e0022
+  (cmd 10, answered 0x20b...). Failing order = cmd 14 first, then 0x6000..., and the cmd 10 never arrives: the thread that powers the
+  GPU through PMGR -> pmp (cmd 10) is blocked, the accelerator handle is never set, the 20 s wait expires after an idle skip.
+  The model answers neither 0x6000... nor cmd 14 in either boot, so the model's replies are not the difference; the guest order is.
+- Tried: making an idle AP stop at WFI and deliver pending pushLater replies at once (devices.js): no effect (nothing pending). Reverted.
+- Not found yet: which lock/condition the cmd-10 thread sleeps on. Next step if this matters: stop the failing boot at ~1.49e9, list
+  kernel threads' wait events (thread->wait_event) and find the one blocked in ApplePMGR/ApplePMP. The page (no GPU coproc) is unaffected,
+  and GFX_MBOX=1 with the buttons model off is stable at the shell, so the buttons stay opt-in until this is resolved.
