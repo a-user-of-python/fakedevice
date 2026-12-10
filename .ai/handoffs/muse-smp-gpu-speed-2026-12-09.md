@@ -13,7 +13,12 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
 - r98/r99 "handoff clobbered" was a script bug (see STAGE5-LOG r99 CORRECTION). Ignore it.
 - Owner's ordered TODO (items 1-5), status:
   0. DONE: from the g8 shell, IOCoreSurfaceRoot and AGXAcceleratorG12P_B0 are registered (ioreg -r -d 1 -c IOGPU).
-  1. GPU command queue, completing each job straight away so nothing hangs: IN PROGRESS. Earlier check from the g8 shell:
+  1. GPU command queue, completing each job straight away so nothing hangs: IN PROGRESS (r101).
+     Test client: `gputest` builtin in krnl11-sh (shell/gpu.h, Metal via dlopen; `gputest clear` = 64x64 clear pass).
+     Boot for it: overlay rootfs/volumes-gpu.overlay (made by `python3 tools/author_volumes.py rootfs/rootfs-18H17.img
+     rootfs/volumes-gpu.overlay --systembag runs/systembag.kb --krnl11-sh shell/out/krnl11-sh`), EXTRA_TC shell/out/krnl11.tc,
+     GFX_MBOX=1; checkpoints runs/ckpt/g9.*. Type with scratch-style script: restore g9.shell.snap, m.queueUartRx('gputest\n'),
+     run, print UART; then dump g.hw.census() (build/agx_hw.js) to see which sgx registers the firmware pokes on submit. Earlier check from the g8 shell:
      `ioreg -l | grep -E "AGXAccelerator|IOSurfaceRoot"` (type with m.queueUartRx, see build/wasm_machine.cjs:210).
   2. Tiler: NOT STARTED (build/AGX-HW.md S4).
   3. Shader ISA interpreter: NOT STARTED (S5).
