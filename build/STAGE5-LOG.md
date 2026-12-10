@@ -1437,3 +1437,10 @@ the handoff page stays empty and the mapper times out at 8.5e8 (no IOUAT hit by 
 L1 at 0x912004000 (outside the firmware region, as in r96, where the PPL init worked) and set the firmware's PTPB to it
 (pool 0x912004000..0x912104000); ttbat moves to 0x912104000 and handoff to 0x912108000; GUAT entries to match.
 Prediction: the PPL init writes the handoff magic, and the firmware's crashlog write maps through the AP's L1[2] entry.
+
+## r99: handoff page overwritten by the firmware's page tables
+r98 (g6): RUN at ic 7.63e8; HELLO, EPMAP and STARTEP complete; the firmware's crashlog request (ep1 0x10200000000000) is
+never answered and the mapper times out at 8.55e8. The handoff page (0x912108000) holds firmware L3 PTEs
+(0x9100004c3, ...): the firmware's page-table pool from PTPB (0x912004000) grows past PTPS 0x100000 and overwrote the
+PPL handoff (magic gone), so the AP's UAT calls fail. Probably also the earlier "Invalid microPPL magic" panic.
+Fix: ttbat 0x913000000, handoff 0x913004000 (CHOSEN, 16 MB clear). Prediction: the crashlog request is answered.
