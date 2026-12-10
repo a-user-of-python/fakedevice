@@ -94,6 +94,63 @@ fn b16(f: f64) -> u128 {
     if e + 15 >= 31 { return (s | 0x7C00) as u128; }
     (s | (((e + 15) as u32) << 10) | r) as u128
 }
+
+/// FABD / FMULX / FACGE / FACGT / FRSQRTS / FMAXNM / FMINNM element results (vector and scalar three-same share them).
+/// k: 0 FABD, 1 FMULX, 2 FACGE, 3 FACGT, 4 FRSQRTS, 5 FMAXNM, 6 FMINNM.
+fn fp3_extra(k: u32, es: u32, x: f64, y: f64) -> u128 {
+    let m = if es == 64 { u64::MAX as u128 } else { 0xFFFF_FFFFu128 };
+    match k {
+        0 => fput(es, (fsub(x, y)).abs()),
+        1 => if (x == 0.0 && y.is_infinite()) || (x.is_infinite() && y == 0.0) { fput(es, if x.is_sign_negative() != y.is_sign_negative() { -2.0 } else { 2.0 }) } else { fput(es, fmul(x, y)) },
+        2 => if x.abs() >= y.abs() { m } else { 0 },
+        3 => if x.abs() > y.abs() { m } else { 0 },
+        4 => fput(es, fdiv(fsub(3.0, fmul(x, y)), 2.0)),
+        5 => fput(es, if x.is_nan() && !y.is_nan() { y } else if y.is_nan() && !x.is_nan() { x } else { js_max(x, y) }),
+        _ => fput(es, if x.is_nan() && !y.is_nan() { y } else if y.is_nan() && !x.is_nan() { x } else { js_min(x, y) }),
+    }
+}
+
+fn rne64(x: f64) -> f64 {
+    if x.is_nan() { return qn(x); }
+    if x.is_infinite() { return x; }
+    let f = x.floor(); let d = x - f;
+    if d > 0.5 { f + 1.0 } else if d < 0.5 { f } else if (f % 2.0) == 0.0 { f } else { f + 1.0 }
+}
+fn rnd_away(x: f64) -> f64 { if x.is_nan() { qn(x) } else { x.round() } }   // f64::round is half away from zero
+fn cvt_int(fl: f64, es: u32, signed: bool) -> u128 {
+    let m = if es == 64 { u64::MAX as u128 } else { 0xFFFF_FFFFu128 };
+    if fl.is_nan() { return 0; }
+    let q: i128 = if signed {
+        let (mn, mx) = (-(1i128 << (es - 1)), (1i128 << (es - 1)) - 1);
+        (if fl == f64::INFINITY { mx } else if fl == f64::NEG_INFINITY { mn } else { fl as i128 }).clamp(mn, mx)
+    } else {
+        let mx = (1i128 << es) - 1;
+        if fl == f64::INFINITY { mx } else if fl < 0.0 { 0 } else { (fl as i128).min(mx) }
+    };
+    (q as u128) & m
+}
+/// Two-register-misc FP element ops the main decoder lacks: FRINTN/A/M/X, FCVT{N,M,A,P,Z}{S,U}, SCVTF/UCVTF, FRECPE/FRSQRTE.
+/// u, a (size bit 1), opc (5 bits), es 32|64. None: not one of these.
+fn fp_misc_elem(u: u32, a: u32, opc: u32, es: u32, bits: u128) -> Option<u128> {
+    let x = fget(es, bits);
+    Some(match (opc, a) {
+        (0x18, 0) => fput(es, if u == 0 { rne64(x) } else { rnd_away(x) }),
+        (0x19, 0) => fput(es, if u == 0 { if x.is_nan() { x } else { x.floor() } } else { rne64(x) }),
+        (0x1A, 0) => cvt_int(rne64(x), es, u == 0),
+        (0x1A, 1) => cvt_int(if x.is_nan() { x } else { x.ceil() }, es, u == 0),
+        (0x1B, 0) => cvt_int(if x.is_nan() { x } else { x.floor() }, es, u == 0),
+        (0x1B, 1) => cvt_int(if x.is_nan() { x } else { x.trunc() }, es, u == 0),
+        (0x1C, 0) => cvt_int(rnd_away(x), es, u == 0),
+        (0x1D, 0) => {
+            let mask = if es == 64 { u64::MAX as u128 } else { 0xFFFF_FFFFu128 };
+            let b = bits & mask;
+            let f = if u == 0 { if es == 64 { (b as u64 as i64) as f64 } else { (b as u32 as i32) as f64 } } else { b as f64 };
+            fput(es, f)
+        }
+        (0x1D, 1) => fput(es, if u == 0 { fdiv(1.0, x) } else { fdiv(1.0, fsqrt(x)) }),
+        _ => return None,
+    })
+}
 fn fget(es: u32, b: u128) -> f64 { match es { 16 => f16b(b), 32 => f32b(b), _ => f64b(b) } }
 fn fput(es: u32, f: f64) -> u128 { match es { 16 => b16(f), 32 => b32(f), _ => b64(f) } }
 
@@ -239,12 +296,14 @@ impl Machine {
             let es = if sz != 0 { 64 } else { 32 };
             if sz != 0 && q == 0 { return false; }
             let n = width / es;
-            #[derive(PartialEq)] enum Op { Add, Sub, Mul, Div, Recps, Gt, Ge, Eq, Fmla, Fmls, Faddp, Max, Min }
+            #[derive(PartialEq)] enum Op { Add, Sub, Mul, Div, Recps, Gt, Ge, Eq, Fmla, Fmls, Faddp, Max, Min, Abd, Mulx, Acge, Acgt, Rsqrts, Maxnm, Minnm }
             let op = match (u, a, opc) {
                 (0, 0, 0x1A) => Op::Add, (0, 1, 0x1A) => Op::Sub, (1, 0, 0x1B) => Op::Mul, (1, 0, 0x1F) => Op::Div,
                 (0, 0, 0x1F) => Op::Recps, (1, 1, 0x1C) => Op::Gt, (1, 0, 0x1C) => Op::Ge, (0, 0, 0x1C) => Op::Eq,
                 (0, 0, 0x19) => Op::Fmla, (0, 1, 0x19) => Op::Fmls, (1, 0, 0x1A) => Op::Faddp,
                 (0, 0, 0x1E) => Op::Max, (0, 1, 0x1E) => Op::Min,
+                (1, 1, 0x1A) => Op::Abd, (0, 0, 0x1B) => Op::Mulx, (1, 0, 0x1D) => Op::Acge, (1, 1, 0x1D) => Op::Acgt,
+                (0, 1, 0x1F) => Op::Rsqrts, (0, 0, 0x18) => Op::Maxnm, (0, 1, 0x18) => Op::Minnm,
                 _ => return false,
             };
             let mut r = 0u128;
@@ -266,6 +325,7 @@ impl Machine {
                     Op::Add => fput(es, fadd(x, y)), Op::Sub => fput(es, fsub(x, y)), Op::Mul => fput(es, fmul(x, y)),
                     Op::Div => fput(es, fdiv(x, y)), Op::Recps => fput(es, fsub(2.0, fmul(x, y))),
                     Op::Max => fput(es, js_max(x, y)), Op::Min => fput(es, js_min(x, y)),
+                    Op::Abd | Op::Mulx | Op::Acge | Op::Acgt | Op::Rsqrts | Op::Maxnm | Op::Minnm => fp3_extra(match op { Op::Abd => 0, Op::Mulx => 1, Op::Acge => 2, Op::Acgt => 3, Op::Rsqrts => 4, Op::Maxnm => 5, _ => 6 }, es, x, y),
                 };
                 r = set_lane(r, i, es, out);
             }
@@ -588,6 +648,55 @@ impl Machine {
                 _ => return false,
             };
             self.vr[rd] = clear_hi(r); return true;
+        }
+        // two-register misc FP (a=0 forms and FRECPE/FRSQRTE): FRINTN/A/M/X, FCVTN/M/A{S,U}, SCVTF/UCVTF, FRECPE/FRSQRTE
+        if insn & 0x9F3E_0C00 == 0x0E20_0800 {
+            let size = (insn >> 22) & 3;
+            let opc = (insn >> 12) & 0x1F;
+            let a = size >> 1;
+            if (0x18..=0x1D).contains(&opc) && (a == 0 || opc == 0x1D) && !(a == 0 && opc == 0x1D && false) {
+                let es = if size & 1 != 0 { 64 } else { 32 };
+                if es == 64 && q == 0 { return false; }
+                let n = width / es;
+                let mut r = 0u128;
+                for i in 0..n {
+                    match fp_misc_elem(u, a, opc, es, lane(v[rn], i, es)) { Some(o) => r = set_lane(r, i, es, o), None => return false }
+                }
+                self.vr[rd] = clear_hi(r); return true;
+            }
+        }
+        // scalar two-register misc FP: FCVTN/P/M/A{S,U}, FRECPE/FRSQRTE (01 U 11110 a sz 10000 opc 10 Rn Rd)
+        if insn & 0xDF3E_0C00 == 0x5E20_0800 {
+            let opc = (insn >> 12) & 0x1F;
+            let a = (insn >> 23) & 1;
+            let es = if (insn >> 22) & 1 != 0 { 64 } else { 32 };
+            if matches!((opc, a), (0x1A, _) | (0x1B, 0) | (0x1C, 0) | (0x1D, 1)) {
+                match fp_misc_elem(u, a, opc, es, lane(v[rn], 0, es)) { Some(o) => { self.vr[rd] = o; return true; } None => return false }
+            }
+        }
+        // scalar DUP (element): MOV Bd|Hd|Sd|Dd, Vn.T[idx]  (01 0 11110000 imm5 0 0000 1 Rn Rd)
+        if insn & 0xFFE0_FC00 == 0x5E00_0400 {
+            let imm5 = (insn >> 16) & 31;
+            let tz = imm5.trailing_zeros();
+            if tz > 3 { return false; }
+            let es = 8u32 << tz;
+            self.vr[rd] = lane(v[rn], (imm5 >> (tz + 1)) as u32, es) as u128; return true;
+        }
+        // scalar FP three-same: 01 U 11110 a sz 1 Rm opc(5) 1 Rn Rd  (FABD, FMULX, FRECPS, FRSQRTS, FCMEQ/GE/GT, FACGE/GT)
+        if insn & 0xDF20_0400 == 0x5E20_0400 && (insn >> 11) & 0x18 == 0x18 {
+            let a = (insn >> 23) & 1;
+            let es = if (insn >> 22) & 1 != 0 { 64 } else { 32 };
+            let opc = (insn >> 11) & 31;
+            let (x, y) = (fget(es, lane(v[rn], 0, es)), fget(es, lane(v[rm], 0, es)));
+            let m = if es == 64 { u64::MAX as u128 } else { 0xFFFF_FFFFu128 };
+            let out = match (u, a, opc) {
+                (1, 1, 0x1A) => fp3_extra(0, es, x, y), (0, 0, 0x1B) => fp3_extra(1, es, x, y),
+                (1, 0, 0x1D) => fp3_extra(2, es, x, y), (1, 1, 0x1D) => fp3_extra(3, es, x, y),
+                (0, 1, 0x1F) => fp3_extra(4, es, x, y), (0, 0, 0x1F) => fput(es, fsub(2.0, fmul(x, y))),
+                (0, 0, 0x1C) => if x == y { m } else { 0 }, (1, 0, 0x1C) => if x >= y { m } else { 0 }, (1, 1, 0x1C) => if x > y { m } else { 0 },
+                _ => return false,
+            };
+            self.vr[rd] = out; return true;
         }
         // scalar D: ADD Dd, Dn, Dm / SHL Dd, Dn, #imm
         if insn & 0xFFE0_FC00 == 0x5EE0_8400 { self.vr[rd] = v[rn].wrapping_add(v[rm]) & M64; return true; }

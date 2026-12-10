@@ -91,6 +91,34 @@ const SIMDX = (() => {
     return r & ((1n << BigInt(bits)) - 1n);
   }
 
+  // FMULX: like FMUL, but 0 * inf = +-2.0
+  function fmulx(x, y) {
+    if ((x === 0 && !isFinite(y) && !isNaN(y)) || (y === 0 && !isFinite(x) && !isNaN(x))) return ((Object.is(x, -0) || x < 0) !== (Object.is(y, -0) || y < 0)) ? -2 : 2;
+    return x * y;
+  }
+
+  // two-register-misc FP element ops (FRINTN/A/M/X, FCVT{N,P,M,Z,A}{S,U}, SCVTF/UCVTF, FRECPE/FRSQRTE); null = not one of these
+  function rneJS(x) { if (!isFinite(x)) return x; const f = Math.floor(x), d = x - f; return d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 === 0 ? f : f + 1); }
+  function awayJS(x) { return !isFinite(x) ? x : (x < 0 ? -Math.round(-x) : Math.round(x)); }
+  function cvtInt(fl, es, signed) {
+    if (Number.isNaN(fl)) return 0n;
+    const bits = BigInt(es); let t = !isFinite(fl) ? (fl > 0 ? 2n ** 70n : -(2n ** 70n)) : BigInt(fl);
+    const lo = signed ? -(1n << (bits - 1n)) : 0n, hi = signed ? (1n << (bits - 1n)) - 1n : (1n << bits) - 1n;
+    if (t < lo) t = lo; if (t > hi) t = hi;
+    return t & ((1n << bits) - 1n);
+  }
+  function fpMisc(U, a, opc, es, bits) {
+    const F = FMT[es], x = F.get(bits);
+    if (opc === 0x18 && a === 0) return F.put(U === 0 ? rneJS(x) : awayJS(x));
+    if (opc === 0x19 && a === 0) return F.put(U === 0 ? Math.floor(x) : rneJS(x));
+    if (opc === 0x1A) return cvtInt(a === 0 ? rneJS(x) : Math.ceil(x), es, U === 0);
+    if (opc === 0x1B) return cvtInt(a === 0 ? Math.floor(x) : Math.trunc(x), es, U === 0);
+    if (opc === 0x1C && a === 0) return cvtInt(awayJS(x), es, U === 0);
+    if (opc === 0x1D && a === 0) return F.put(Number(U === 0 ? BigInt.asIntN(es, bits) : bits));
+    if (opc === 0x1D && a === 1) return F.put(U === 0 ? 1 / x : 1 / Math.sqrt(x));
+    return null;
+  }
+
   function makeSimdX(ctx) {
     const { v, getReg, setReg } = ctx;
     return function exec(insn) {
@@ -112,6 +140,11 @@ const SIMDX = (() => {
         else if (U === 1 && a === 1 && opc === 0x1C) op = (x, y) => (x > y ? -1 : 0); // FCMGT (mask)
         else if (U === 1 && a === 0 && opc === 0x1C) op = (x, y) => (x >= y ? -1 : 0);// FCMGE
         else if (U === 0 && a === 0 && opc === 0x1C) op = (x, y) => (x === y ? -1 : 0);// FCMEQ
+        else if (U === 1 && a === 1 && opc === 0x1A) op = (x, y) => Math.abs(x - y);  // FABD
+        else if (U === 0 && a === 0 && opc === 0x1B) op = (x, y) => fmulx(x, y);      // FMULX
+        else if (U === 1 && a === 0 && opc === 0x1D) op = (x, y) => (Math.abs(x) >= Math.abs(y) ? -1 : 0); // FACGE
+        else if (U === 1 && a === 1 && opc === 0x1D) op = (x, y) => (Math.abs(x) > Math.abs(y) ? -1 : 0);  // FACGT
+        else if (U === 0 && a === 1 && opc === 0x1F) op = (x, y) => (3 - x * y) / 2;  // FRSQRTS
         else if (U === 0 && a === 0 && opc === 0x19) op = "fmla";
         else if (U === 0 && a === 1 && opc === 0x19) op = "fmls";
         else if (U === 1 && a === 0 && opc === 0x1A) op = "faddp";
@@ -129,7 +162,7 @@ const SIMDX = (() => {
             out = F.put(F.get(lane(src, j, es)) + F.get(lane(src, j + 1, es)));
           } else {
             const res = op(x, y);
-            out = (op.length === 2 && (res === -1 || res === 0) && opc === 0x1C) ? (res ? (1n << BigInt(es)) - 1n : 0n) : F.put(res);
+            out = (op.length === 2 && (res === -1 || res === 0) && (opc === 0x1C || opc === 0x1D)) ? (res ? (1n << BigInt(es)) - 1n : 0n) : F.put(res);
           }
           if (es === 64 && op === "fmla") out = F.put(F.get(lane(v[rd], i, es)) + x * y);
           r = setLane(r, i, es, out);
@@ -382,6 +415,45 @@ const SIMDX = (() => {
           v[rd] = clearHi(r); return true;
         }
         return false;
+      }
+      // ---- two-register misc FP (a=0 forms, FRECPE/FRSQRTE): 0 Q U 01110 a sz 10000 opc 10 Rn Rd ----
+      if (((insn & 0x9F3E0C00) >>> 0) === 0x0E200800) {
+        const opc = (insn >> 12) & 31, a = (insn >> 23) & 1, sz = (insn >> 22) & 1, es = sz ? 64 : 32;
+        if (opc >= 0x18 && opc <= 0x1D && (a === 0 || opc === 0x1D)) {
+          if (sz && !Q) return false;
+          let r = 0n; for (let i = 0; i < width / es; i++) { const o = fpMisc(U, a, opc, es, lane(v[rn], i, es)); if (o === null) return false; r = setLane(r, i, es, o); }
+          v[rd] = clearHi(r); return true;
+        }
+      }
+      // ---- scalar two-register misc FP: 01 U 11110 a sz 10000 opc 10 Rn Rd ----
+      if (((insn & 0xDF3E0C00) >>> 0) === 0x5E200800) {
+        const opc = (insn >> 12) & 31, a = (insn >> 23) & 1, es = ((insn >> 22) & 1) ? 64 : 32;
+        if (opc === 0x1A || (opc === 0x1B && a === 0) || (opc === 0x1C && a === 0) || (opc === 0x1D && a === 1)) {
+          const o = fpMisc(U, a, opc, es, lane(v[rn], 0, es)); if (o === null) return false; v[rd] = o; return true;
+        }
+      }
+      // ---- scalar DUP (element): MOV Bd|Hd|Sd|Dd, Vn.T[idx]: 01 0 11110000 imm5 0 0000 1 Rn Rd ----
+      if (((insn & 0xFFE0FC00) >>> 0) === 0x5E000400) {
+        const imm5 = (insn >> 16) & 31; let tz = 0; if (imm5 === 0) return false; while (!((imm5 >> tz) & 1)) tz++;
+        if (tz > 3) return false;
+        v[rd] = lane(v[rn], imm5 >> (tz + 1), 8 << tz); return true;
+      }
+      // ---- scalar FP three-same: 01 U 11110 a sz 1 Rm opc(5) 1 Rn Rd (FABD FMULX FRECPS FRSQRTS FCMEQ/GE/GT FACGE/GT) ----
+      if (((insn & 0xDF200400) >>> 0) === 0x5E200400 && ((insn >> 11) & 0x18) === 0x18) {
+        const a = (insn >> 23) & 1, es = ((insn >> 22) & 1) ? 64 : 32, opc = (insn >> 11) & 31, F = FMT[es];
+        const x = F.get(lane(v[rn], 0, es)), y = F.get(lane(v[rm], 0, es)), full = (1n << BigInt(es)) - 1n;
+        let out;
+        if (U === 1 && a === 1 && opc === 0x1A) out = F.put(Math.abs(x - y));
+        else if (U === 0 && a === 0 && opc === 0x1B) out = F.put(fmulx(x, y));
+        else if (U === 1 && a === 0 && opc === 0x1D) out = Math.abs(x) >= Math.abs(y) ? full : 0n;
+        else if (U === 1 && a === 1 && opc === 0x1D) out = Math.abs(x) > Math.abs(y) ? full : 0n;
+        else if (U === 0 && a === 1 && opc === 0x1F) out = F.put((3 - x * y) / 2);
+        else if (U === 0 && a === 0 && opc === 0x1F) out = F.put(2 - x * y);
+        else if (U === 0 && a === 0 && opc === 0x1C) out = x === y ? full : 0n;
+        else if (U === 1 && a === 0 && opc === 0x1C) out = x >= y ? full : 0n;
+        else if (U === 1 && a === 1 && opc === 0x1C) out = x > y ? full : 0n;
+        else return false;
+        v[rd] = out; return true;
       }
       // ---- scalar D: ADD Dd, Dn, Dm / SHL Dd, Dn, #imm ----
       if (((insn & 0xFFE0FC00) >>> 0) === 0x5EE08400) { v[rd] = ((v[rn] + v[rm]) & M64); return true; }
