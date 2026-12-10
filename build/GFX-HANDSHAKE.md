@@ -20,3 +20,15 @@
   service open is the other thread's item).
 - Next frontier: the AP's AGXSecureGart::unmap posts a request for the firmware and waits for it to be processed; find the
   mechanism (shared page flag or mailbox message) and what the firmware's handler for it needs.
+
+## Browser page: the GPU firmware core now runs in the page (2026-12-10)
+- Cause of the page-only "AGXSecureGart::unmap Timed out waiting for FW to process secure unmap" panic (caller 0xfffffff009336168,
+  shell prompt first): devices.js attached the firmware core only through `require('./coproc.js')` and a local file, neither of
+  which exist in the page, so nothing answered the kernel's secure-unmap request. (Node always ran the core, with GFX_MBOX=1.)
+- Fix: the page pulls `Firmware/agx/armfw_g12p.im4p` out of the dropped IPSW (attachIpswMedia), passes it as
+  `attachDevices(..., { gfxFirmware, gfxMbox: true })`; coproc.js unwraps the IM4P itself and no longer needs Node Buffer/process/path;
+  build_site.mjs embeds coproc.js + agx_hw.js as `__pageModules`, served by the require shim in browser_shims.js. Page run slice is
+  5e6 (the validated size). No firmware in the IPSW = old behaviour (panic), logged in Setup.
+- Verified: headless Chromium (Playwright) with the real 18H17 IPSW via the file input and the Boot button. Control (HEAD~ page):
+  panics with the exact message after the shell. New page: "gfx coproc: RUN" at AP ic 1.54e9, shell, no panic through ic 4.4e10.
+  Not verified: that backboardd/Metal render anything (separate wall).

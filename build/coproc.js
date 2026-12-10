@@ -12,17 +12,32 @@
 //   3. time-slices it with the AP: after each AP run() the coprocessor gets ratio * (AP instructions run).
 // With pack.gfxCoproc.realMailbox (or GFX_MBOX=1) the gfx-asc mailbox is a real FIFO pair between the AP and the
 // firmware (wireMailbox below); otherwise the scripted model (pack.gfxModel) still answers the AP.
-// The firmware is Apple's and is read only from the local, git-ignored path; absent file = no coprocessor.
+// The firmware is Apple's and is read only from the local, git-ignored path (Node) or handed in as bytes taken from the
+// visitor's own IPSW (opts.gfxFirmware, the web page: nothing hosted); no firmware = no coprocessor.
+// Works unchanged in the browser page: no Node Buffer methods, process/fs/path are optional.
 const fs = require('fs'), path = require('path');
+const ENV = (typeof process !== 'undefined' && process.env) || {};
+const latin1 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return s; };
+// IM4P (DER) -> payload; anything else is returned as is. The GFX firmware's IM4P is neither encrypted nor compressed.
+function unwrapIm4p(b) {
+  if (b[0] !== 0x30) return b;
+  let p = 0;
+  const tlv = () => { const tag = b[p++]; let len = b[p++]; if (len & 0x80) { const n = len & 0x7f; len = 0; for (let i = 0; i < n; i++) len = len * 256 + b[p++]; } const start = p; p += len; return { tag, start, end: p }; };
+  const outer = tlv(); p = outer.start;
+  const t = tlv(); if (latin1(b.subarray(t.start, t.end)) !== 'IM4P') return b;
+  tlv(); tlv();                                                        // type fourcc, version string
+  const pay = tlv(); if (pay.tag !== 0x04) throw new Error('IM4P payload not found');
+  return b.subarray(pay.start, pay.end);
+}
 
 // rkosftab container: 'rkosftab' at 0x20, u32 count at 0x28, then 16-byte entries {tag, offset, size, 0} from 0x30.
 function parseRkosftab(buf) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  if (buf.length >= 0x30 && Buffer.from(buf.subarray(0x20, 0x28)).toString('latin1') === 'rkosftab') {
+  if (buf.length >= 0x30 && latin1(buf.subarray(0x20, 0x28)) === 'rkosftab') {
     const n = dv.getUint32(0x28, true), out = [];
     for (let i = 0; i < n; i++) {
       const e = 0x30 + 16 * i;
-      out.push({ tag: Buffer.from(buf.subarray(e, e + 4)).toString('latin1'), offset: dv.getUint32(e + 4, true), size: dv.getUint32(e + 8, true) });
+      out.push({ tag: latin1(buf.subarray(e, e + 4)), offset: dv.getUint32(e + 4, true), size: dv.getUint32(e + 8, true) });
     }
     return out;
   }
@@ -36,7 +51,7 @@ function parseMachO64(buf) {
   for (let i = 0; i < ncmds; i++) {
     const cmd = dv.getUint32(off, true), sz = dv.getUint32(off + 4, true);
     if (cmd === 0x19) {                                                // LC_SEGMENT_64
-      const name = Buffer.from(buf.subarray(off + 8, off + 24)).toString('latin1').replace(/\0+$/, '');
+      const name = latin1(buf.subarray(off + 8, off + 24)).replace(/\0+$/, '');
       segs.push({ name, vmaddr: dv.getBigUint64(off + 24, true), vmsize: dv.getBigUint64(off + 32, true),
         fileoff: Number(dv.getBigUint64(off + 40, true)), filesize: Number(dv.getBigUint64(off + 48, true)) });
     } else if (cmd === 0x5) {                                          // LC_UNIXTHREAD, ARM_THREAD_STATE64: x0..x28 fp lr sp pc cpsr
@@ -52,10 +67,11 @@ function parseMachO64(buf) {
 // starting the core (the startup reads them byte by byte). cfg.bootTags (pack, CHOSEN values) names the ones we fill;
 // a value 'carve+0xN' is relative to carveBase. Records are found by tag, not by offset.
 function patchBootTags(img, tags, base, log, segName) {
+  const find = (key, from) => { for (let i = from; i + key.length <= img.length; i++) { let k = 0; while (k < key.length && img[i + k] === key[k]) k++; if (k === key.length) return i; } return -1; };
   for (const [tag, spec] of Object.entries(tags)) {
-    const key = Buffer.from(tag.split('').reverse().join(''), 'latin1'), buf = Buffer.from(img.buffer, img.byteOffset, img.length);
-    for (let at = buf.indexOf(key); at >= 0; at = buf.indexOf(key, at + 1)) {
-      const len = buf.readUInt32LE(at + 4); if (![1, 2, 4, 8].includes(len)) continue;
+    const key = Array.from(tag.split('').reverse().join('')).map(c => c.charCodeAt(0));
+    for (let at = find(key, 0); at >= 0; at = find(key, at + 1)) {
+      const len = (img[at + 4] | img[at + 5] << 8 | img[at + 6] << 16 | img[at + 7] << 24) >>> 0; if (![1, 2, 4, 8].includes(len)) continue;
       const v = typeof spec === 'string' && spec.startsWith('carve+') ? base + BigInt(spec.slice(6)) : BigInt(spec);
       for (let i = 0; i < len; i++) img[at + 8 + i] = Number((v >> BigInt(8 * i)) & 0xFFn);
       log('gfx coproc: boot tag ' + tag + ' (' + segName + ' +0x' + at.toString(16) + ', ' + len + ' bytes) = 0x' + v.toString(16));
@@ -65,10 +81,14 @@ function patchBootTags(img, tags, base, log, segName) {
 }
 
 // Loads the firmware into RAM. Returns { entry (phys), segs: [{name, va, pa, size}], base } or null if absent.
-function loadGfxFirmware(m, cfg, root, log = () => {}) {
-  const file = path.isAbsolute(cfg.firmware) ? cfg.firmware : path.join(root, cfg.firmware);
-  if (!fs.existsSync(file)) { log('gfx coproc: no firmware at ' + file + ' (skipped)'); return null; }
-  const buf = new Uint8Array(fs.readFileSync(file));
+function loadGfxFirmware(m, cfg, root, log = () => {}, bytes = null) {
+  let buf, file = 'the IPSW';
+  if (bytes) buf = unwrapIm4p(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  else {
+    file = cfg.firmware.startsWith('/') || /^[A-Za-z]:/.test(cfg.firmware) ? cfg.firmware : path.join(root, cfg.firmware);
+    if (!fs.existsSync(file)) { log('gfx coproc: no firmware at ' + file + ' (skipped)'); return null; }
+    buf = new Uint8Array(fs.readFileSync(file));
+  }
   const ent = parseRkosftab(buf).find(e => new DataView(buf.buffer, buf.byteOffset + e.offset, 4).getUint32(0, true) === 0xfeedfacf);
   if (!ent) throw new Error('no Mach-O in ' + file);
   const mo = buf.subarray(ent.offset, ent.offset + ent.size);
@@ -83,22 +103,22 @@ function loadGfxFirmware(m, cfg, root, log = () => {}) {
     const img = new Uint8Array(Number(s.vmsize));                       // zero fill past filesize (bss)
     img.set(mo.subarray(s.fileoff, s.fileoff + Math.min(s.filesize, Number(s.vmsize))));
     // GFX_TAGS='GptB=0x913000000,PplB=0x913004000' overrides/extends the pack's boot tags (experiments).
-    const envTags = Object.fromEntries((process.env.GFX_TAGS || '').split(',').filter(Boolean).map(t => t.split('=')));
+    const envTags = Object.fromEntries((ENV.GFX_TAGS || '').split(',').filter(Boolean).map(t => t.split('=')));
     patchBootTags(img, Object.assign({}, cfg.bootTags || {}, envTags), base, log, s.name);
     m.loadBytes(pa, img);
     out.push({ name: s.name, va: s.vmaddr, pa, size: s.vmsize });
   }
   const entry = base + (pc - vbase);
-  log('gfx coproc: firmware ' + path.basename(file) + ' loaded, ' + out.map(s => s.name + ' va 0x' + s.va.toString(16) + ' -> pa 0x' + s.pa.toString(16) + ' +0x' + s.size.toString(16)).join(', ') + '; entry pa 0x' + entry.toString(16));
+  log('gfx coproc: firmware ' + file.split(/[\\/]/).pop() + ' loaded, ' + out.map(s => s.name + ' va 0x' + s.va.toString(16) + ' -> pa 0x' + s.pa.toString(16) + ' +0x' + s.size.toString(16)).join(', ') + '; entry pa 0x' + entry.toString(16));
   return { entry, segs: out, base, vbase };
 }
 
 function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
-  const cfg = pack.gfxCoproc, root = path.join(__dirname, '..');
+  const cfg = pack.gfxCoproc, root = typeof __dirname === 'string' && __dirname !== '.' ? path.join(__dirname, '..') : '.';
   if (!m.coproc || !m.runCoproc) return null;                         // the emu.js core has no second context
-  const fw = loadGfxFirmware(m, cfg, root, log);
+  const fw = loadGfxFirmware(m, cfg, root, log, opts.gfxFirmware);
   if (!fw) return null;
-  const ratio = Number(process.env.GFX_RATIO || cfg.ratio || 1);
+  const ratio = Number(ENV.GFX_RATIO || cfg.ratio || 1);
   const trace = { mmio: [], firstPcs: [], exc: [], wfis: 0 };
   const g = { fw, running: false, started: 0, icount: 0, status: 'reset', cpuControl: 0n, trace, slices: 0 };
   const MAXLOG = 4096;
@@ -114,7 +134,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   function start() {
     m.resetCoproc();
     m.runCoproc(0, c => {                                              // set the reset state while the context is live
-      if (cfg.midr || process.env.GFX_MIDR) c.sysregs.set('3,0,0,0,0', BigInt(process.env.GFX_MIDR || cfg.midr));   // the core's identity (startup panics on an unknown part)
+      if (cfg.midr || ENV.GFX_MIDR) c.sysregs.set('3,0,0,0,0', BigInt(ENV.GFX_MIDR || cfg.midr));   // the core's identity (startup panics on an unknown part)
       c.pc = fw.entry; c.regs[0] = BigInt(cfg.bootArg || 0); c.sp = 0n;
       c.exports.krnl_set_state(0, 1n); c.exports.krnl_set_state(1, 1n); c.exports.krnl_set_state(3, 0x3C0n); c.exports.krnl_set_state(4, 0n);
     });
@@ -168,13 +188,13 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     g.step(Math.floor(ran * ratio));
     return st;
   };
-  if (cfg.realMailbox || process.env.GFX_MBOX === '1') g.mbox = wireMailbox(m, asc, pack, g, opts.aic, log);
+  if (cfg.realMailbox || ENV.GFX_MBOX === '1' || opts.gfxMbox) g.mbox = wireMailbox(m, asc, pack, g, opts.aic, log);
   // Save/restore (wasm_machine snapshot): the coprocessor's CPU state is in the core's memory; this is the JS side.
   const GK = ['running', 'started', 'icount', 'status', 'cpuControl', 'slices', 'kick', 'pc', 'mmuOn', 'el'];
   (m.snapExtras = m.snapExtras || []).push({ name: 'gfxCoproc',
     snapshot: () => ({ g: Object.fromEntries(GK.map(k => [k, g[k]])), lastExc, wfis: m.coproc.wfis || 0, mbox: g.mbox ? g.mbox.snapshot() : null }),
     restore: s => { for (const k of GK) g[k] = s.g[k]; lastExc = s.lastExc; m.coproc.wfis = s.wfis; if (s.mbox && g.mbox) g.mbox.restore(s.mbox); } });
-  if (opts.gfxStartNow || process.env.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
+  if (opts.gfxStartNow || ENV.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
   return g;
 }
 
@@ -272,4 +292,4 @@ function wireMailbox(m, asc, pack, g, aic, log) {
     restore: s => { unfifo(a2i, s.a2i); unfifo(i2a, s.i2a); mask = s.mask; st.a2iCount = s.a2iCount; st.i2aCount = s.i2aCount; update(); } });
 }
 
-module.exports = { attachGfxCoproc, loadGfxFirmware, parseRkosftab, parseMachO64 };
+module.exports = { unwrapIm4p, attachGfxCoproc, loadGfxFirmware, parseRkosftab, parseMachO64 };
