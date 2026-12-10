@@ -1512,3 +1512,10 @@ tools/agx_raster_test.cjs draws one triangle with a real AGX shader (iter 4 x f1
 vertex colours at corners, mixed centroid: all ok. Image: docs/agx-first-triangle.png. This is the hardware model
 drawing from a hand-built draw, NOT yet from an iOS command buffer: the VDM/PDM front end still needs captured G12
 command streams (gputest on g10).
+
+## r106: first gputest run (g10 shell)
+`gputest` from runs/ckpt/g10.shell.snap: the child aborts in dyld ("dyld: Assertion failed", exit 134) before any
+Metal call prints. Likely cause: dlopen from a binary linked with -nostdlib/no libSystem initialisation (libdyld/
+libSystem initializers never ran in our freestanding process), so dlopen of libobjc/Metal asserts. Fix to try next:
+link gputest as a normal libSystem client (crt + _main via libSystem initialisers), e.g. a separate binary in place of
+an unused file, or make ksh exec a launchd-job binary; or call dyld's dlopen only after libSystem_initializer.
