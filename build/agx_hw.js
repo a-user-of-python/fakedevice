@@ -87,10 +87,20 @@ class SgxId extends Block {
     this.set(0x401c, 1n << 12n);                 // ID_CLUSTERS: 1
     this.set(0x1500, 0xfn);                      // CORE_MASK_0: cores 0..3 present
   }
+  // +0x1000: GPU power/perf-state request register (r119). The firmware writes (state | 0x10) and polls until the low 5
+  // bits read back equal to `state`, with a ~1 ms CNTPCT deadline (fw va 0xffffff8000022a64..0x22b18): bit 4 is a
+  // request flag that the hardware clears when the transition is done, bits 3:0 hold the current state. Plain
+  // storage kept bit 4 set forever. Hardware semantics: the transition completes at once here.
+  wr(off, v) { this.set(off, off === 0x1000 ? BigInt(v) & ~0x10n : v); }
 }
 
 // sgx reg[0]: GPU core control. FAULT_INFO (+0x17030) reads 0 (no fault) until a UAT fault model exists.
-class Sgx extends Block { constructor(base) { super('sgx', base, 0x100000); } }
+class Sgx extends Block {
+  constructor(base) { super('sgx', base, 0x100000); }
+  // +0x16870 (r119): command register. The firmware (fw va 0xffffff800000ed84..0xedc4) writes 3 and polls bit 0 until it
+  // clears (~250 us CNTPCT deadline): bit 0 is a busy flag the hardware drops when the command is done.
+  wr(off, v) { this.set(off, off === 0x16870 ? BigInt(v) & ~1n : v); }
+}
 
 // GPU-local block 0x206000000. +0x150000: 64-bit control written as read-modify-write (bit 44 observed);
 // +0x120008/+0x120010 and +0x51838: read once at startup (ID/fuse-like). Plain storage until the firmware shows

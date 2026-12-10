@@ -1706,3 +1706,19 @@ shell at ic 3,970,469,207. gputest from that snapshot: device 0x112012400, queue
 "gt: done" at ic 8.57e9; no panic through 1.6e10 (the r116 microPPL panic is gone with the pack fix; the later AGXSecureGart unmap timeout from the speed
 thread's notes did not appear in this run). Note: the 50,320-byte shell cap only applies to ksh_into_overlay (saved overlay); fresh author_volumes takes the
 signed 50,896-byte binary.
+
+## r119: render encoder stall = two unmodelled AGX hardware handshakes (agx_hw.js); next wall is MTLCompilerService
+- `gputest clear` stopped at `gt: encoder` because the GPU firmware busy-waited twice (it polls CNTPCT for a ~1 ms deadline,
+  and the emulated timer left the loop running for billions of insns while the AP waited in AGXSecureGart::unmap):
+  1. fw va 0xffffff8000022a64..0x22b18: write (state|0x10) to sgx-id +0x1000 (PA 0x204d01000), poll until low 5 bits == state.
+     Bit 4 is a request flag the hardware clears when the transition is done. Model: the write stores value & ~0x10.
+  2. fw va 0xffffff800000ed84..0xedc4: write 3 to sgx +0x16870 (PA 0x204016870), poll until bit 0 (busy) clears.
+     Model: the write stores value & ~1.
+  Both are plain hardware semantics in build/agx_hw.js (SgxId.wr, Sgx.wr), not firmware patches.
+- Result (c3 shell snapshot, GFX_MBOX=1, 5e7 slices): no secure-unmap panic through ic 2.4e10, the AP stays in userland, the
+  firmware returns to its idle WFI (0x30b50). The AP keeps posting 0x83000000000011 on endpoint 0x21 every ~1e8 insns; the firmware
+  drains it and sends no reply (no panic either).
+- New wall at ic 1.8154e10: `ksh[61] failed assertion errorCode == MTLCompilerErrorNoError at line 883 in
+  findOrCreateBackgroundObjectProgramVariant_block_invoke`; ksh aborts and the shell prompt returns. The clear's background-object
+  program is built through MTLCompilerService (spawned 3x per gputest, see BACKBOARDD.md); its reply carries an error.
+  Next: find why the compiler service fails (its exit status / kernel Sandbox denies / missing AGX compiler plugin).
