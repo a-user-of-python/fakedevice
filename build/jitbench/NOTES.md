@@ -68,3 +68,9 @@ Measured on the real boot (fresh boot to 2.2e9 insns, chunk 1,000,000, wall cloc
 the boot reaches the same amount of UART output in 19.7 s instead of 35.0 s (-44%). **It changes the boot**: later driver
 start-ups interleave differently (stripped UART diverges at char 5177) and icount milestones (shell at 4,045,469,234) move,
 so it is off by default; whether the shell is still reached with it is not yet verified (needs the rootfs overlays).
+
+### POLLSKIP verification on the real boot to the shell (overlays rebuilt per Appendix A, kb overlay, 2 boots run in parallel)
+- GFX_MBOX=1 (GPU coprocessor on): **breaks** — kernel panics at 7.8e8 "RTBuddy(GFX) ... No response received in 20s": the polls
+  are waiting on the coprocessor and skipping virtual time makes its timeout fire first. Do not combine with GFX_MBOX=1.
+- GFX_MBOX off: baseline shell at 4,085,000,000 insns in 81 s; POLLSKIP=1000000 shell at 3,235,000,000 insns in 72 s (-12% wall).
+- With GFX_MBOX=1 and no POLLSKIP: shell at 4,045,469,234 in 88 s (this container, two boots in parallel).
