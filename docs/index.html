@@ -6247,6 +6247,7 @@ function fbStart() {
     var big = document.getElementById('bigcanvas');
     if (big && !document.getElementById('scr_large').hidden) big.getContext('2d').putImageData(img, 0, 0);
     window.__fbLit = lit;
+    var sg = 0; for (var q = 0; q < d.length; q += 4093) sg = (sg * 31 + d[q] + d[q + 1] * 3 + d[q + 2] * 7) | 0; if (window.__fbSig !== undefined && sg !== window.__fbSig) window.__fbPresents = (window.__fbPresents || 0) + 1; window.__fbSig = sg; window.__fbPolls = (window.__fbPolls || 0) + 1;
     if (lit !== last) { last = lit; info.textContent = lit ? lit.toLocaleString() + ' pixels drawn by the guest.' : 'Framebuffer handed over; nothing drawn yet.'; }
   }, machine && machine.readBlock ? 250 : 3000);
 }
@@ -7537,6 +7538,67 @@ autoAcquire();
   }
 
   setInterval(function () { sampleMmio(); regDiffTick(); klog(); pcView(); watchView(); devView(); mileView(); bpTick(); }, 700);
+})();
+
+/* UI v7: GPU activity tab. Reads only what the browser build exposes: the GFX RTKit mailbox model, the framebuffer, and GPU lines in the kernel log. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function M() { try { return machine; } catch (e) { return null; } }
+  function G(n, d) { try { return eval(n); } catch (e) { return d; } }
+  function N(n) { return Number(n).toLocaleString('en-US'); }
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  var tabs = $('dbgtabs'), sel = $('dbgsel'), anchor = $('dbgcpu');
+  var b = document.createElement('button'); b.setAttribute('data-t', 'gpu'); b.textContent = 'GPU'; tabs.appendChild(b);
+  var o = document.createElement('option'); o.value = 'gpu'; o.textContent = 'GPU'; sel.appendChild(o);
+  var pn = document.createElement('div'); pn.className = 'panel'; pn.id = 'dbg_gpu'; pn.setAttribute('data-p', 'gpu'); pn.hidden = true;
+  pn.innerHTML = '<div id="gpu_tiles" class="dbgstrip wide"></div><canvas id="gpu_graph" width="1000" height="90" style="width:100%;height:90px;background:var(--inset);border-radius:10px"></canvas><div class="small" style="margin:4px 12px">Graph: GFX mailbox messages per second (blue) and framebuffer updates per second (green), last 120 samples.</div><div id="gpu_body"></div>';
+  anchor.parentNode.insertBefore(pn, anchor);
+  var hist = { mb: [], fb: [] }, prev = null, tPrev = 0, total = { a2i: 0, i2a: 0 }, rate = { mb: 0, fb: 0 }, peak = { mb: 0, fb: 0 }, lastMsg = 0;
+  function gfxDev() { var m = M(); return m && m.dev && m.dev.gfx ? m.dev.gfx : null; }
+  function counts(d) { var a = 0, i = 0; ((d && d.log) || []).forEach(function (e) { if (!e) return; if (e[0] === 'a2i') a++; else if (e[0] === 'i2a') i++; }); return { a2i: a, i2a: i }; }
+  function sample() {
+    var now = performance.now(), d = gfxDev(), c = counts(d), pres = window.__fbPresents || 0;
+    if (!prev) { prev = { a: c.a2i + c.i2a, f: pres }; tPrev = now; return; }
+    var dt = (now - tPrev) / 1000; if (dt < 1) return;
+    rate.mb = Math.max(0, (c.a2i + c.i2a - prev.a) / dt); rate.fb = Math.max(0, (pres - prev.f) / dt); if (rate.mb > 0) lastMsg = now;
+    peak.mb = Math.max(peak.mb, rate.mb); peak.fb = Math.max(peak.fb, rate.fb);
+    hist.mb.push(rate.mb); hist.fb.push(rate.fb); if (hist.mb.length > 120) { hist.mb.shift(); hist.fb.shift(); }
+    prev = { a: c.a2i + c.i2a, f: pres }; tPrev = now; total = c;
+  }
+  function draw() {
+    var cv = $('gpu_graph'), g = cv.getContext('2d'), w = cv.width, h = cv.height; g.clearRect(0, 0, w, h);
+    [['mb', '#0a84ff'], ['fb', '#30d158']].forEach(function (s) { var a = hist[s[0]], mx = Math.max.apply(null, hist.mb.concat(hist.fb).concat([1])); g.strokeStyle = s[1]; g.lineWidth = 2; g.beginPath(); a.forEach(function (v, i) { var x = i / 119 * w, y = h - 6 - (h - 12) * v / mx; i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); });
+  }
+  function tile(k, v) { return '<div><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; }
+  function tbl(rows) { return '<table class="dbg">' + rows.map(function (r) { return '<tr><td class="k">' + r[0] + '</td><td>' + r[1] + '</td></tr>'; }).join('') + '</table>'; }
+  var NA = '<span class="small">not available</span>';
+  window.__gpuSummary = function () { var d = gfxDev(); return 'GPU mbox ' + (d ? N(total.a2i + total.i2a) + ' msgs, ' + rate.mb.toFixed(1) + '/s' : 'no GFX model') + ' · fb updates ' + rate.fb.toFixed(1) + '/s' + (d && d.st && d.st.shook ? ' · RTKit up' : ''); };
+  function render() {
+    if ($('dbg_gpu').hidden) return; var m = M(), d = gfxDev(), st = d && d.st || {};
+    var lines = G('uartText', '').split('\n'), gl = lines.filter(function (l) { return /gfx|agx|gpu|gxf|ppl/i.test(l); }), ge = gl.filter(function (l) { return /fail|error|timeout|panic|abort|invalid|unable/i.test(l); });
+    var idle = lastMsg ? Math.round((performance.now() - lastMsg) / 1000) : null, up = d ? (rate.mb > 0 ? 'active' : (total.a2i + total.i2a ? 'idle' : 'no traffic yet')) : 'no model';
+    $('gpu_tiles').innerHTML = tile('GPU state', up) + tile('Mailbox msgs/s', rate.mb.toFixed(1)) + tile('Peak msgs/s', peak.mb.toFixed(1)) + tile('Mailbox total', d ? N(total.a2i + total.i2a) : '—') + tile('Present/s', rate.fb.toFixed(1)) + tile('Peak present/s', peak.fb.toFixed(1)) + tile('GPU errors in log', N(ge.length));
+    var rn = G('rtkitName', function () { return ''; }), ev = ((d && d.log) || []).filter(function (e) { return e && (e[0] === 'a2i' || e[0] === 'i2a'); });
+    var h = '<h4>Firmware and coprocessor</h4>' + tbl([
+      ['GFX RTKit model', d ? esc(String(d.name || 'gfx')) + ' @0x' + (d.base !== undefined ? BigInt(d.base).toString(16) : '?') : NA],
+      ['RTKit handshake complete', d ? (st.shook ? 'yes' : 'no') : NA],
+      ['Messages queued for the AP', d ? String((d.q || []).length) : NA],
+      ['Seconds since last mailbox message', idle === null ? '—' : String(idle)],
+      ['GFX firmware core (second ARM64 core)', 'not attached in the browser — it runs only in the Node harness, so firmware-side state is ' + NA],
+      ['AGX rendering counters (draws, compute, blits, command buffers)', NA + ' <span class="small">the browser build has no GPU renderer; those counters live only in build/agx_* test tools</span>'],
+      ['GPU busy / idle time', NA],
+      ['GPU clock / speed', NA]]) +
+      '<h4>Display output (measured from the framebuffer)</h4>' + tbl([
+      ['Pixels drawn by the guest', window.__fbLit ? N(window.__fbLit) : '0'],
+      ['Framebuffer updates seen', N(window.__fbPresents || 0) + ' <span class="small">of ' + N(window.__fbPolls || 0) + ' samples (sampled 4 times a second; fast changes are undercounted)</span>'],
+      ['Render target', '828 × 1792, 32 bpp at 0x900000000, written by the kernel video console']]) +
+      '<h4>Mailbox traffic (GFX)</h4>' + (ev.length ? '<table class="dbg"><tr><th>Dir</th><th>Message</th><th>Endpoint</th><th>Type</th></tr>' + ev.slice(-20).reverse().map(function (e) { return '<tr><td>' + (e[0] === 'a2i' ? 'AP → GFX' : 'GFX → AP') + '</td><td>0x' + e[1] + '</td><td>' + esc(String(e[2])) + '</td><td>' + esc(rn(e)) + '</td></tr>'; }).join('') + '</table><p class="small" style="margin:6px 12px">Rates are computed from the retained log; if the log is capped, rates can read low.</p>' : '<p class="small" style="margin:0 12px">No GFX messages yet.</p>') +
+      '<h4>GPU lines in the kernel log (' + gl.length + ', ' + ge.length + ' look like errors)</h4><pre style="max-height:220px">' + (gl.slice(-40).map(function (l) { return /fail|error|timeout|panic|abort|invalid|unable/i.test(l) ? '<span class="hl-bad">' + esc(l) + '</span>' : esc(l); }).join('\n') || 'none') + '</pre>';
+    var el = $('gpu_body'); if (el._h !== h) { el._h = h; el.innerHTML = h; } draw();
+  }
+  setInterval(function () { sample(); render(); }, 700);
+  // overlay line
+  var base = $('bpdbgtxt'); setInterval(function () { if (!$('bpdbg').hidden && base.textContent.indexOf('GPU mbox') < 0) base.textContent += '\n' + window.__gpuSummary(); }, 800);
 })();
 </script>
 </body>
