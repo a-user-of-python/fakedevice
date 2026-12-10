@@ -15,15 +15,16 @@ static void hex(const char *k, unsigned long v) {
 }
 static id m0(id o, const char *s) { return MSG(id, id, SEL)(o, sel_registerName(s)); }
 static int gpu_main(int argc, char **argv) {
-  void *lo = dlopen("/usr/lib/libobjc.A.dylib", 1), *mt = dlopen("/System/Library/Frameworks/Metal.framework/Metal", 1);
-  if (!lo || !mt) { puts_("gputest: dlopen failed\n"); gexit(1); }
-  objc_getClass = dlsym(lo, "objc_getClass"); sel_registerName = dlsym(lo, "sel_registerName");
-  objc_msgSend = dlsym(lo, "objc_msgSend"); MTLCreateSystemDefaultDevice = dlsym(mt, "MTLCreateSystemDefaultDevice");
-  puts_("gputest: MTLCreateSystemDefaultDevice\n");
+  /* Address-taken calls go through the non-lazy GOT (__DATA_CONST): no __DATA/__la_symbol_ptr segment, so the
+   * shell stays within its original disk allocation. */
+  void *(*volatile dlopen_)(const char *, int) = &dlopen; void *(*volatile dlsym_)(void *, const char *) = &dlsym;
+  void *lo = dlopen_("/usr/lib/libobjc.A.dylib", 1), *mt = dlopen_("/System/Library/Frameworks/Metal.framework/Metal", 1);
+  if (!lo || !mt) { puts_("gt: dlopen fail\n"); gexit(1); }
+  objc_getClass = dlsym_(lo, "objc_getClass"); sel_registerName = dlsym_(lo, "sel_registerName");
+  objc_msgSend = dlsym_(lo, "objc_msgSend"); MTLCreateSystemDefaultDevice = dlsym_(mt, "MTLCreateSystemDefaultDevice");
+  puts_("gt: dev\n");
   id dev = MTLCreateSystemDefaultDevice(); hex("device ", (unsigned long)dev);
-  if (!dev) { puts_("gputest: no Metal device\n"); gexit(2); }
-  id name = m0(dev, "name"); const char *cs = name ? MSG(const char *, id, SEL)(name, sel_registerName("UTF8String")) : 0;
-  if (cs) { puts_("name "); puts_(cs); puts_("\n"); }
+  if (!dev) { puts_("gt: no dev\n"); gexit(2); }
   id q = m0(dev, "newCommandQueue"); hex("queue ", (unsigned long)q); if (!q) gexit(3);
   id cb = m0(q, "commandBuffer"); hex("cmdbuf ", (unsigned long)cb); if (!cb) gexit(4);
   if (argc > 1 && argv[1][0] == 'c') {
@@ -40,9 +41,9 @@ static int gpu_main(int argc, char **argv) {
     id enc = MSG(id, id, SEL, id)(cb, sel_registerName("renderCommandEncoderWithDescriptor:"), rp); hex("encoder ", (unsigned long)enc);
     if (enc) m0(enc, "endEncoding");
   }
-  puts_("gputest: commit\n"); m0(cb, "commit");
-  puts_("gputest: waitUntilCompleted\n"); m0(cb, "waitUntilCompleted");
+  puts_("gt: commit\n"); m0(cb, "commit");
+  puts_("gt: wait\n"); m0(cb, "waitUntilCompleted");
   hex("status ", (unsigned long)m0(cb, "status"));
   id err = m0(cb, "error"); hex("error ", (unsigned long)err);
-  puts_("gputest: done\n"); return 0;
+  puts_("gt: done\n"); return 0;
 }

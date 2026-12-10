@@ -1488,3 +1488,13 @@ semantics from Mesa agx_opt_empty_else.c), device load/store, and caller hooks f
 ld_tile/st_tile (tile buffer). Unmodelled opcodes throw AgxUnimplemented with the name. tools/agx_usc_test.cjs: iadd with
 uniforms and live-lane masking, fmul/ffma with uniforms, shifted iadd, all on encodings from Mesa's case list.
 Unverified: memory index scaling, while_* edge cases, texture sampling (smpf/smpi not yet), G12 encoding differences.
+
+## r104: fresh overlays never reach the shell; patch the shell into the saved kb overlay instead
+g9 (gputest ksh) and the A/B run gA (old ksh, same fresh authoring) both stop after "Early boot complete" with no
+krnl11-sh banner by 5-6e9: rootfs/volumes-kb.overlay is a SAVED overlay (makeCowDisk.saveOverlay after a boot, past the
+first-boot launchd tasks such as finish-restore), and fresh author_volumes output runs those tasks and stalls. So the
+gputest shell now goes into a copy of kb in place: tools/ksh_into_overlay.py swaps both copies of the shell (System
+/usr/libexec/ksh at lba 0x40be, Data copy at 0x40cc), same blocks and inode size. That needs the binary <= 50320
+bytes: build.sh now uses -Oz, no unwind tables, -no_data_const (no extra page), stripped symbols, and gputest calls
+dlopen/dlsym through the GOT (no lazy-bind segment): 49968 bytes, zero-padded. Run g10 on rootfs/volumes-kbgpu.overlay.
+Prediction: krnl11# appears as in g8; `gputest` then hangs in waitUntilCompleted (no command-processor model yet).
