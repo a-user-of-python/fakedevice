@@ -87,6 +87,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   e.krnl_set_state(13, 1n);
   const TAILCALL = (() => { try { return WebAssembly.validate(new Uint8Array([0,0x61,0x73,0x6d,1,0,0,0, 1,4,1,0x60,0,0, 3,2,1,0, 4,4,1,0x70,0,1, 10,9,1,7,0,0x41,0,0x13,0,0,0x0b])); } catch (_) { return false; } })();
   if (process.env.KJIT === '1') { e.krnl_set_state(15, 1n); if (TAILCALL && process.env.KCHAIN === '1') e.krnl_set_state(19, 1n); }   // page JIT is opt-in (KJIT=1): slower than the interpreter so far
+  if (process.env.POLLSKIP) e.krnl_set_state(20, BigInt(process.env.POLLSKIP));   // poll fast-forward chunk (virtual-time units); opt-in, shifts icount milestones
   const isRam = a => a >= DRAM_BASE && a < DRAM_END;
   const sizeMask = s => (s >= 8 ? M64 : (1n << BigInt(8 * s)) - 1n);
   const sysKey = str => { const [a, b, c, d, f] = String(str).split(",").map(Number); return (a << 14) | (b << 11) | (c << 7) | (d << 3) | f; };

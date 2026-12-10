@@ -60,3 +60,11 @@ instructions run in JIT pages but at only ~6 insns per page call, 16.5M single s
   Candidate fix (not done, changes icount milestones, so needs the boot thread's sign-off): model the register or fast-forward
   a poll loop that re-reads one MMIO address with an unchanged value, advancing virtual time instead of executing it.
 - 1.5e9-4.05e9: flat profile over many kernel functions (top function 7%), no single hot loop to optimise.
+
+## Experiment 3 — poll fast-forward (state 20 / `POLLSKIP=<chunk>`, opt-in)
+After 32 consecutive MMIO reads of one address returning one value (no MMIO write between), advance virtual time
+(`idle_skip`) by `chunk` instruction-equivalents. The 0x23b098000/4 polls are 1-second (24M tick) timeouts on the timer.
+Measured on the real boot (fresh boot to 2.2e9 insns, chunk 1,000,000, wall clock, same container):
+the boot reaches the same amount of UART output in 19.7 s instead of 35.0 s (-44%). **It changes the boot**: later driver
+start-ups interleave differently (stripped UART diverges at char 5177) and icount milestones (shell at 4,045,469,234) move,
+so it is off by default; whether the shell is still reached with it is not yet verified (needs the rootfs overlays).

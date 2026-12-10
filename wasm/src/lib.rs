@@ -167,6 +167,10 @@ pub struct Machine {
     pub(crate) jit_acc: u32,
     /// Compiled pages may chain into each other (needs wasm tail calls in the host engine); state 19.
     pub jit_chain: bool,
+    /// Poll fast-forward (state 20): after 32 consecutive MMIO reads of one address returning one value, advance virtual
+    /// time by this many instruction-equivalents (0 = off). Changes icount-at-event milestones, so it is opt-in.
+    pub poll_chunk: u64,
+    pub(crate) poll_addr: u64, pub(crate) poll_val: u64, pub(crate) poll_n: u32,
     pub(crate) blocks: Box<[fast::Blk]>,
     pub(crate) tlb_live: bool,
     /// Debug counters (page API machine.mmuStats): TLB hits, misses, walks, walk faults, invalidations.
@@ -261,7 +265,7 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_rc: false, jit_exit: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), links: vec![Link::EMPTY; fast::RN].into_boxed_slice(), jit_acc: 0, jit_chain: false,
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_rc: false, jit_exit: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), links: vec![Link::EMPTY; fast::RN].into_boxed_slice(), jit_acc: 0, jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
@@ -351,6 +355,12 @@ impl Machine {
         if self.host_mmio {
             let v = h.mmio_read(addr, size);
             if let Some(p) = h.irq_pin() { self.irq_pin = p; }
+            if self.poll_chunk != 0 {
+                if addr == self.poll_addr && v == self.poll_val {
+                    self.poll_n += 1;
+                    if self.poll_n >= 32 { self.idle_skip += self.poll_chunk; self.poll_n = 0; }
+                } else { self.poll_addr = addr; self.poll_val = v; self.poll_n = 0; }
+            }
             return v;
         }
         if (UART_BASE..UART_BASE + 0x1000).contains(&addr) {
@@ -363,6 +373,7 @@ impl Machine {
     }
     fn mmio_write<H: Host>(&mut self, h: &mut H, addr: u64, val: u64, size: u32) {
         if self.host_mmio {
+            self.poll_n = 0; self.poll_addr = u64::MAX;
             h.mmio_write(addr, val, size);
             if let Some(p) = h.irq_pin() { self.irq_pin = p; }
             return;
