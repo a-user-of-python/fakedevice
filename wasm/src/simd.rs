@@ -285,6 +285,27 @@ impl Machine {
             }
             self.vr[rd] = clear_hi(r); return true;
         }
+        // scalar FP by element: FMLA / FMLS / FMUL Hd|Sd|Dd, Hn|Sn|Dn, Vm.T[idx]  (01 U 11111 size L M Rm opc H 0 Rn Rd)
+        if insn & 0xDF00_0400 == 0x5F00_0000 {
+            let size = (insn >> 22) & 3;
+            let l = (insn >> 21) & 1;
+            let mbit = (insn >> 20) & 1;
+            let hbit = (insn >> 11) & 1;
+            let opc = (insn >> 12) & 15;
+            if u == 0 && (opc == 1 || opc == 5 || opc == 9) {
+                let mut rmm = (rm & 15) | ((mbit as usize) << 4);
+                let (es, idx) = if size == 0 { rmm = rm & 15; (16, (hbit << 2) | (l << 1) | mbit) }
+                    else if size == 2 { (32, (hbit << 1) | l) }
+                    else if size == 3 && l == 0 { (64, hbit) }
+                    else { return false };
+                let e = fget(es, lane(v[rmm], idx, es));
+                let x = fget(es, lane(v[rn], 0, es));
+                let d = fget(es, lane(v[rd], 0, es));
+                let res = match opc { 9 => fmul(x, e), 1 => fadd(d, fmul(x, e)), _ => fsub(d, fmul(x, e)) };
+                self.vr[rd] = fput(es, res); return true;
+            }
+            return false;
+        }
         // FP / integer by element
         if insn & 0x9F00_0400 == 0x0F00_0000 {
             let size = (insn >> 22) & 3;

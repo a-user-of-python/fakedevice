@@ -154,6 +154,23 @@ const SIMDX = (() => {
         }
         v[rd] = clearHi(r); return true;
       }
+      // ---- scalar FP by element (FMLA / FMLS / FMUL Sd|Dd, Sn|Dn, Vm.T[idx]): 01 U 11111 size L M Rm opc H 0 Rn Rd ----
+      if (((insn & 0xDF000400) >>> 0) === 0x5F000000) {
+        const size = (insn >> 22) & 3, L = (insn >> 21) & 1, M = (insn >> 20) & 1, H = (insn >> 11) & 1, opc = (insn >> 12) & 15;
+        const fpOps = { 1: "fmla", 5: "fmls", 9: "fmul" };
+        if (U === 0 && fpOps[opc]) {
+          let es, idx, rmm = rm & 15 | (M << 4);
+          if (size === 0) { es = 16; idx = (H << 2) | (L << 1) | M; rmm = rm & 15; }
+          else if (size === 2) { es = 32; idx = (H << 1) | L; }
+          else if (size === 3 && L === 0) { es = 64; idx = H; }
+          else return false;
+          const F = FMT[es], e = F.get(lane(v[rmm], idx, es)), x = F.get(lane(v[rn], 0, es)), d = F.get(lane(v[rd], 0, es));
+          const k = fpOps[opc];
+          v[rd] = F.put(k === "fmul" ? x * e : k === "fmla" ? d + x * e : d - x * e);   // scalar write clears the upper bits
+          return true;
+        }
+        return false;
+      }
       // ---- FP / integer by element: 0 Q U 01111 size L M Rm opc H 0 Rn Rd ----
       if (((insn & 0x9F000400) >>> 0) === 0x0F000000) {
         const size = (insn >> 22) & 3, L = (insn >> 21) & 1, M = (insn >> 20) & 1, H = (insn >> 11) & 1, opc = (insn >> 12) & 15;
