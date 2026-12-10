@@ -133,6 +133,61 @@
   #livebar b { color:var(--muted); font-weight:500; margin-right:5px; font-family:-apple-system,system-ui,sans-serif; font-size:10.5px; text-transform:uppercase; letter-spacing:.6px; }
   #livebar .bad { color:var(--bad); }
   .dbgstrip.wide { grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); }
+
+  /* ===== v4 clean theme: neutral, flat, one accent. Dark default, light via View menu ===== */
+  :root { --bg:#111315; --panel:#181b1f; --panel2:#1e2227; --inset:#0e1012; --line:#2a2e34; --text:#e4e6e9; --muted:#8b9199;
+          --accent:#5a9bf0; --ok:#5fbf8a; --warn:#d9a441; --bad:#e5645f; --radius:6px; --shadow:0 4px 16px rgba(0,0,0,.35); }
+  :root[data-theme=light] { --bg:#f5f6f7; --panel:#ffffff; --panel2:#f0f2f4; --inset:#f0f2f4; --line:#d8dce1; --text:#1c1f23; --muted:#5d6570;
+          --accent:#1f6fd1; --ok:#1d8a52; --warn:#9a6a00; --bad:#c0372f; --shadow:0 4px 16px rgba(0,0,0,.12); }
+  body { background:var(--bg); font-size:14px; line-height:1.5; }
+  a { color:var(--accent); }
+  header.top { background:var(--panel); backdrop-filter:none; }
+  .brand { font-size:16px; letter-spacing:0; } .brand span { color:var(--muted); }
+  .card { box-shadow:none; border-radius:var(--radius); background:var(--panel); padding:12px 14px; }
+  .card.stage:hover { transform:none; border-color:var(--line); }
+  .card.debugcard { border-left:1px solid var(--line); }
+  .problems { border-left:3px solid var(--bad); }
+  h2 { font-size:15px; text-transform:none; letter-spacing:0; color:var(--text); font-weight:600; margin:28px 0 10px; display:block; }
+  h2::after { content:none; }
+  .hero h1 { font-size:24px; font-weight:600; letter-spacing:0; } .hero p { color:var(--muted); }
+  button, a.btn { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:var(--radius); font-weight:500; padding:7px 13px; }
+  button.secondary, button.small { background:var(--panel2); }
+  button#boot, button#bootbtn, a.btn { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:hover, a.btn:hover { filter:none; border-color:var(--muted); }
+  .tabs button { background:transparent; border:1px solid transparent; color:var(--muted); }
+  .tabs button.on { background:var(--panel2); border-color:var(--line); color:var(--text); }
+  .dd > button.ddbtn { border:0; background:transparent; } .dd > button.ddbtn:hover, .dd.open > button.ddbtn { background:var(--panel2); }
+  .ddmenu { background:var(--panel); border-color:var(--line); border-radius:var(--radius); box-shadow:var(--shadow); }
+  .ddmenu a:hover, .ddmenu a:focus { background:var(--panel2); }
+  nav.ddnav > a.plain:hover { background:var(--panel2); }
+  pre, .txtin, #bdin, select.dbgsel, .bar { background:var(--inset); color:var(--text); border-color:var(--line); border-radius:var(--radius); }
+  #uart, #shellterm, #status, #log, #bdout, #regs, #dbgdev, #dbgexc { color:var(--text); background:var(--inset); }
+  #status { color:var(--text); }
+  code { background:var(--panel2); }
+  .stat, .dbgstrip > div { background:var(--panel2); border:1px solid var(--line); border-radius:var(--radius); padding:7px 10px; }
+  .stat { margin:0; }
+  .dbgstrip > div { background:var(--panel2); }
+  .stat .k, .dbgstrip .k, #livebar b, .panel h4, table.dbg th { text-transform:none; letter-spacing:0; font-size:12px; }
+  .stat .v { font-size:16px; }
+  .pill { border-radius:var(--radius); } .pill.live::before, .pill.run::before { content:none; }
+  .pill.live, .pill.run { color:var(--ok); border-color:var(--line); }
+  #livebar { background:var(--panel2); }
+  .bar > div { background:var(--accent); }
+  #dropzone, .awaiting { background:var(--panel); border-color:var(--line); }
+  .awaiting-tag { color:var(--warn); border-color:var(--line); }
+  table.dbg td, table.dbg th { border-bottom-color:var(--line); }
+  ul.tl { border-left-color:var(--line); } ul.tl li::before { background:var(--muted); width:8px; height:8px; left:-5px; } ul.tl li { color:var(--text); }
+  .bigphone canvas, #fbcanvas { border-color:#2a2e34 !important; }
+  @media (max-width:700px) { .top .in { padding:6px 12px; gap:4px 10px; } nav.ddnav { flex-wrap:wrap; } #runpill { display:none; } .dd { position:static; } .ddmenu, .dd.view .ddmenu { left:8px !important; right:8px !important; min-width:0 !important; top:100%; max-height:70vh; overflow:auto; } .dd > button.ddbtn, nav.ddnav > a.plain { padding:6px 8px; } #livebar .in { padding:4px 12px; } main { padding:14px 12px 40px; } }
+  /* compact density + hidden sections */
+  :root[data-density=compact] body { font-size:13px; } :root[data-density=compact] main { padding-top:10px; }
+  :root[data-density=compact] h2 { margin:16px 0 6px; } :root[data-density=compact] .card { padding:8px 10px; }
+  :root[data-density=compact] .hero p, :root[data-density=compact] .small.hint { display:none; }
+  [data-sec][hidden] { display:none !important; }
+  .dd.view .ddmenu { min-width:250px; padding:10px 12px; } .dd.view label { display:flex; gap:8px; align-items:center; font-size:13px; padding:3px 0; cursor:pointer; }
+  .dd.view h5 { margin:8px 0 4px; font-size:11px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.6px; } .dd.view h5:first-child { margin-top:0; }
+  .dd.view .seg { display:flex; gap:6px; } .dd.view .seg button { padding:4px 10px; font-size:12.5px; } .dd.view .seg button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .dd.view .ddmenu { right:0; left:auto; }
   footer { color:var(--muted); font-size:12.5px; border-top:1px solid var(--line); margin-top:40px; padding-top:16px; }
 </style>
 </head>
@@ -148,6 +203,7 @@
       <a href="#serial">Serial (UART)</a><a href="#shell">Shell terminal</a><a href="#console">Backdoor console</a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Debug</button><div class="ddmenu" id="dbgmenu">
       <a href="#debug" data-goto="status">Status</a><a href="#debug" data-goto="cpu">CPU</a><a href="#debug" data-goto="regs">Registers</a><a href="#debug" data-goto="exc">Exceptions &amp; IRQs</a><a href="#debug" data-goto="mem">Memory</a><hr><a href="#debug" data-goto="env">Environment &amp; browser</a><a href="#debug" data-goto="events">Events</a></div></div>
+    <div class="dd view"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">View</button><div class="ddmenu" id="viewmenu" onclick="event.stopPropagation()"></div></div>
     <a class="plain" href="https://github.com/a-user-of-python/fakedevice">Source &#8599;</a>
   </nav>
   <div style="flex:1"></div>
@@ -314,9 +370,10 @@
     <div><div class="k">Panic</div><div class="v" id="ds_panic">—</div></div>
   </div>
   <div class="tabs dbgtabs-wide" id="dbgtabs">
-    <button data-t="status" class="on">Status</button><button data-t="cpu">CPU</button><button data-t="regs">Registers</button><button data-t="sys">Sysregs</button><button data-t="exc">Exceptions &amp; IRQs</button><button data-t="trace">Trace &amp; breakpoints</button><button data-t="mem">Memory</button><button data-t="ram">RAM</button><button data-t="storage">Storage</button><button data-t="iop">Processors &amp; mailbox</button><button data-t="dev">MMIO / devices</button><button data-t="adt">Device tree</button><button data-t="env">Environment</button><button data-t="events">Events</button><button data-t="log">Machine log</button>
+    <button data-t="status" class="on">Status</button><button data-t="overview">Overview</button><button data-t="cpu">CPU</button><button data-t="regs">Registers</button><button data-t="sys">Sysregs</button><button data-t="exc">Exceptions &amp; IRQs</button><button data-t="trace">Trace &amp; breakpoints</button><button data-t="mem">Memory</button><button data-t="ram">RAM</button><button data-t="storage">Storage</button><button data-t="iop">Processors &amp; mailbox</button><button data-t="dev">MMIO / devices</button><button data-t="adt">Device tree</button><button data-t="env">Environment</button><button data-t="events">Events</button><button data-t="log">Machine log</button>
   </div>
   <pre id="status" data-p="status">No machine yet. Run the self-test or boot the kernel.</pre>
+  <div class="panel" id="dbgoverview" data-p="overview" hidden>—</div>
   <div class="panel" id="dbgcpu" data-p="cpu" hidden>—</div>
   <pre id="regs" data-p="regs" hidden>—</pre>
   <pre id="dbgsys" data-p="sys" hidden>—</pre>
@@ -7128,6 +7185,80 @@ autoAcquire();
     $('bp_state').textContent = txt('s_state'); $('bp_ic').textContent = txt('s_ic'); $('bp_ips').textContent = txt('s_ips'); $('bp_lit').textContent = x.x_lit;
   }
   setInterval(tick, 500); tick();
+})();
+
+/* UI v4: View menu (theme, density, show/hide sections, live bar) + Debug "Overview" panel. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); }, root = document.documentElement;
+  var store = {}; try { store = JSON.parse(localStorage.getItem('fd-view') || '{}'); } catch (e) {}
+  function save() { try { localStorage.setItem('fd-view', JSON.stringify(store)); } catch (e) {} }
+  // wrap each h2 + following siblings (and the hero) into a toggleable section
+  var main = document.querySelector('main'), kids = Array.prototype.slice.call(main.children), secs = [], cur = null;
+  kids.forEach(function (k) {
+    if (k.tagName === 'FOOTER') { cur = null; return; }
+    if (k.tagName === 'H2' || k.classList.contains('hero')) {
+      cur = document.createElement('section'); main.insertBefore(cur, k);
+      cur.setAttribute('data-sec', secs.length); cur._label = k.classList.contains('hero') ? 'Intro' : k.textContent.split(' — ')[0].replace(/^Where the boot stands$/, 'Boot state');
+      secs.push(cur);
+    }
+    if (cur) cur.appendChild(k);
+  });
+  var m = $('viewmenu'), h = '<h5>Theme</h5><div class="seg" id="v_theme"><button data-v="dark">Dark</button><button data-v="light">Light</button></div>' +
+    '<h5>Density</h5><div class="seg" id="v_dens"><button data-v="comfortable">Comfortable</button><button data-v="compact">Compact</button></div>' +
+    '<h5>Show</h5><label><input type="checkbox" id="v_livebar"> Live status bar</label>';
+  secs.forEach(function (c, i) { h += '<label><input type="checkbox" data-sec="' + i + '"> ' + c._label.replace(/</g, '&lt;') + '</label>'; });
+  h += '<h5>Presets</h5><div class="seg"><button id="v_all">Show all</button><button id="v_dbg">Debug only</button></div>';
+  m.innerHTML = h;
+  function apply() {
+    root.setAttribute('data-theme', store.theme || 'dark'); root.setAttribute('data-density', store.density || 'comfortable');
+    Array.prototype.forEach.call(m.querySelectorAll('#v_theme button'), function (b) { b.classList.toggle('on', b.getAttribute('data-v') === (store.theme || 'dark')); });
+    Array.prototype.forEach.call(m.querySelectorAll('#v_dens button'), function (b) { b.classList.toggle('on', b.getAttribute('data-v') === (store.density || 'comfortable')); });
+    var hid = store.hidden || {};
+    secs.forEach(function (c, i) { c.hidden = !!hid[i]; m.querySelector('input[data-sec="' + i + '"]').checked = !hid[i]; });
+    $('livebar').hidden = store.livebar === false; $('v_livebar').checked = store.livebar !== false;
+  }
+  m.addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.parentNode.id === 'v_theme') store.theme = b.getAttribute('data-v');
+    else if (b.parentNode.id === 'v_dens') store.density = b.getAttribute('data-v');
+    else if (b.id === 'v_all') store.hidden = {};
+    else if (b.id === 'v_dbg') { store.hidden = {}; secs.forEach(function (c, i) { if (!/^(Debug|Run|Boot timeline|Screen)$/.test(c._label)) store.hidden[i] = true; }); }
+    save(); apply();
+  });
+  m.addEventListener('change', function (e) {
+    var t = e.target; if (t.id === 'v_livebar') store.livebar = t.checked;
+    else if (t.hasAttribute('data-sec')) { store.hidden = store.hidden || {}; store.hidden[t.getAttribute('data-sec')] = !t.checked; }
+    save(); apply();
+  });
+  apply();
+  // nav links to hidden sections re-show them
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href^="#"]'); if (!a) return;
+    var t = document.getElementById(a.getAttribute('href').slice(1)); var sc = t && t.closest('[data-sec]');
+    if (sc && sc.hidden) { store.hidden[sc.getAttribute('data-sec')] = false; save(); apply(); }
+  });
+
+  // Overview debug panel
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function tbl(title, rows) { return '<h4>' + title + '</h4><table class="dbg">' + rows.map(function (r) { return '<tr><td class="k">' + r[0] + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>'; }
+  function t(id) { var e = $(id); return e ? e.textContent : '—'; }
+  function ov() {
+    var p = $('dbgoverview'); if (!p || p.hidden) return;
+    var mm = null; try { mm = machine; } catch (e) {}
+    var strip = {}; Array.prototype.forEach.call(document.querySelectorAll('#dbgstrip > div'), function (d) { strip[d.firstChild.textContent] = d.lastChild.textContent; });
+    var ev = []; try { ev = events.slice(-12).reverse(); } catch (e) {}
+    var up = ''; try { up = uartText.split('\n').filter(Boolean).slice(-3).join('  |  '); } catch (e) {}
+    var hp = performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(0) + ' MB used' : 'n/a';
+    var out = '<div class="grid g2"><div>' +
+      tbl('Execution', [['State', t('s_state')], ['Stop reason', mm && mm.trapInfo ? mm.trapInfo : '—'], ['Boot stage', strip['Boot stage']], ['Instructions', t('s_ic')], ['Speed now', t('s_ips')], ['Speed avg / peak', strip['Speed avg / peak']], ['Wall time', t('s_time')], ['Engine', t('s_eng')], ['JIT blocks · hit', t('s_jit')]]) +
+      tbl('CPU', [['PC', t('s_pc')], ['SP', mm ? '0x' + mm.sp.toString(16) : '—'], ['EL · MMU · DAIF', t('s_el')], ['Exceptions · IRQs', t('s_exc')], ['IRQs delivered', t('s_irq')], ['Undefined insns', t('s_undef')], ['Panic', t('s_panic')]]) +
+      '</div><div>' +
+      tbl('I/O and devices', [['UART bytes', t('s_uart')], ['Last UART lines', up || '—'], ['Devices', t('s_dev')], ['Disk writes (overlay)', t('s_diskw')], ['Pixels drawn', strip['Pixels drawn']]]) +
+      tbl('Memory and host', [['RAM backing', t('s_ram')], ['JS heap', hp], ['Viewport', innerWidth + ' x ' + innerHeight], ['Logical CPUs', navigator.hardwareConcurrency || '?']]) +
+      '</div></div><h4>Recent events</h4><table class="dbg">' + (ev.length ? ev.map(function (x) { return '<tr><td class="k">' + ((x.t - (bootT0 || 0)) / 1000).toFixed(1) + ' s</td><td class="k">' + esc(x.kind) + '</td><td>' + esc(x.text) + '</td></tr>'; }).join('') : '<tr><td>No events yet.</td></tr>') + '</table>';
+    if (p._h !== out) { p._h = out; p.innerHTML = out; }
+  }
+  setInterval(ov, 500);
 })();
 </script>
 </body>
