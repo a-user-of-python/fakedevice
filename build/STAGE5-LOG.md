@@ -1684,3 +1684,15 @@ the init at 0x99795f8-0x9979624) but the validator (0x9979d98-0x9979da8 and 0x99
 Hypothesis: +8 is written by the GPU firmware's microPPL once the firmware has progressed past its idle WFI (gfx pc ffffff8000030b50,
 icount ~171k, mailbox a2i 9 / i2a 8 never advance), i.e. the firmware bring-up stalls before it initialises its side. Next: why the AGX
 kext does not complete firmware start (what message the firmware waits for), not decompression.
+
+## r117: the nil Metal device is a MAC (Sandbox) denial of IOServiceOpen on the AGX accelerator, system-wide (Claude, 2026-12-10)
+Userland actually runs: after the shell prompt (ic 4.045e9) launchd keeps booting the full stock daemon set (svc log: xpcproxy execs of
+runningboardd, configd, mediaserverd, backboardd, SpringBoard.app/SpringBoard opened at ic ~5.45e9; backboardd and configd respawn). That
+boot work (~4e9 insns) is what earlier runs mistook for an inflate hang. IOServiceOpen (IOKit @0x18b33d58c, dyld slide 0x12484000 in this
+boot) returns kIOReturnNotPermitted 0xe00002e2 for gputest's AGX open (ic ~7.81e9, ~248k kernel insns per call) and also for a second
+client at ic 8.27e9 (type 1, likely backboardd): the denial is not shell-specific (backboardd carries no extra iokit entitlement). Kernel
+path (tools: single-step ring, runs/p/stepk.cjs): the error is produced by a mac_error_select-style combiner (0xfffffff0081b17b8 area, called
+from 0xfffffff008131810; w24=0xe00002c2 +0x20 = NotPermitted when the MAC result is nonzero), and the call tree contains Sandbox profile
+evaluation (0x93e787c bad string, 0x93e7e0c regex, 0x93e7144 platform sandbox, 0x93ea318 collection). Next: capture which hook returns nonzero
+(breakpoint the indirect policy call under the combiner) and what operation/filter fails; also check whether Sandbox's platform profile
+initialisation succeeded at boot. After that the UAT PPL panic (r116) needs the firmware to write handoff+8.
