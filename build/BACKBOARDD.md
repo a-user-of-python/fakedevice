@@ -16,3 +16,14 @@ Findings (shell snapshot at 3.97e9, entitlement-signed shell, kb overlay):
   runningboardd, awdd, lsd, MobileGestaltHelper, powerd, coreduetd, MTLCompilerService x3 (from gputest), nsurlsessiond, dasd, ... 
   backboardd, SpringBoard and configd are NOT spawned in this run. The respawn seen by the other thread is not reproduced.
 - Only exit() in 3.97e9-7.5e9: IOMFB_FDR_Loader exit(1) at 5.324e9 (display firmware data loader). No abort_with_payload / pthread_kill / terminate.
+
+## IOMFB_FDR_Loader exit(1) at ic 5.324e9 (display firmware data loader)
+- The display service exists: `ioreg -r -c AppleCLCD` in the live boot shows AppleCLCD (AppleMobileDispH12P) registered, matched, active. So the exit is
+  not "no IOMobileFramebuffer service".
+- Static analysis of /usr/bin/IOMFB_FDR_Loader (extract with tools/apfs_cat.py): the exit is the error helper at 0x100004880 (fprintf + exit(1)) called
+  from main at 0x1000084d8 with the string "Could not open input file '%s'" (adr 0x10000e41f). The name comes from a global at 0x100014028.
+- The open() / open_nocancel() log (tools/bbd_spawnlog.cjs, arg 0) up to the exit shows only CFPreferences paths and /etc/master.passwd, no display data
+  file. So the loader was started in a mode whose input file is missing/empty (its modes: -F FDR, -i <file>, --fs reading /System/Library/Display/<dev>/N-*,
+  --launchd_boot). Open question: which argv launchd gives it and which file it expects (likely a panel/FDR file we do not provide).
+- Stderr is not captured (no write to fd 2 seen), so the path itself is unconfirmed.
+- backboardd/SpringBoard/configd are not exec'd through 8.77e9. The other thread corrected their earlier "respawn" claim (stat/open only).
