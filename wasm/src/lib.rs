@@ -1146,7 +1146,7 @@ impl Machine {
             let opc = (insn >> 22) & 3;
             let bytes = 1u32 << size;
             let unsigned_off = insn & 0x3B00_0000 == 0x3900_0000;
-            if size == 3 && opc == 3 && unsigned_off { self.pc = next; return Ok(true); } // PRFM
+            if size == 3 && opc == 2 { self.pc = next; return Ok(true); } // PRFM (imm, unscaled, register): a hint, never faults (r122: opc 2, not 3)
             let base = self.get(rn, true);
             let mut wb: Option<u64> = None;
             let addr;

@@ -173,7 +173,7 @@ fn decode_raw(insn: u32) -> D {
             let size = (insn >> 30) & 3;
             let opc = (insn >> 22) & 3;
             let bytes = 1u32 << size;
-            if unsigned_off && size == 3 && opc == 3 { return d(NOP, insn); }   // PRFM
+            if size == 3 && opc == 2 { return d(NOP, insn); }   // PRFM (opc 2; r122)
             let mut x = d(LDST, insn);
             x.c = bytes as u8;
             x.e = opc as u8;

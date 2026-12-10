@@ -2189,7 +2189,7 @@ function createMachine(onUart, onLog, opts = {}) {
     if ((insn & 0x3B000000) === 0x39000000 || (insn & 0x3B000000) === 0x38000000) {
       const size = (insn >>> 30) & 3, opc = (insn >>> 22) & 3;
       const bytes = 1 << size;
-      if (size === 3 && opc === 3 && ((insn & 0x3B000000) === 0x39000000)) { pc = nextPc; return true; } // PRFM
+      if (size === 3 && opc === 2) { pc = nextPc; return true; } // PRFM (imm/unscaled/register; opc 2, r122)
       const base = getReg(rn, true);
       let addr, writeback = null;
       if ((insn & 0x3B000000) === 0x39000000) {                                   // unsigned offset

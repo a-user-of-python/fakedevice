@@ -497,6 +497,7 @@ impl<'a> G<'a> {
                 // register offset only (the decoder routes the other forms elsewhere)
                 if insn & 0x3B20_0C00 != 0x3820_0800 { return false; }
                 let size = (insn >> 30) & 3; let opc = ((insn >> 22) & 3) as u8; let bytes = 1u32 << size;
+                if size == 3 && opc == 2 { return false; }   // PRFM (register): interpreter treats it as a no-op
                 let opt = (insn >> 13) & 7; let sh = if (insn >> 12) & 1 != 0 { size } else { 0 };
                 if !matches!(opt, 2 | 3 | 6 | 7) { return false; }
                 self.ld_reg(rm);

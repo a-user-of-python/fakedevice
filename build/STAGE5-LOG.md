@@ -1745,3 +1745,14 @@ signed 50,896-byte binary.
   failure as gputest clear (r119). Fixing MTLCompilerService is therefore the critical path to SpringBoard. locationd, calaccessd and
   MTLCompilerService also respawn repeatedly (crash loops to be checked).
 - IOMFB_FDR_Loader exit(1) is likely benign (display thread's static analysis: --launchd_boot, no dependency edge to backboardd).
+
+## r122: PRFM was decoded as an 8-byte load (core bug); gputest clear now commits and returns
+- The firmware 'GFX DATA ABORT pc=0xffffff80000156e8 EC 0x25 far=0 agx_background' was `prfm pstl1keep, [x9]` with x9 = 0. Prefetch is
+  a hint and never faults. The core tested size==3 && opc==3 for PRFM, but PRFM is size 11, opc 10 (0xf98.../0xf88... unscaled, register form):
+  it ran as a sign-extending 8-byte load into Rt (a register clobber and a spurious fault). Fixed in wasm/src/lib.rs (h_ldst), fast.rs (decode),
+  jit.rs (register form falls back to the interpreter) and build/emu.js. All userland and kernel prefetches were clobbering registers before.
+  Shell now lands at ic 4,040,469,207 (timing changed).
+- `gputest clear` (c4 snapshot, GFX_MBOX=1, 5e6 slices): encoder created at 1.109e10, commit, wait, `status 0x5 error 0x153d05740 gt: done` at 1.3055e10,
+  no firmware abort, no panic. Status 5 = MTLCommandBufferStatusError with a non-null NSError (plain gputest without clear still returns status 4,
+  error 0). No pixels yet: the firmware path runs, but nothing yet executes the render on the GPU side (offline raster model is not wired to the firmware).
+  Next: read the NSError (code/domain), and what the firmware reports for the submitted command (its a2i/i2a traffic and any fault/timeout event).
