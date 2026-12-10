@@ -1444,3 +1444,15 @@ never answered and the mapper times out at 8.55e8. The handoff page (0x912108000
 (0x9100004c3, ...): the firmware's page-table pool from PTPB (0x912004000) grows past PTPS 0x100000 and overwrote the
 PPL handoff (magic gone), so the AP's UAT calls fail. Probably also the earlier "Invalid microPPL magic" panic.
 Fix: ttbat 0x913000000, handoff 0x913004000 (CHOSEN, 16 MB clear). Prediction: the crashlog request is answered.
+
+## r99 result + CORRECTION of r98
+r99 (g7): identical panic at ic 855149854. The r98 "handoff overwritten by firmware PTEs" reading was a scratch-script
+bug: it dumped 0x91200c000 (a firmware L3 table) under the label "handoff". The real handoff (0x913004000) and ttbat
+pages are entirely zero: the AP's IOUAT/PPL init has not run yet, so nothing overwrote them. The r99 move is harmless
+but did not fix anything. The blocker is still r93's: AGX start publishes the accelerator handle only after
+IOSurfaceRoot (root mounted), which does not happen within the mapper's 20 guest seconds.
+
+## r100: emulated CPU throughput 16 insn per tick (TPI=1 TPD=16, 384M insn per guest second)
+A real A13 runs about 2.6 GHz on 6 cores; 6M insn per guest second (the default) is 400x slower in guest time. Hypothesis:
+at 384M insn/s guest, root mounts and AGX publishes the handle before the 20 s mapper deadline. Prediction: no
+waitForAccelerator panic; the next stop is either a later GFX/RTBuddy issue or krnl11#.
