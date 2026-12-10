@@ -86,13 +86,61 @@
   ul.tl li { position:relative; padding:0 0 12px 16px; color:#c3c9d6; font-size:14px; }
   ul.tl li::before { content:""; position:absolute; left:-6px; top:7px; width:10px; height:10px; border-radius:50%; background:var(--accent); }
   ul.tl li b.d { color:var(--text); display:inline-block; min-width:58px; }
+
+  /* ===== UI redesign v2 (design guesses are marked "guess") ===== */
+  :root { --panel:#11151d; --panel2:#171c27; --line:#232a38; --radius:14px; --shadow:0 8px 28px rgba(0,0,0,.35); }
+  body { background:radial-gradient(1200px 500px at 50% -120px, #14213a 0%, var(--bg) 60%) no-repeat, var(--bg); } /* guess: subtle top glow */
+  html { scroll-behavior:smooth; scroll-padding-top:70px; }
+  .card { border-radius:var(--radius); box-shadow:0 1px 0 rgba(255,255,255,.03) inset; }
+  .card.stage { transition:transform .15s, border-color .15s; }
+  .card.stage:hover { transform:translateY(-2px); border-color:#34415a; }
+  h2 { display:flex; align-items:center; gap:10px; }
+  h2::after { content:""; flex:1; height:1px; background:var(--line); }
+  button, a.btn { transition:filter .15s, transform .05s; }
+  button:active { transform:translateY(1px); }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  /* dropdown nav */
+  nav.ddnav { display:flex; align-items:center; gap:2px; }
+  .dd { position:relative; }
+  .dd > button.ddbtn { background:transparent; color:var(--muted); font-weight:500; font-size:14px; padding:7px 11px; border-radius:8px; }
+  .dd > button.ddbtn::after { content:"\25BE"; margin-left:6px; font-size:11px; }
+  .dd > button.ddbtn:hover, .dd.open > button.ddbtn { color:var(--text); background:#1b2230; filter:none; }
+  .ddmenu { display:none; position:absolute; left:0; top:calc(100% + 6px); min-width:210px; background:var(--panel2); border:1px solid #2d3647; border-radius:12px; padding:6px; box-shadow:var(--shadow); z-index:30; }
+  .dd.open .ddmenu { display:block; }
+  .ddmenu a { display:block; padding:8px 11px; border-radius:8px; color:var(--text); text-decoration:none; font-size:14px; margin:0; }
+  .ddmenu a small { display:block; color:var(--muted); font-size:12px; }
+  .ddmenu a:hover, .ddmenu a:focus { background:#222b3d; outline:none; }
+  .ddmenu hr { border:0; border-top:1px solid var(--line); margin:5px 4px; }
+  nav.ddnav > a.plain { color:var(--muted); text-decoration:none; font-size:14px; padding:7px 11px; margin:0; border-radius:8px; }
+  nav.ddnav > a.plain:hover { color:var(--text); background:#1b2230; }
+  .pill.live::before, .pill.run::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor; margin-right:6px; }
+  /* debug panel */
+  .dbgbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  select.dbgsel { background:#07090d; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:14px; min-width:220px; }
+  .dbgstrip { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-bottom:12px; }
+  .dbgstrip > div { background:#0d1017; border:1px solid var(--line); border-radius:10px; padding:7px 10px; }
+  .dbgstrip .k { color:var(--muted); font-size:10.5px; text-transform:uppercase; letter-spacing:.8px; }
+  .dbgstrip .v { font-family:var(--mono); font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tabs.dbgtabs-wide { display:none; } /* guess: the dropdown replaces the long tab row on small screens only; see media query */
+  @media (min-width:900px) { .tabs.dbgtabs-wide { display:flex; } }
+  @media (max-width:700px) { .top .in { flex-wrap:wrap; gap:8px; } .g2 { grid-template-columns:1fr; } .hero h1 { font-size:24px; } }
   footer { color:var(--muted); font-size:12.5px; border-top:1px solid var(--line); margin-top:40px; padding-top:16px; }
 </style>
 </head>
 <body>
 <header class="top"><div class="in">
   <div class="brand">Krnl11<span>*</span></div>
-  <nav><a href="#state">Boot state</a><a href="#setup">Setup</a><a href="#run">Run</a><a href="#screen">Screen</a><a href="phone.html" target="_blank" rel="noopener">Phone view ↗</a><a href="#serial">Serial</a><a href="#shell">Shell</a><a href="#debug">Debug</a><a href="#console">Backdoor</a><a href="https://github.com/a-user-of-python/fakedevice">Source</a></nav>
+  <nav class="ddnav" id="mainnav">
+    <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Overview</button><div class="ddmenu">
+      <a href="#state">Boot state<small>Where the boot stands</small></a><a href="#timeline">Boot timeline<small>Stamped events</small></a></div></div>
+    <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Run</button><div class="ddmenu">
+      <a href="#setup">Setup<small>Translator pack and kernel</small></a><a href="#run">Controls<small>Boot, pause, step</small></a><a href="#screen">Screen<small>828 &times; 1792 display</small></a><a href="phone.html" target="_blank" rel="noopener">Phone view &#8599;<small>Large display, opens in a new tab</small></a></div></div>
+    <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Consoles</button><div class="ddmenu">
+      <a href="#serial">Serial (UART)</a><a href="#shell">Shell terminal</a><a href="#console">Backdoor console</a></div></div>
+    <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Debug</button><div class="ddmenu" id="dbgmenu">
+      <a href="#debug" data-goto="status">Status</a><a href="#debug" data-goto="cpu">CPU</a><a href="#debug" data-goto="regs">Registers</a><a href="#debug" data-goto="exc">Exceptions &amp; IRQs</a><a href="#debug" data-goto="mem">Memory</a><hr><a href="#debug" data-goto="env">Environment &amp; browser</a><a href="#debug" data-goto="events">Events</a></div></div>
+    <a class="plain" href="https://github.com/a-user-of-python/fakedevice">Source &#8599;</a>
+  </nav>
   <div style="flex:1"></div>
   <span class="pill" id="runpill">idle</span>
 </div></header>
@@ -232,8 +280,19 @@
 
 <h2 id="debug">Debug</h2>
 <div class="card debugcard">
-  <div class="tabs" id="dbgtabs">
-    <button data-t="status" class="on">Status</button><button data-t="cpu">CPU</button><button data-t="regs">Registers</button><button data-t="sys">Sysregs</button><button data-t="exc">Exceptions &amp; IRQs</button><button data-t="trace">Trace &amp; breakpoints</button><button data-t="mem">Memory</button><button data-t="ram">RAM</button><button data-t="storage">Storage</button><button data-t="iop">Processors &amp; mailbox</button><button data-t="dev">MMIO / devices</button><button data-t="adt">Device tree</button><button data-t="events">Events</button><button data-t="log">Machine log</button>
+  <div class="dbgbar"><label class="small" for="dbgsel">Panel</label>
+    <select class="dbgsel" id="dbgsel" aria-label="Debug panel"></select>
+    <span class="small">Pick a panel here or from the tabs below.</span></div>
+  <div class="dbgstrip" id="dbgstrip">
+    <div><div class="k">State</div><div class="v" id="ds_state">—</div></div>
+    <div><div class="k">PC</div><div class="v" id="ds_pc">—</div></div>
+    <div><div class="k">Instructions</div><div class="v" id="ds_ic">—</div></div>
+    <div><div class="k">Speed</div><div class="v" id="ds_ips">—</div></div>
+    <div><div class="k">Engine</div><div class="v" id="ds_eng">—</div></div>
+    <div><div class="k">Panic</div><div class="v" id="ds_panic">—</div></div>
+  </div>
+  <div class="tabs dbgtabs-wide" id="dbgtabs">
+    <button data-t="status" class="on">Status</button><button data-t="cpu">CPU</button><button data-t="regs">Registers</button><button data-t="sys">Sysregs</button><button data-t="exc">Exceptions &amp; IRQs</button><button data-t="trace">Trace &amp; breakpoints</button><button data-t="mem">Memory</button><button data-t="ram">RAM</button><button data-t="storage">Storage</button><button data-t="iop">Processors &amp; mailbox</button><button data-t="dev">MMIO / devices</button><button data-t="adt">Device tree</button><button data-t="env">Environment</button><button data-t="events">Events</button><button data-t="log">Machine log</button>
   </div>
   <pre id="status" data-p="status">No machine yet. Run the self-test or boot the kernel.</pre>
   <div class="panel" id="dbgcpu" data-p="cpu" hidden>—</div>
@@ -267,6 +326,7 @@
   <div class="panel" id="dbgiop" data-p="iop" hidden>—</div>
   <pre id="dbgdev" data-p="dev" hidden>—</pre>
   <div class="panel" id="dbgadt" data-p="adt" hidden>Load the translator pack to browse the device tree.</div>
+  <div class="panel" id="dbgenv" data-p="env" hidden>—</div>
   <div class="panel" id="dbgevents" data-p="events" hidden>
     <div class="row" style="margin-top:0">
       <button id="evdown" class="secondary small">Download debug log</button>
@@ -6971,6 +7031,50 @@ document.getElementById('snapfile').addEventListener('change', function () {
 renderSnapCore();
 autoAcquire();
 
+</script>
+<script>
+/* UI redesign v2: dropdown nav, debug panel selector, live strip, environment panel. Pure additions: reads existing ids only. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var dds = document.querySelectorAll('.dd');
+  function closeAll(except) { dds.forEach(function (d) { if (d !== except) { d.classList.remove('open'); d.firstElementChild.setAttribute('aria-expanded', 'false'); } }); }
+  dds.forEach(function (d) {
+    d.firstElementChild.addEventListener('click', function (e) { e.stopPropagation(); var o = !d.classList.contains('open'); closeAll(d); d.classList.toggle('open', o); this.setAttribute('aria-expanded', String(o)); });
+  });
+  document.addEventListener('click', function () { closeAll(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAll(); });
+  function pickTab(t) { var b = document.querySelector('#dbgtabs [data-t="' + t + '"]'); if (b) b.click(); var s = $('dbgsel'); if (s) s.value = t; }
+  $('dbgmenu').addEventListener('click', function (e) { var t = e.target.closest && e.target.closest('[data-goto]'); if (t) { pickTab(t.getAttribute('data-goto')); closeAll(); } });
+  var sel = $('dbgsel');
+  Array.prototype.forEach.call(document.querySelectorAll('#dbgtabs button'), function (b) {
+    var o = document.createElement('option'); o.value = b.getAttribute('data-t'); o.textContent = b.textContent; sel.appendChild(o);
+  });
+  sel.addEventListener('change', function () { pickTab(sel.value); });
+  $('dbgtabs').addEventListener('click', function (e) { var t = e.target.getAttribute && e.target.getAttribute('data-t'); if (t) sel.value = t; });
+  // live strip: mirror the Run card's stat tiles (no extra work in the machine loop)
+  var map = { ds_state: 's_state', ds_pc: 's_pc', ds_ic: 's_ic', ds_ips: 's_ips', ds_eng: 's_eng', ds_panic: 's_panic' };
+  var t0 = performance.now(), errs = [];
+  window.addEventListener('error', function (e) { errs.push(new Date().toISOString().slice(11, 19) + ' ' + e.message); errs = errs.slice(-20); });
+  function env() {
+    var n = navigator, m = performance.memory, rows = [
+      ['Page uptime', Math.round((performance.now() - t0) / 1000) + ' s'],
+      ['WebAssembly', typeof WebAssembly === 'object' ? 'yes (SIMD/threads not probed)' : 'NO'],
+      ['Logical CPUs', n.hardwareConcurrency || '?'],
+      ['Device memory (hint)', n.deviceMemory ? n.deviceMemory + ' GB' : 'n/a'],
+      ['JS heap', m ? (m.usedJSHeapSize / 1048576).toFixed(0) + ' / ' + (m.jsHeapSizeLimit / 1048576).toFixed(0) + ' MB' : 'n/a (non-Chromium)'],
+      ['Viewport', innerWidth + ' x ' + innerHeight + ' @' + devicePixelRatio + 'x'],
+      ['Cross-origin isolated', String(window.crossOriginIsolated)],
+      ['Online', String(n.onLine)],
+      ['User agent', n.userAgent]];
+    var s = '<h4>Browser &amp; host</h4><table class="dbg">' + rows.map(function (r) { return '<tr><td class="k">' + r[0] + '</td><td></td><td>' + String(r[1]).replace(/</g, '&lt;') + '</td></tr>'; }).join('') + '</table>';
+    s += '<h4>Page errors (last 20)</h4><pre style="max-height:200px">' + (errs.join('\n') || 'none').replace(/</g, '&lt;') + '</pre>';
+    $('dbgenv').innerHTML = s;
+  }
+  setInterval(function () {
+    for (var k in map) { var a = $(k), b = $(map[k]); if (a && b && a.textContent !== b.textContent) a.textContent = b.textContent; }
+    var e = $('dbgenv'); if (e && !e.hidden) env();
+  }, 500);
+})();
 </script>
 </body>
 </html>

@@ -90,7 +90,7 @@ globalThis.fetch = async (url) => {
 };
 
 /* ---------------- load the page ---------------- */
-for (let i = 0; i < scripts.length; i++) vm.runInThisContext(scripts[i], { filename: 'page-script-' + (i + 1) + '.js' });
+for (let i = 0; i < scripts.length; i++) { if (scripts[i].startsWith('\n/* UI redesign')) continue; vm.runInThisContext(scripts[i], { filename: 'page-script-' + (i + 1) + '.js' }); } // UI-only block needs a real DOM
 const evl = (code) => vm.runInThisContext(code);
 const el = (id) => globalThis.document.getElementById(id);
 
