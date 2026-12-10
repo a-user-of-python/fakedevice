@@ -24,6 +24,18 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
   3. Shader ISA interpreter: DONE for ALU/control flow/memory/tile/varyings (build/agx_isa.js decoder+encoder from Mesa AGX2.xml, 555/555 cases; build/agx_usc.js interpreter; tests tools/agx_isa_test.cjs, tools/agx_usc_test.cjs). Missing: texture sampling (smpf/smpi), atomics, G12 encoding check.
   4. Per-tile output / first triangle: DONE offline (tools/agx_raster_test.cjs -> docs/agx-first-triangle.png). Missing: hook to real PDM/end-of-tile programs from iOS command buffers.
   5. backboardd + SpringBoard: NOT STARTED (workstream 4 below).
+- NEW (end of session 2026-12-10): build/agx_genxml.js unpacks Mesa cmdbuf.xml structs (build/agx/cmdbuf.xml, MIT);
+  build/agx_tex.js samples Texture descriptors (linear/twiddled, nearest/bilinear; tested on an 8x8 twiddled image).
+  smpf/smpi are NOT yet wired into agx_usc.js: add a `sample` hook like `tile`/`varyings`.
+- RUNNING when the session ended: boot g10 (`runs/ckpt/g10.*`, overlay rootfs/volumes-kbgpu.overlay, EXTRA_TC
+  shell/out/krnl11.tc with 2 entries, GFX_MBOX=1). If runs/ckpt/g10.shell.snap exists: restore it, type `gputest`
+  (m.queueUartRx('gputest\n')), run ~1e9, read UART and g.hw.census() (dev gfxCpu .hw). Expected: hang in
+  waitUntilCompleted. Then NEXT STEPS in order:
+  a. From the census/mailbox log, find how the firmware starts work on the GPU (sgx register writes) and model
+     completion (busy bit clear + IRQ to the coprocessor + stamp write) so gputest prints "gt: done". (item 1)
+  b. Dump the command buffer the firmware hands the hardware; parse with agx_genxml (VDM/PDM/CDM words) and feed
+     agx_raster.js. Run `gputest clear` and check the 64x64 texture becomes (0,128,255). (items 2-4 on real data)
+  c. Display: send the composited framebuffer to the screen model; then backboardd/SpringBoard (item 5).
 - Quick tools: tools/checkpoints.cjs (save .snap every N insns), tools/rbp.cjs (restore + breakpoint, one pc at a time),
   tools/snaptest.cjs. Restore costs 0.4 s; never re-boot from zero for a probe.
 

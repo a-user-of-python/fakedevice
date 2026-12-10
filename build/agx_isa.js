@@ -214,4 +214,4 @@ function encode(name, f = {}) {
   const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = Number((x >> BigInt(8 * i)) & 0xffn); return b;
 }
 
-module.exports = { isa, decode, disasm, fmtOperand, Bits, readBits, encode, encodeOperand };
+module.exports = { isa, decode, disasm, fmtOperand, Bits, readBits, encode, encodeOperand, parseXml };
