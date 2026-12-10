@@ -27,3 +27,12 @@ Findings (shell snapshot at 3.97e9, entitlement-signed shell, kb overlay):
   --launchd_boot). Open question: which argv launchd gives it and which file it expects (likely a panel/FDR file we do not provide).
 - Stderr is not captured (no write to fd 2 seen), so the path itself is unconfirmed.
 - backboardd/SpringBoard/configd are not exec'd through 8.77e9. The other thread corrected their earlier "respawn" claim (stat/open only).
+
+## Update: backboardd does start once the GPU wall is fixed (main 63249f2+)
+- posix_spawn log from the 5.7e9 snapshot on current main: backboardd exec'd at ic 8.90e9, 1.296e10, 1.711e10 (about every 4.1e9 insns); SpringBoard never.
+- Before 63249f2 the kernel spun in AGXFirmware::handleChannelErrorEvent (pc 0xfffffff009325b78) from ~8.3e9, which starved launchd (tools/bbd_sample.cjs).
+- Caveat: in tools logs the ASID printed with a spawn is the caller (xpcproxy), not the new process. The exec'd backboardd runs under a new ASID (0x7c in the 8.9e9 run).
+- That instance does NOT crash: no exit/abort/pthread_kill, no fatal exception, and it keeps showing sporadic activity (bbd_asid.cjs) through 9.85e9, mostly
+  blocked. So the later spawns at 1.296e10/1.711e10 are either launchd restarts after a kill/timeout or the kernel killing it later; not yet determined.
+- Next: identify what the live backboardd blocks on (mach_msg wait target / its pending services: com.apple.iohideventsystem, CARenderServer, backlightd) and
+  what ends it before 1.296e10 (launchd check-in timeout? watchdog?). Tools: bbd_asid.cjs, bbd_exc.cjs (VBAR+0x400 hook; set FROM/ALL).
