@@ -102,3 +102,13 @@ at each skip. None changed the result, because **this checkout without rootfs ov
 ("AGXArmFirmwareMapper accelerator handle timed out", idle-skip 7.7e9 at 1.5e9 insns): WFI idle-skips burn the 20 s virtual deadline.
 The shell-reaching GFX_MBOX boot needs the full overlay set (HANDOFF-V7 Appendix A), which this thread has not rebuilt, so POLLSKIP+GPU
 cannot be validated here and nothing was changed.
+
+## Real boot with all assets (2026-12-10, GFX_MBOX=1, kbgpu overlay, tools/shellrun.cjs, 5e6-instruction slices)
+Baseline: shell prompt at 3,970,469,207 in 64.7 s wall (61 MIPS overall; ~100 MIPS to 1.5e9, ~40-60 later), UART md5 860001d0af14.
+**Boot results depend on the run-slice size** (the coproc.js time slicing runs per m.run call): with 1e6/2e6-instruction slices the same boot
+panics in the AGX accelerator-handle wait, with 5e6 (tools/checkpoints.cjs) it reaches the shell. Always compare at one slice size.
+- KJIT=1: same shell icount and UART hash, but 93 s wall (slower than interpreter).
+- POLLSKIP with GFX_MBOX=1 (chunks 2e4, 2e5, 1e6; also with the coprocessor given its share of the skipped time and the AP slice ended at each skip):
+  every variant panics in the AGX accelerator-handle wait or is far slower. Cause: a skip moves virtual time (the 20 s mapper deadline)
+  forward without the other kernel thread getting instructions to finish, on one CPU. Not fixable inside the skip; abandoned.
+- Late boot is flat: PC sampling at 2e9/3e9/3.6e9 shows no hot page over 7% (userland dyld/libs); the only hot pages are the poll loop near 1e9.
