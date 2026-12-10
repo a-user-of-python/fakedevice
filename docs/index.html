@@ -90,7 +90,7 @@
   /* ===== UI redesign v2 (design guesses are marked "guess") ===== */
   :root { --panel:#11151d; --panel2:#171c27; --line:#232a38; --radius:14px; --shadow:0 8px 28px rgba(0,0,0,.35); }
   body { background:radial-gradient(1200px 500px at 50% -120px, #14213a 0%, var(--bg) 60%) no-repeat, var(--bg); } /* guess: subtle top glow */
-  html { scroll-behavior:smooth; scroll-padding-top:70px; }
+  html { scroll-behavior:smooth; scroll-padding-top:96px; }
   .card { border-radius:var(--radius); box-shadow:0 1px 0 rgba(255,255,255,.03) inset; }
   .card.stage { transition:transform .15s, border-color .15s; }
   .card.stage:hover { transform:translateY(-2px); border-color:#34415a; }
@@ -262,6 +262,11 @@
   #bpsplit:fullscreen .bpdebughost .debugcard { margin:0; }
   #bpsplit:fullscreen .bpctl { display:flex; }
   @media (max-aspect-ratio:1/1) { #bpsplit:fullscreen { flex-direction:column; } #bpsplit:fullscreen .bpphone { height:56vh; } #bpsplit:fullscreen .bpwrap canvas { height:54vh; } #bpsplit:fullscreen .bpdebughost { flex:1; } }
+
+  .docpane .man-h { margin:22px 0 8px; font-weight:600; } .docpane h3.man-h { font-size:17px; } .docpane h4.man-h { font-size:14px; }
+  .man-toc { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 4px; } .man-toc a { background:var(--fill); color:var(--text); text-decoration:none; font-size:12.5px; padding:4px 11px; border-radius:999px; }
+  .man-body { max-width:900px; } .man-body p, .man-body li { color:var(--text); } .man-body ul, .man-body ol { padding-left:22px; } .man-body table { margin:8px 0 14px; }
+  .man-note { background:var(--panel2); border-radius:10px; padding:9px 12px; color:var(--muted); }
   /* compact density + hidden sections */
   :root[data-density=compact] body { font-size:13px; } :root[data-density=compact] main { padding-top:10px; }
   :root[data-density=compact] h2 { margin:16px 0 6px; } :root[data-density=compact] .card { padding:8px 10px; }
@@ -279,13 +284,15 @@
   <div class="brand">Krnl11<span>*</span></div>
   <nav class="ddnav" id="mainnav">
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Overview</button><div class="ddmenu">
-      <a href="#state">Boot state<small>Where the boot stands</small></a><a href="#timeline">Boot timeline<small>Stamped events</small></a></div></div>
+      <a href="#timeline">Boot timeline<small>Stamped events</small></a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Run</button><div class="ddmenu">
       <a href="#setup">Setup<small>Translator pack and kernel</small></a><a href="#run">Controls<small>Boot, pause, step</small></a><a href="#screen">Screen<small>828 &times; 1792 display</small></a><a href="#screen" data-screen="large">Large phone view<small>Tab inside the Screen section</small></a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Consoles</button><div class="ddmenu">
       <a href="#serial">Serial (UART)</a><a href="#shell">Shell terminal</a><a href="#console">Backdoor console</a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Debug</button><div class="ddmenu" id="dbgmenu">
       <a href="#debug" data-goto="status">Status</a><a href="#debug" data-goto="cpu">CPU</a><a href="#debug" data-goto="regs">Registers</a><a href="#debug" data-goto="exc">Exceptions &amp; IRQs</a><a href="#debug" data-goto="mem">Memory</a><hr><a href="#debug" data-goto="env">Environment &amp; browser</a><a href="#debug" data-goto="events">Events</a></div></div>
+    <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Docs</button><div class="ddmenu">
+      <a href="#docs" data-doc="manual">Manual<small>Full user manual</small></a><a href="#docs" data-doc="milestones">Milestones<small>Project history</small></a><a href="#docs" data-doc="state">Boot state<small>Where the boot stands</small></a></div></div>
     <div class="dd view"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">View</button><div class="ddmenu" id="viewmenu" onclick="event.stopPropagation()"></div></div>
     <a class="plain" href="https://github.com/a-user-of-python/fakedevice">Source &#8599;</a>
   </nav>
@@ -302,28 +309,6 @@
   emulated hardware (interrupt controller, power manager, storage processor, NVMe, AES, SMC, SEP mailbox),
   the same handoffs a real iPhone makes.</p>
 </section>
-
-<h2 id="state">Where the boot stands</h2>
-<div class="grid g5">
-  <div class="card stage"><div class="st done">DONE</div><h3>Kernel boot</h3><p>XNU initializes fully and starts pid 1.</p></div>
-  <div class="card stage"><div class="st done">DONE</div><h3>Storage</h3><p>The emulator is the ANS2 storage processor; real NVMe queues serve the 14.8 root image.</p></div>
-  <div class="card stage"><div class="st done">DONE</div><h3>Root filesystem</h3><p>APFS mounts the System volume (disk0s1s1); copy-on-write overlay keeps the image pristine.</p></div>
-  <div class="card stage"><div class="st done">DONE</div><h3>Secure Enclave boot</h3><p>The SEP boot ROM model verifies a personalized firmware image, sepOS reports "alive", and the control, IOMMU and keystore channels work.</p></div>
-  <div class="card stage"><div class="st now">IN PROGRESS</div><h3>Keystore → keybag</h3><p>All volumes mount and the FIPS self-test passes; the keystore talks to the SEP model. Next wall: the system keybag (MKB_INIT).</p></div>
-  <div class="card stage"><div class="st todo">NEXT</div><h3>SpringBoard</h3><p>Daemons, then display, GPU and touch models, then the home screen.</p></div>
-</div>
-
-<h2>Milestones</h2>
-<div class="card"><ul class="tl">
-<li><b class="d">Dec 1</b> Full kernel boot: the kernel finishes starting and hands over to launchd.</li>
-<li><b class="d">Dec 4</b> Copy-on-write disk overlay passes host tests — writes land in the overlay, the genuine image stays untouched.</li>
-<li><b class="d">Dec 6</b> Write mission closed: a second boot adopts the first boot's writes; image byte-identical afterwards.</li>
-<li><b class="d">Dec 7</b> SEP manager starts and registers. Headless Node harness rebuilt: AES engine model (self-test + FIFO), GUID partition table on the NVMe namespace, MDTS fix — the kernel finds <code>disk0s1s1</code>, mounts the System volume and execs launchd, which loads the dyld shared cache.</li>
-<li><b class="d">Dec 7</b> Found a JIT cache-coherency bug behind launchd's SIGILL: a refilled code page kept running a stale compiled block. Fixed.</li>
-<li><b class="d">Dec 8</b> Rust/WebAssembly CPU core: about 88 million instructions a second on the kernel, checked in lockstep against the JavaScript core.</li>
-<li><b class="d">Dec 8</b> Userspace bring-up: gethostuuid answered from the chip ID, a sign-extension bug in LDRSB/LDRSH fixed in both cores, and the Data, Baseband, Update and Hardware volumes mount.</li>
-<li><b class="d">Dec 8</b> The Secure Enclave boots: firmware verified by the boot ROM model, sepOS reports alive, the control channel and the SEP's IOMMU are modelled, and the keystore gets its replies. The FIPS self-test passes. Next: the system keybag.</li>
-</ul></div>
 
 <h2 id="setup">Setup — translator pack &amp; kernel</h2>
 <div class="grid g2">
@@ -542,6 +527,76 @@ kernel sees); peekp/pokep touch raw physical memory.</pre>
 <code>watchlog</code> · <code>step [n]</code> · <code>run [n]</code> ·
 <code>patch &lt;addr&gt; &lt;instruction-word&gt;</code> · <code>mmio</code> ·
 <code>uartin &lt;text&gt;</code> · <code>lastpc</code>. The machine is also <code>window.fakedevice</code> in the JS console.</p>
+</div>
+
+<h2 id="docs">Documentation</h2>
+<div class="card">
+  <div class="tabs" id="doctabs" role="tablist"><button data-dt="manual" class="on">Manual</button><button data-dt="milestones">Milestones</button><button data-dt="state">Boot state</button></div>
+  <div id="doc_manual" class="docpane"><!--MANUAL:START-->
+<div class="man-toc"><a href="#man-1-getting-started" data-doc="manual">Getting started</a><a href="#man-2-the-page-at-a-glance" data-doc="manual">The page at a glance</a><a href="#man-3-controls" data-doc="manual">Controls</a><a href="#man-4-screen-and-phone-view" data-doc="manual">Screen and phone view</a><a href="#man-5-debug-reference" data-doc="manual">Debug reference</a><a href="#man-6-backdoor-console" data-doc="manual">Backdoor console</a><a href="#man-7-the-view-menu" data-doc="manual">The View menu</a><a href="#man-8-exporting-and-comparing-state" data-doc="manual">Exporting and comparing state</a><a href="#man-9-development-and-verification" data-doc="manual">Development and verification</a><a href="#man-10-troubleshooting" data-doc="manual">Troubleshooting</a></div>
+<div class="man-body">
+<p>Krnl11* runs Apple's real iOS 14.8 kernel on a fake iPhone 11 (t8030 / A13) entirely inside a browser tab. This manual covers the website at <code>docs/index.html</code> (live at https://a-user-of-python.github.io/fakedevice/). It is also shown inside the page under <b>Docs → Manual</b>; both are generated from this file.</p>
+<h3 id="man-1-getting-started" class="man-h">1. Getting started</h3>
+<ol><li><b>Open the page.</b> The translator pack (the whole machine as data) loads automatically. The <i>Pack</i> line in <i>Setup</i> shows its status.</li><li><b>Provide the kernel.</b> Apple's servers do not let pages read inside the IPSW, so download the iOS 14.8 iPhone 11 IPSW once from the link in <i>Setup</i> and drop it on the page. The page unzips it, unwraps the IM4P, decodes LZFSE (Apple's decoder, as WebAssembly) and checks the SHA-256 before use. Nothing leaves your device. A bare <code>kernelcache.release</code> or <code>kernelcache.raw</code> also works.</li><li><b>Press Boot.</b> <i>Run → Boot the kernel</i>. The state, instruction count and speed update live in the status bar under the top navigation.</li><li><b>Watch it.</b> Use <i>Serial output</i> for the kernel log, <i>Boot timeline</i> for stamped stages and <i>Debug</i> for everything else.</li></ol>
+<p>The kernel, root filesystem and SEP firmware are Apple's and are never hosted by this project.</p>
+<p class="man-note">No kernel yet? Press <b>CPU self-test</b>. It runs a tiny built-in ARM64 program with no files, which is also a quick way to try every debug panel.</p>
+<h3 id="man-2-the-page-at-a-glance" class="man-h">2. The page at a glance</h3>
+<table class="dbg"><tr><th>Area</th><th>What it is</th></tr><tr><td>Top bar</td><td>Dropdown menus: Overview, Run, Consoles, Debug, Docs, View, and the source link.</td></tr><tr><td>Live status bar</td><td>Always-visible strip: state, boot stage, instructions, speed now, average and peak speed, PC, exception level, exceptions and IRQs, UART bytes, JIT, panic. Panic turns red. Hide it from the View menu.</td></tr><tr><td>Setup</td><td>Translator pack and kernel loading.</td></tr><tr><td>Run</td><td>Boot, pause, resume, reset, self-test, step, instruction cap, engine switches and 16 live stat tiles.</td></tr><tr><td>Boot timeline</td><td>Stages stamped by the page as they happen.</td></tr><tr><td>Screen</td><td>The 828 × 1792 display, with a <i>Compact</i> tab and a <i>Large phone view</i> tab.</td></tr><tr><td>Serial output, Shell terminal</td><td>The fake phone's UART and the root shell on it.</td></tr><tr><td>Debug</td><td>Every debug panel, listed in section 5.</td></tr><tr><td>Backdoor console</td><td>Command line into the machine, listed in section 6.</td></tr><tr><td>Docs</td><td>This manual, milestones and boot state.</td></tr></table>
+<h3 id="man-3-controls" class="man-h">3. Controls</h3>
+<ul><li><b>Boot the kernel</b>, <b>Pause</b>, <b>Resume</b>, <b>Reset</b>: lifecycle of the machine.</li><li><b>Step 1 / Step N</b> and <b>Stop at instruction</b>: work while paused. The cap is an instruction count such as <code>500M</code>.</li><li><b>Fast engine (WebAssembly)</b>: the Rust core compiled to WebAssembly. Roughly 85 to 95 million instructions per second on a modern machine. Turn it off to use the JavaScript engine.</li><li><b>JIT (JavaScript engine only)</b>: compiles hot blocks. Only the JavaScript engine exposes per-block data, snapshots, execution-time traces and breakpoints.</li><li><b>Snapshot / state</b>: save and load the whole machine (JavaScript engine only; files can be large).</li></ul>
+<h4 id="man-keyboard-and-typing" class="man-h">Keyboard and typing</h4>
+<p>Click the serial box or shell terminal and type: keystrokes go straight to the fake phone's serial console (Enter, Backspace, Tab, Ctrl+C, Ctrl+D, Ctrl+Z and paste). The text field under the serial box does the same for longer lines.</p>
+<h3 id="man-4-screen-and-phone-view" class="man-h">4. Screen and phone view</h3>
+<p>The kernel's own video console draws into a real framebuffer (828 × 1792, 32 bits per pixel at physical <code>0x9_0000_0000</code>). The page copies that memory onto a canvas a few times a second. There is no GPU renderer in the browser build yet, so SpringBoard cannot draw here.</p>
+<ul><li><b>Compact</b> tab: small preview with the pixel count.</li><li><b>Large phone view</b> tab: the display at full size beside live state, instructions, speed and pixels drawn.</li><li><b>Full screen</b>: phone only, with an optional translucent debug overlay (state, instructions, speed, PC, last UART lines, panic, GPU summary).</li><li><b>Full screen with debug</b>: phone on the far left at its true aspect ratio, sized to the screen height, with the whole Debug card on the right. On a portrait phone the two stack. Press Esc or <i>Exit full screen</i> to return.</li><li><b>Hardware buttons</b> (Mute, Vol +, Vol −, Power, Home) are drawn beside the phone but disabled: the emulator has no button, GPIO, HID or SMC-event model yet, so a press has nowhere to go. Hover a button for the reason.</li></ul>
+<h3 id="man-5-debug-reference" class="man-h">5. Debug reference</h3>
+<p>Pick a panel from the tab strip or the <i>Panel</i> drop-down (the drop-down is the only picker on small screens). The tiles above the tabs show every live number at once.</p>
+<table class="dbg"><tr><th>Panel</th><th>What it shows</th></tr><tr><td>Status</td><td>One-line machine status, stop reason and any panic text.</td></tr><tr><td>Overview</td><td>Execution, CPU, I/O, memory and host tables, a filtered live event list, and <b>Copy / Download state JSON</b>.</td></tr><tr><td>Performance</td><td>MMU and TLB counters with hit rate, JIT counters, throughput trend, hottest compiled blocks (JavaScript engine).</td></tr><tr><td>Memory map</td><td>Physical address map from the translator pack, the framebuffer and attached devices.</td></tr><tr><td>CPU</td><td>Chip, core, engine mode, exception level, DAIF, JIT summary.</td></tr><tr><td>Registers</td><td>x0 to x30, SP, PC, NZCV.</td></tr><tr><td>Sysregs</td><td>System registers the guest has touched.</td></tr><tr><td>Exceptions &amp; IRQs</td><td>Exception and interrupt counters, last exception, undefined instructions, IRQs by number.</td></tr><tr><td>Trace &amp; breakpoints</td><td>PC ring, execution-time trace, breakpoints and watchpoints (JavaScript engine).</td></tr><tr><td>Memory</td><td>Hex viewer through the page tables and raw physical memory.</td></tr><tr><td>RAM</td><td>Backing pages, MMU counters.</td></tr><tr><td>Storage</td><td>NVMe queues, commands, overlay writes, volumes.</td></tr><tr><td>Processors &amp; mailbox</td><td>RTKit coprocessors (ANS, SIO, PMP, SMC, SEP, GFX): handshake state, messages in and out.</td></tr><tr><td>MMIO / devices</td><td>Modelled devices and the hottest unmodelled registers.</td></tr><tr><td>Device tree</td><td>Browse the pack's device tree.</td></tr><tr><td>Environment</td><td>Browser and host facts, page errors.</td></tr><tr><td>Events</td><td>Timestamped event log with <b>Download debug log</b>.</td></tr><tr><td>Machine log</td><td>Raw boot-chain and device log lines.</td></tr><tr><td>Kernel log</td><td>Searchable UART log: text or regex, errors-and-panics filter, highlighting, and a decoded panic card (message, CPU, caller, following lines).</td></tr><tr><td>PC &amp; disassembly</td><td>Disassembly around the PC, frame-pointer backtrace and symbol labels.</td></tr><tr><td>Watch &amp; reg diff</td><td>Live watch list (changes highlighted) and the registers changed since the previous pause.</td></tr><tr><td>Devices &amp; IRQs</td><td>Unmodelled-MMIO heatmap with stuck-poll detection, mailbox logs of every coprocessor, exception counts and per-second graph.</td></tr><tr><td>Milestones</td><td>Stages seen with instruction counts, compared with known-good values.</td></tr><tr><td>Compare states</td><td>Load two exported state files and see only what differs.</td></tr><tr><td>GPU</td><td>GFX mailbox traffic rate and graph, RTKit handshake, framebuffer updates per second, GPU errors in the log.</td></tr></table>
+<h4 id="man-symbols" class="man-h">Symbols</h4>
+<p>The kernelcache symbol table is not in this repository. In <i>PC &amp; disassembly</i> paste lines such as <code>0xfffffff007123456 _panic</code> (nm output also works) and press <i>Save labels</i>. They are stored in your browser and used for the PC, backtrace, panic caller and exceptions.</p>
+<h4 id="man-known-good-milestones" class="man-h">Known-good milestones</h4>
+<table class="dbg"><tr><th>Milestone</th><th>Instruction count</th></tr><tr><td>Shell prompt <code>krnl11#</code>, GFX mailbox on</td><td>3,970,469,207</td></tr><tr><td>Shell prompt <code>krnl11#</code>, GFX mailbox off</td><td>4,045,469,234</td></tr></table>
+<p>No earlier stage has a recorded reference value, so none is shown.</p>
+<h4 id="man-what-the-browser-cannot-see" class="man-h">What the browser cannot see</h4>
+<ul><li><b>Userspace syscalls and process spawns.</b> The emulator observes instructions, exceptions and device accesses, not what userspace means by them. Read the kernel log instead.</li><li><b>GPU internals.</b> The browser build has no GPU renderer and does not run the GFX firmware core (it runs only in the Node harness). Draw, compute and blit counts, busy time and clock speed read "not available".</li><li><b>Modelled-device register traffic.</b> Only MMIO that no device model claims is counted in the heatmap.</li></ul>
+<h3 id="man-6-backdoor-console" class="man-h">6. Backdoor console</h3>
+<p>Type <code>help</code> in the console. All numbers are hex. The machine is also <code>window.fakedevice</code> in the browser's JavaScript console.</p>
+<table class="dbg"><tr><th>Command</th><th>Effect</th></tr><tr><td><code>status</code>, <code>regs</code>, <code>sysregs</code></td><td>Print machine state.</td></tr><tr><td><code>peek &lt;addr&gt; [len]</code>, <code>peekp &lt;addr&gt; [len]</code></td><td>Read memory through the page tables or raw physical.</td></tr><tr><td><code>poke &lt;addr&gt; &lt;hex&gt;</code>, <code>pokep &lt;addr&gt; &lt;hex&gt;</code></td><td>Write memory.</td></tr><tr><td><code>setreg &lt;x0..x30|sp|pc&gt; &lt;value&gt;</code></td><td>Set a register.</td></tr><tr><td><code>bp &lt;addr&gt;</code>, <code>bplist</code>, <code>bpclear</code></td><td>Breakpoints.</td></tr><tr><td><code>watch &lt;lo&gt; &lt;hi&gt;</code>, <code>watchlog</code></td><td>Write watchpoints.</td></tr><tr><td><code>step [n]</code>, <code>run [n]</code></td><td>Advance the machine.</td></tr><tr><td><code>patch &lt;addr&gt; &lt;insn&gt;</code></td><td>Overwrite one instruction word.</td></tr><tr><td><code>mmio</code>, <code>lastpc</code>, <code>uartin &lt;text&gt;</code></td><td>Unmodelled MMIO, last PC, type into the serial port.</td></tr></table>
+<h3 id="man-7-the-view-menu" class="man-h">7. The View menu</h3>
+<ul><li><b>Theme</b>: Auto follows your device, or force Dark or Light.</li><li><b>Density</b>: Comfortable or Compact (hides intro text, tightens spacing).</li><li><b>Show</b>: switch any page section, and the live status bar, on or off. <i>Show all</i> and <i>Debug only</i> are presets.</li></ul>
+<p>Choices are remembered in your browser. Using a menu link to a hidden section shows it again.</p>
+<h3 id="man-8-exporting-and-comparing-state" class="man-h">8. Exporting and comparing state</h3>
+<p><i>Debug → Overview → Download state JSON</i> saves registers, PC and SP, MMU and JIT counters, all live tiles, the last 300 events and the end of the UART output. <i>Copy state JSON</i> puts the same on the clipboard. <i>Debug → Compare states</i> loads two such files and lists only the fields that differ, which is the quickest way to compare two boots or two engines.</p>
+<h3 id="man-9-development-and-verification" class="man-h">9. Development and verification</h3>
+<ul><li><code>node build/verify_site.mjs</code> loads the page's scripts headlessly, runs the self-test and exercises every debug renderer. Pass a kernelcache path as the second argument to also boot it.</li><li><code>node build/build_site.mjs</code> regenerates the emulator core inside <code>docs/index.html</code> from the <code>build/</code> sources.</li><li>This manual lives in <code>docs/MANUAL.md</code>. Run <code>node build/build_manual.mjs</code> to refresh the copy shown in the page after editing it.</li><li>Project state and history: <code>HANDOFF-V7.md</code>, <code>build/STAGE5-LOG.md</code>, <code>build/GFX-HANDSHAKE.md</code>, <code>build/PACK.md</code>.</li></ul>
+<h3 id="man-10-troubleshooting" class="man-h">10. Troubleshooting</h3>
+<table class="dbg"><tr><th>Symptom</th><th>Likely cause</th></tr><tr><td><i>Pack</i> line says loading forever</td><td>The page was opened from <code>file://</code>. Serve it over HTTP (for example <code>python3 -m http.server -d docs</code>).</td></tr><tr><td>Boot button disabled</td><td>No kernel loaded yet. Drop the IPSW or a kernelcache file.</td></tr><tr><td>Speed stuck near zero</td><td>Machine is paused or halted; check the State tile and <i>Status</i> panel.</td></tr><tr><td>Trace, snapshots or breakpoints unavailable</td><td>You are on the WebAssembly engine. Untick <i>Fast engine</i>.</td></tr><tr><td>Stuck-poll warning in <i>Devices &amp; IRQs</i></td><td>The guest is spinning on hardware no device model implements; note the register address.</td></tr><tr><td>Screen stays black</td><td>Normal until the kernel's video console draws; the pixel count shows progress.</td></tr><tr><td>Clipboard copy fails</td><td>The browser blocked it; use <i>Download</i> instead.</td></tr></table>
+</div>
+<!--MANUAL:END--></div>
+  <div id="doc_milestones" class="docpane" hidden><h3 class="man-h">Milestones</h3>
+<div class="card"><ul class="tl">
+<li><b class="d">Dec 1</b> Full kernel boot: the kernel finishes starting and hands over to launchd.</li>
+<li><b class="d">Dec 4</b> Copy-on-write disk overlay passes host tests — writes land in the overlay, the genuine image stays untouched.</li>
+<li><b class="d">Dec 6</b> Write mission closed: a second boot adopts the first boot's writes; image byte-identical afterwards.</li>
+<li><b class="d">Dec 7</b> SEP manager starts and registers. Headless Node harness rebuilt: AES engine model (self-test + FIFO), GUID partition table on the NVMe namespace, MDTS fix — the kernel finds <code>disk0s1s1</code>, mounts the System volume and execs launchd, which loads the dyld shared cache.</li>
+<li><b class="d">Dec 7</b> Found a JIT cache-coherency bug behind launchd's SIGILL: a refilled code page kept running a stale compiled block. Fixed.</li>
+<li><b class="d">Dec 8</b> Rust/WebAssembly CPU core: about 88 million instructions a second on the kernel, checked in lockstep against the JavaScript core.</li>
+<li><b class="d">Dec 8</b> Userspace bring-up: gethostuuid answered from the chip ID, a sign-extension bug in LDRSB/LDRSH fixed in both cores, and the Data, Baseband, Update and Hardware volumes mount.</li>
+<li><b class="d">Dec 8</b> The Secure Enclave boots: firmware verified by the boot ROM model, sepOS reports alive, the control channel and the SEP's IOMMU are modelled, and the keystore gets its replies. The FIPS self-test passes. Next: the system keybag.</li>
+</ul></div>
+
+</div>
+  <div id="doc_state" class="docpane" hidden><h3 id="state" class="man-h">Where the boot stands</h3>
+<div class="grid g5">
+  <div class="card stage"><div class="st done">DONE</div><h3>Kernel boot</h3><p>XNU initializes fully and starts pid 1.</p></div>
+  <div class="card stage"><div class="st done">DONE</div><h3>Storage</h3><p>The emulator is the ANS2 storage processor; real NVMe queues serve the 14.8 root image.</p></div>
+  <div class="card stage"><div class="st done">DONE</div><h3>Root filesystem</h3><p>APFS mounts the System volume (disk0s1s1); copy-on-write overlay keeps the image pristine.</p></div>
+  <div class="card stage"><div class="st done">DONE</div><h3>Secure Enclave boot</h3><p>The SEP boot ROM model verifies a personalized firmware image, sepOS reports "alive", and the control, IOMMU and keystore channels work.</p></div>
+  <div class="card stage"><div class="st now">IN PROGRESS</div><h3>Keystore → keybag</h3><p>All volumes mount and the FIPS self-test passes; the keystore talks to the SEP model. Next wall: the system keybag (MKB_INIT).</p></div>
+  <div class="card stage"><div class="st todo">NEXT</div><h3>SpringBoard</h3><p>Daemons, then display, GPU and touch models, then the home screen.</p></div>
+</div>
+
+</div>
 </div>
 
 <footer>
@@ -7631,6 +7686,14 @@ autoAcquire();
     setTimeout(scale, 100);
   });
   window.addEventListener('resize', scale); setInterval(scale, 1500); scale();
+})();
+
+/* Docs tabs: Manual / Milestones / Boot state. Nav links with data-doc open the Docs section on that tab. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function setDoc(k) { Array.prototype.forEach.call(document.querySelectorAll('#doctabs button'), function (b) { b.classList.toggle('on', b.getAttribute('data-dt') === k); }); Array.prototype.forEach.call(document.querySelectorAll('.docpane'), function (p) { p.hidden = p.id !== 'doc_' + k; }); }
+  $('doctabs').addEventListener('click', function (e) { var k = e.target.getAttribute && e.target.getAttribute('data-dt'); if (k) setDoc(k); });
+  document.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('[data-doc]'); if (a) setDoc(a.getAttribute('data-doc')); });
 })();
 </script>
 </body>
