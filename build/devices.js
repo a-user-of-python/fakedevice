@@ -163,7 +163,7 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
   function ap2iop(msg, ep) {
     L('a2i', msg.toString(16), Number(ep));
     if (opts.raw) { opts.onApp(msg, ep, push, pushLater); return; }                      // SEP: not RTKit — the endpoint is byte 0 of the message itself
-    if (ep !== 0n) { if (opts.onApp) opts.onApp(msg, ep, push); return; }   // app endpoints: the node's application model, if any
+    if (ep !== 0n) { if (opts.onApp) opts.onApp(msg, ep, push, pushLater); return; }   // app endpoints: the node's application model, if any
     const type = Number((msg >> 52n) & 0xFFn);
     if (type === 8) {                                                         // EPMAP reply (final): handshake complete
       if ((msg >> 51n) & 1n) {
@@ -217,9 +217,11 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
 // bit 11 flag), sub 1 INIT_MEMORY (AP -> IOP; bits 47:0 = buffer IOVA), sub 2 INIT_MEMORY_ACK (IOP -> AP; requires
 // the READY state). ApplePMP publishes its pmp_control function only after the ack, and PMGR's power-gate path
 // (function-pmp_control) sleeps until then. The model sends READY once the AP has set its power state.
-function pmpApp(cfg, lg, m) {
+function pmpApp(cfg, lg, m, replyDelay = 0) {
   const ep = BigInt(cfg.ep ?? 0x20), ready = BigInt(cfg.readyWord ?? 0);
-  const fn = (msg, e, push) => {
+  const fn = (msg, e, push0, pushLater) => {
+    // replyDelay (buttons model on): a reply pushed inside the guest's own send is a lost wakeup (see pushLater), so defer it.
+    const push = replyDelay && pushLater ? (m2, e2) => pushLater(m2, e2, replyDelay) : push0;
     lg.push(['a2i', msg.toString(16), Number(e)]);
     const type = (msg >> 52n) & 0xFn, sub = (msg >> 48n) & 0xFn;
     if (e === ep && type === 0n && sub === 1n) { writeTables(msg & 0xFFFFFFFFFFFFn); push(2n << 48n, ep); lg.push(['i2a', (2n << 48n).toString(16), Number(ep)]); }
@@ -1024,7 +1026,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const o = Object.assign({}, cfg);
     if (key === 'sio' && cfg.asio) o.onApp = sioApp();
     if (key === 'sep' && cfg.os) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepOS(cfg.os, lg, m, pack); o.onEnable = o.onApp.onEnable; o.appLog = lg; }
-    if (key === 'pmp' && cfg.pmpApp) { const lg = []; const a = pmpApp(cfg.pmpApp, lg, m); o.onApp = a; o.onApPwr = a.onApPwr; o.appLog = lg; }
+    if (key === 'pmp' && cfg.pmpApp) { const lg = []; const a = pmpApp(cfg.pmpApp, lg, m, (pack.buttonsModel && pack.buttonsModel.enabled) ? Number(pack.buttonsModel.pmpReplyDelay || 0) : 0); o.onApp = a; o.onApPwr = a.onApPwr; o.appLog = lg; }
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
     out[key] = makeAscIop(m, out.aic, r[0][0], r[0][1], cfg.mailboxIrq, o);
     out[key].name = 'iop-' + cfg.node; out[key].appLog = o.appLog;
