@@ -1462,3 +1462,6 @@ g8 (GFX_MBOX=1, TPI=1 TPD=16): no waitForAccelerator panic. RTBuddy(GFX) resumes
 boot, and the shell comes up at ic 4045469234. Pack timing is now ticksPerInsn 1, tickDiv 16 (CHOSEN, noted).
 Not yet checked: whether AGXAcceleratorG12P/IOSurfaceRoot registered (ioreg from the shell), and the GPU firmware's
 command queue state. Next: S1-S3 of AGX-HW.md (initdata, power/status, command processor).
+r100 check from the g8 shell (`ioreg -r -d 1 -c IOSurfaceRoot`, `-c IOGPU`, `-n sgx`): IOCoreSurfaceRoot and
+AGXAcceleratorG12P_B0 are registered (sgx@4000000 -> AGXAcceleratorG12P_B0). The kernel graphics stack is up on the real
+GPU firmware. Next: item 1, the command queue (see what the firmware does when a client submits work).

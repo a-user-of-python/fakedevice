@@ -12,7 +12,8 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
   `GFX_MBOX=1 node tools/checkpoints.cjs runs/ckpt/g8 2e8 6e9` plus OVERLAY/EXTRA_TC env, ~1 h).
 - r98/r99 "handoff clobbered" was a script bug (see STAGE5-LOG r99 CORRECTION). Ignore it.
 - Owner's ordered TODO (items 1-5), status:
-  1. GPU command queue, completing each job straight away so nothing hangs: NOT STARTED. First check from the g8 shell:
+  0. DONE: from the g8 shell, IOCoreSurfaceRoot and AGXAcceleratorG12P_B0 are registered (ioreg -r -d 1 -c IOGPU).
+  1. GPU command queue, completing each job straight away so nothing hangs: IN PROGRESS. Earlier check from the g8 shell:
      `ioreg -l | grep -E "AGXAccelerator|IOSurfaceRoot"` (type with m.queueUartRx, see build/wasm_machine.cjs:210).
   2. Tiler: NOT STARTED (build/AGX-HW.md S4).
   3. Shader ISA interpreter: NOT STARTED (S5).
