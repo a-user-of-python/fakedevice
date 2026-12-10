@@ -1473,3 +1473,10 @@ Metal, then MTLCreateSystemDefaultDevice -> newCommandQueue -> commandBuffer -> 
 directory b-tree leaf is full and sys_insert does not split leaves. Overlay: rootfs/volumes-gpu.overlay (systembag + new
 ksh). Hypothesis: the device and queue are created; commit reaches the firmware as a submission over the mailbox and
 hangs in waitUntilCompleted because the hardware model never completes work. That hang is what item 1 fixes.
+
+## r102: AGX shader ISA decoder (item 3, part 1)
+build/agx_isa.js decodes the AGX shader ISA from Mesa's AGX2.xml (MIT, copied to build/agx/ with its README), read as
+data (no Mesa code is run). tools/agx_isa_test.cjs: 555/555 Mesa disassembler cases match name and length; spot-checked
+operands match. G12 vs G13 encoding differences are unverified until real device shaders are captured.
+g9 (gputest ksh + volumes-gpu + effaceable): boot reaches "Early boot complete" but no krnl11-sh banner by 6e9. A/B run gA
+(old ksh, same authoring) is running to tell whether the gputest build of the shell is the cause.
