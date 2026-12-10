@@ -260,6 +260,7 @@
     the page only copies that memory onto the canvas. The display controller (AppleCLCD) is being modelled and there is no GPU model yet, so backboardd and
     SpringBoard cannot draw here yet. The console and the shell stay on the serial port below, never on this screen.</p>
     <p class="small" id="fbinfo">No framebuffer yet.</p>
+    <p><a class="btn" href="phone.html" target="_blank" rel="noopener">Open large phone display ↗</a></p>
   </div>
 </div>
 
@@ -6077,6 +6078,9 @@ document.getElementById('selftest').addEventListener('click', function () {
 
 // Screen: copy the guest framebuffer (xRGB8888 little-endian: B,G,R,x in memory) onto the canvas a few times a second.
 var fbTimer = null;
+// Mirror the screen to the large phone page (phone.html) in another tab: it asks over a BroadcastChannel, we send frames only while it is listening.
+var fbChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fakedevice-screen') : null, fbViewers = 0, fbViewerSeen = 0;
+if (fbChan) fbChan.onmessage = function (e) { if (e.data && e.data.t === 'hello') { fbViewers = 1; fbViewerSeen = Date.now(); } };
 function fbStart() {
   var cv = document.getElementById('fbcanvas'), ctx = cv.getContext('2d'), FB = FRAMEBUFFER_N104, n = FB.width * FB.height * 4;
   var img = ctx.createImageData(FB.width, FB.height), info = document.getElementById('fbinfo'), last = -1;
@@ -6089,6 +6093,10 @@ function fbStart() {
     var d = img.data, lit = 0;
     for (var j = 0; j < n; j += 4) { d[j] = src[j + 2]; d[j + 1] = src[j + 1]; d[j + 2] = src[j]; d[j + 3] = 255; if (src[j] | src[j + 1] | src[j + 2]) lit++; }
     ctx.putImageData(img, 0, 0);
+    if (fbChan && fbViewers && Date.now() - fbViewerSeen < 5000) {
+      var st = document.getElementById('runpill');
+      fbChan.postMessage({ t: 'frame', w: FB.width, h: FB.height, pix: new Uint8ClampedArray(d), lit: lit, state: st ? st.textContent : '', ic: (document.getElementById('s_ic') || {}).textContent, ips: (document.getElementById('s_ips') || {}).textContent });
+    } else fbViewers = 0;
     if (lit !== last) { last = lit; info.textContent = lit ? lit.toLocaleString() + ' pixels drawn by the guest.' : 'Framebuffer handed over; nothing drawn yet.'; }
   }, machine && machine.readBlock ? 250 : 3000);
 }
