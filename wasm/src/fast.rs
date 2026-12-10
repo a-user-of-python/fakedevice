@@ -541,6 +541,7 @@ impl Machine {
                 if may_store(x) && self.code_epoch != b.cep { done = usize::MAX; break; }
                 if checks && j + 1 < len && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
             }
+            #[cfg(feature = "prof")] if done == b.len as usize { crate::prof::edge(b.pc, b.len as u64, self.pc); }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
             if done != b.len as usize || n >= budget || self.idle_pc == Some(self.pc) || self.pc == self.bp { break; }

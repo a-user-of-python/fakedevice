@@ -24,3 +24,19 @@ pub static mut EV: [u64; 16] = [0; 16];
 #[no_mangle] pub extern "C" fn krnl_prof_path(i: u32) -> u64 { unsafe { PATH[i as usize] } }
 #[no_mangle] pub extern "C" fn krnl_prof_hist(i: u32) -> u64 { unsafe { HIST[i as usize] } }
 #[no_mangle] pub extern "C" fn krnl_prof_word(i: u32) -> u64 { unsafe { ((WORDS[i as usize].0 as u64) << 32) | (WORDS[i as usize].1 & 0xFFFF_FFFF) } }
+/// Block-to-block edges (interpreter): (start pc, next pc) -> (times, instructions executed in the block each time).
+pub static mut EDGES: Option<std::collections::HashMap<(u64, u64), (u64, u64)>> = None;
+pub static mut DUMP: Vec<u64> = Vec::new();
+#[inline(always)]
+pub fn edge(from: u64, len: u64, to: u64) {
+    unsafe {
+        let m = EDGES.get_or_insert_with(Default::default);
+        let e = m.entry((from, to)).or_insert((0, len));
+        e.0 += 1;
+    }
+}
+/// Fills the dump buffer with (from, to, count, len) quadruples; returns its length in u64s.
+#[no_mangle] pub extern "C" fn krnl_prof_edges() -> u32 {
+    unsafe { DUMP.clear(); if let Some(m) = EDGES.as_ref() { for (&(a, b), &(c, l)) in m.iter() { DUMP.extend([a, b, c, l]); } } DUMP.len() as u32 }
+}
+#[no_mangle] pub extern "C" fn krnl_prof_edges_ptr() -> *const u64 { unsafe { DUMP.as_ptr() } }

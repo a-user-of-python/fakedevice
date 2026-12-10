@@ -20,3 +20,14 @@ Plan (each stage is measured on `tools/speed.cjs 1.2e9` + `jitbench`, lockstep_j
 4. NEON via wasm SIMD (v128) for the ~10% of instructions that are vector ops.
 5. MMIO: keep device reads as the only host calls; batch them.
 Expected gain is unknown until stage 1's coverage and stage 2's per-trace cost are measured; stages 1-2 are ~1-2 weeks.
+
+## Stage 1 result (tools/traces.cjs, 2026-12-10, interpreter, boot window 1.5e9-2.0e9, no rootfs overlay)
+Edge profile (block -> next block) of the kernel in that window: 121,751 distinct blocks, mean block 3.8 instructions.
+Traces built greedily along edges taken >=70% of the time (max 256 insns): the hottest 1,000 traces (2,868 blocks) cover 89%
+of instructions, 5,000 traces cover 97.7%. **But the mean instructions per trace run (between side exits) is only 5-6**,
+the same as the page JIT's 6. The branches are not biased enough (returns with many callers, data-dependent branches) for
+longer straight-line traces. So a trace compiler alone will not remove the entry/exit cost; per-exit cost would have to
+drop to ~1 ns to reach 800 MIPS at 6 insns per run, which wasm cannot do (indirect call + state spill is ~5-10 ns).
+Also seen (cumulative 0-2e9 insns, interpreter 49 MIPS): 6.4% of instructions take the slow decoder (hot words: MRS TPIDR_EL1,
+ISB, MRS counter, NEON ORR, SYS), 37M single steps, 5M block builds. Making those fast is worth perhaps 10-15%, not 10x.
+Caveat: windows after ~2.5e9 need the rootfs overlay (OVERLAY env); without it the boot spins.
