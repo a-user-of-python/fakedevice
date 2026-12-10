@@ -1480,3 +1480,11 @@ data (no Mesa code is run). tools/agx_isa_test.cjs: 555/555 Mesa disassembler ca
 operands match. G12 vs G13 encoding differences are unverified until real device shaders are captured.
 g9 (gputest ksh + volumes-gpu + effaceable): boot reaches "Early boot complete" but no krnl11-sh banner by 6e9. A/B run gA
 (old ksh, same authoring) is running to tell whether the gputest build of the shell is the cause.
+
+## r103: AGX shader interpreter (item 3, part 2)
+build/agx_usc.js runs one 32-lane SIMD group over agx_isa.js decodes: integer/float ALU, bit ops, shifts, bitfield
+extract/insert, conversions, icsel/fcsel, the r0l nesting-counter control flow (if/else/while/pop_exec, jmp_none/any,
+semantics from Mesa agx_opt_empty_else.c), device load/store, and caller hooks for iter/ldcf (varyings) and
+ld_tile/st_tile (tile buffer). Unmodelled opcodes throw AgxUnimplemented with the name. tools/agx_usc_test.cjs: iadd with
+uniforms and live-lane masking, fmul/ffma with uniforms, shifted iadd, all on encodings from Mesa's case list.
+Unverified: memory index scaling, while_* edge cases, texture sampling (smpf/smpi not yet), G12 encoding differences.
