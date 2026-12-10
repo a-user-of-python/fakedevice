@@ -20,9 +20,9 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
      GFX_MBOX=1; checkpoints runs/ckpt/g9.*. Type with scratch-style script: restore g9.shell.snap, m.queueUartRx('gputest\n'),
      run, print UART; then dump g.hw.census() (build/agx_hw.js) to see which sgx registers the firmware pokes on submit. Earlier check from the g8 shell:
      `ioreg -l | grep -E "AGXAccelerator|IOSurfaceRoot"` (type with m.queueUartRx, see build/wasm_machine.cjs:210).
-  2. Tiler: NOT STARTED (build/AGX-HW.md S4).
-  3. Shader ISA interpreter: NOT STARTED (S5).
-  4. Per-tile output / first triangle: NOT STARTED (S6-S7).
+  2. Tiler: CORE DONE offline (build/agx_raster.js, r105). Missing: the VDM command-stream front end (needs captured G12 cmdbufs).
+  3. Shader ISA interpreter: DONE for ALU/control flow/memory/tile/varyings (build/agx_isa.js decoder+encoder from Mesa AGX2.xml, 555/555 cases; build/agx_usc.js interpreter; tests tools/agx_isa_test.cjs, tools/agx_usc_test.cjs). Missing: texture sampling (smpf/smpi), atomics, G12 encoding check.
+  4. Per-tile output / first triangle: DONE offline (tools/agx_raster_test.cjs -> docs/agx-first-triangle.png). Missing: hook to real PDM/end-of-tile programs from iOS command buffers.
   5. backboardd + SpringBoard: NOT STARTED (workstream 4 below).
 - Quick tools: tools/checkpoints.cjs (save .snap every N insns), tools/rbp.cjs (restore + breakpoint, one pc at a time),
   tools/snaptest.cjs. Restore costs 0.4 s; never re-boot from zero for a probe.
