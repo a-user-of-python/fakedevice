@@ -1503,3 +1503,12 @@ job cache (f58dff..., runs/launchd-cache.cdhash from tools/author_launchd_cache.
 cache. That is also why g9/gA (fresh overlays, no author_launchd_cache step) never started the shell; it was not
 first-boot tasks. shell/build.sh now adds --cdhash=runs/launchd-cache.cdhash when present (2 entries). Re-run g10.
 Full recipe for a fresh overlay: author_volumes.py -> author_effaceable.py -> author_launchd_cache.cjs -> build.sh.
+
+## r105: tiler + fragment + end-of-tile core; first triangle (offline)
+build/agx_raster.js: bins triangles into 32x32 tiles, rasterizes with edge functions (top-left rule), runs the fragment
+shader on agx_usc.js per 32-pixel row (live mask = coverage), iter/ldcf read cf plane equations, st_tile/ld_tile use
+the tile buffer, end-of-tile stores RGBA8/BGRA8. agx_isa.js gained encode() (inverse of decode) to build test shaders.
+tools/agx_raster_test.cjs draws one triangle with a real AGX shader (iter 4 x f16 -> st_tile u8norm): clear outside,
+vertex colours at corners, mixed centroid: all ok. Image: docs/agx-first-triangle.png. This is the hardware model
+drawing from a hand-built draw, NOT yet from an iOS command buffer: the VDM/PDM front end still needs captured G12
+command streams (gputest on g10).
