@@ -1,3 +1,5 @@
+> **Historical.** Superseded by [HANDOFF-V7.md](HANDOFF-V7.md) (2026-12-10) and the log `build/STAGE5-LOG.md`. Status, speeds and next steps below are as of when this was written and may be wrong today.
+
 CONTINUE: Krnl11* — FakeDevice XNU emulator. You are working the repo copy of
 the project defined in HANDOFF.md. Read HANDOFF.md §4 (working rules) and the
 tail of build/STAGE5-LOG.md before starting; both bind this work.

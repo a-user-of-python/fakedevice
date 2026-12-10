@@ -1,3 +1,5 @@
+> **Historical.** Superseded by [HANDOFF-V7.md](HANDOFF-V7.md) (2026-12-10) and the log `build/STAGE5-LOG.md`. Status, speeds and next steps below are as of when this was written and may be wrong today.
+
 # HANDOFF V4 — Krnl11*: the SEP conversation → data protection → shell
 
 **Prompt for a fresh agent session, written 2026-12-08.** You are picking

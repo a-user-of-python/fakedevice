@@ -81,3 +81,34 @@ so every ISB/DSB/DMB went through the generic MSR/SYS path (including a pointles
 Correctness: wasm_diff 0 mismatches, test_wasm/progs/smc/simd pass, real boot reaches the shell at 4,045,469,234 (identical).
 Speed (3 alternating A/B runs of tools/speed.cjs 1.2e9, interpreter): old 78.8/89.1/83.9, new 85.0/78.1/86.2 MIPS -> no measurable
 change (noise is +-6 MIPS on this container). Kept because it is correct and removes a sysreg pollution.
+
+## Experiment 5 — native build of the same Rust interpreter (wasm/examples/runbin.rs, 2026-12-10)
+`cargo build --release --example runbin; target/release/examples/runbin build/jitbench/out/<w>.bin` runs the jitbench binaries on the
+core compiled for x86-64 (NullHost, best of 3). Native interpreter MIPS vs the Wasm interpreter column above:
+mix 340 (220), vm 177 (150), sort 193 (150), fib 199 (150), crc 202 (~150), matmul 206 (~150), mem 248, spread 118 (90).
+So a native build of the *interpreter* is only 1.2-1.5x: expect ~110-130 MIPS on the boot, not 1000. A native runner only pays off with a
+native (x86-64/aarch64) JIT using patched direct block chaining, where an exit costs ~1 ns instead of the Wasm 5-10 ns; that, plus
+porting the JS devices (devices.js, coproc.js, agx_hw.js) behind the Host trait or an in-process Node addon, is the real project.
+
+## Experiment 6 — fast MRS record (2026-12-10, not kept)
+MRS of any sysreg as a plain block record (kernel MRS TPIDR_EL1 / CNTVCT are ~1.4% of boot instructions and each one ended a block and
+single-stepped). Hash-identical UART to 5e8 and 1.2e9. A/B with tools/ab.cjs (5 alternating fresh boots to 5e8, cpu MIPS): off median 106.9
+(best 112.5), on median 104.4 (best 109.6): no gain, so reverted. Wasm-level profile (node --cpu-prof): 78% of time is inside the one
+monolithic Machine::run, 5% JS devices, 4% advsimd, 3% exec_r: no single decoder hotspot left.
+
+## POLLSKIP with GFX_MBOX=1 (not solved)
+Tried: (a) skip only when the coprocessor is idle (no_skip), (b) give the GPU core ratio x skipped time in coproc.js, (c) end the AP slice
+at each skip. None changed the result, because **this checkout without rootfs overlays panics with GFX_MBOX=1 even with POLLSKIP off**
+("AGXArmFirmwareMapper accelerator handle timed out", idle-skip 7.7e9 at 1.5e9 insns): WFI idle-skips burn the 20 s virtual deadline.
+The shell-reaching GFX_MBOX boot needs the full overlay set (HANDOFF-V7 Appendix A), which this thread has not rebuilt, so POLLSKIP+GPU
+cannot be validated here and nothing was changed.
+
+## Real boot with all assets (2026-12-10, GFX_MBOX=1, kbgpu overlay, tools/shellrun.cjs, 5e6-instruction slices)
+Baseline: shell prompt at 3,970,469,207 in 64.7 s wall (61 MIPS overall; ~100 MIPS to 1.5e9, ~40-60 later), UART md5 860001d0af14.
+**Boot results depend on the run-slice size** (the coproc.js time slicing runs per m.run call): with 1e6/2e6-instruction slices the same boot
+panics in the AGX accelerator-handle wait, with 5e6 (tools/checkpoints.cjs) it reaches the shell. Always compare at one slice size.
+- KJIT=1: same shell icount and UART hash, but 93 s wall (slower than interpreter).
+- POLLSKIP with GFX_MBOX=1 (chunks 2e4, 2e5, 1e6; also with the coprocessor given its share of the skipped time and the AP slice ended at each skip):
+  every variant panics in the AGX accelerator-handle wait or is far slower. Cause: a skip moves virtual time (the 20 s mapper deadline)
+  forward without the other kernel thread getting instructions to finish, on one CPU. Not fixable inside the skip; abandoned.
+- Late boot is flat: PC sampling at 2e9/3e9/3.6e9 shows no hot page over 7% (userland dyld/libs); the only hot pages are the poll loop near 1e9.

@@ -11,11 +11,11 @@ underneath it.
 
 ![iOS](https://img.shields.io/badge/iOS-14.8%20(18H17)-000000?style=flat-square)
 ![Device](https://img.shields.io/badge/device-iPhone%2011%20%C2%B7%20t8030%20(A13)-1f6feb?style=flat-square)
-![Boot status](https://img.shields.io/badge/boot-launchd%20runs%20%C2%B7%20stops%20at%20MKB__INIT-yellow?style=flat-square)
+![Boot status](https://img.shields.io/badge/boot-krnl11%23%20shell%20%C2%B7%20Metal%20device%20OK%20%C2%B7%20no%20SpringBoard%20frame%20yet-yellow?style=flat-square)
 ![License](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey?style=flat-square)
 
 [**▶ Live website**](https://a-user-of-python.github.io/fakedevice/) ·
-[**Project state → HANDOFF-V5.md**](HANDOFF-V5.md)
+[**Project state → HANDOFF-V7.md**](HANDOFF-V7.md)
 
 </div>
 
@@ -37,8 +37,14 @@ which kernel is used and how it was obtained.
 
 ## Where the boot stands
 
-*Artifact-backed state as of 2026-12-09. Frontier numbers (fNNN, rNN)
-refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md).*
+*State as of 2026-12-10, from the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md)
+(entries r1 … r118; "ic" = guest instructions executed). Anything not
+listed here is not claimed.*
+
+**In one line:** the real iOS 14.8 userland boots to the `krnl11#` shell,
+the system daemons start, and a Metal client in the shell creates a GPU
+device and completes a committed command buffer. **SpringBoard does not
+render a frame yet, and no app runs.**
 
 | | |
 |---|---|
@@ -47,12 +53,14 @@ refer to entries in the durable log [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md)
 | **Root filesystem** | **Mounts, all 7 volumes.** System (`AzulSecuritySky18H17.N104N841OS`) plus the 6 data volumes authored into a copy-on-write overlay (`tools/author_volumes.py`) |
 | **Writes persist** | **Proven.** A boot's writes land in the overlay and a second boot adopts them (f559–f561) |
 | **launchd** | **Runs.** pid 1 execs the real `/sbin/launchd`, the dyld shared cache loads, MSUEarlyBootTask runs, FIPSPOST_USER passes |
-| **Keybag + effaceable** | **Working.** Effaceable storage holds BAG1 / Dkey / EMF! lockers; `systembag.kb` opens in the SEP model; MKB_INIT completes (r47–r53) |
-| **launchd boot** | **Continues the system boot.** CASP fixed in both cores (launchd's SIGSEGV, r54–r55), BRK delivered to EL1 (r56), SEP tag 25 answered (r57); "Early boot complete. Continuing system boot." and launchd spawns the system daemons |
-| **Shell** | **Works.** `krnl11#` prompt on the console at ~3.3e9 instructions; real iOS tools run (`/bin/df`, `/usr/bin/vm_stat`, …). Open: `ps` shows no rows, `mount` hangs (r60). Usage: [`shell/USAGE.md`](shell/USAGE.md) |
-| **Display** | The boot chain hands the kernel a real 828×1792 framebuffer in `boot_args.Video`, as iBoot does. The unmodified kernel's video console draws into it, and the site shows it live in **Screen**. Choose *Screen* as the console target to watch the verbose boot drawn on the display ([example](docs/screen-verbose.png)) |
-| **SpringBoard** | The SpringBoard process launches (pid ~58 in `ps -A`) but cannot draw yet. The display controller is being modelled: the real display nodes (`disp0`, `dart-disp0`, `mipi-dsim`/`lcd`, `/product`) are mirrored, and Apple's display driver (AppleCLCD / IOMobileFramebuffer) now gets through boot checks, tunables and power-on programming (about 3,200 register accesses). It currently stops at panel timing (`videoClock is 0`: an h_total of 1118 that matches no known panel). After that come the panel link, vsync interrupts, and the GPU (AGX) that SpringBoard's rendering needs |
-| **zsh** | Not ported yet. Building it needs an iOS libSystem sysroot (an SDK the user supplies locally, never committed) or a freestanding libc for our syscall layer. Until then the shell is the small `/usr/libexec/ksh` |
+| **Keybag + effaceable + SEP** | **Working.** Effaceable lockers (BAG1 / Dkey / EMF!), `systembag.kb` opens in the SEP model, MKB_INIT completes (r47–r53). Class keys and user bags are still to model |
+| **Daemons** | **Start.** After the shell prompt launchd keeps booting the stock daemon set (r117 saw xpcproxy exec runningboardd, configd, mediaserverd, backboardd; backboardd and configd respawn) |
+| **Shell** | **Works.** `krnl11#` prompt on the console at ic 3,970,469,207 (with the GPU coprocessor on, `GFX_MBOX=1`) or 4,045,469,234 (older pack tags); real iOS tools run (`/bin/df`, `/usr/bin/vm_stat`, …). Open per the last notes (r60, not re-checked since): `ps` shows no rows, `mount` hangs. Usage: [`shell/USAGE.md`](shell/USAGE.md) |
+| **GPU (AGX)** | **Device creation works; rendering from the booted system does not exist yet.** The GPU firmware runs in a coprocessor model; the UAT "Invalid microPPL magic" panic is fixed (firmware boot tags, [`build/GFX-HANDSHAKE.md`](build/GFX-HANDSHAKE.md)); the shell signed with an `iokit-user-client-class` entitlement opens the AGX service; `gputest` gets a Metal device, a queue, commits a command buffer and it completes with status 0x4 and error 0 (r118, `gputest` done at ic 8.57e9). An earlier run of the speed thread saw a later `AGXSecureGart::unmap` timeout panic; r118's run did not. Separately, an offline AGX pipeline (ISA decoder, shader interpreter, tiler/fragment, texture sampler) draws a first triangle from captured state ([`docs/agx-first-triangle.png`](docs/agx-first-triangle.png)); nothing the real kernel submitted has been rendered yet |
+| **Display** | The boot chain hands the kernel a real 828×1792 framebuffer in `boot_args.Video`, and the kernel's video console draws into it; the site shows it in **Screen**. The display controller model (`disp0`, `dart-disp0`, `mipi-dsim`) got past the "videoClock is 0" stop (r73); how far the Apple display driver gets after that is not summarised here, see the log |
+| **SpringBoard** | **Not there.** The SpringBoard binary is exec'd (r117, ic ~5.45e9) but there is no rendered frame, and no confirmation that it stays up. Needs the display path, touch, and a GPU that renders for it |
+| **zsh** | Not ported yet. Needs an iOS libSystem sysroot (supplied locally, never committed) or a freestanding libc. Until then the shell is our own `krnl11-sh` (`/usr/libexec/ksh`) |
+| **Apps** | None running |
 
 **Why the SEP is the wall:** MobileKeyBag needs the Secure Enclave
 Processor. The emulator models the SEP's behavior: it has to answer the
@@ -60,9 +68,10 @@ mailbox and RTKit conversation, and keep key state that is real state
 (a keybag created in one boot must open in the next). Nothing is
 planted or patched in the kernel to get around it.
 
-The complete, current state and the work plan live in
-[**HANDOFF-V5.md**](HANDOFF-V5.md). Earlier handoffs are kept for history
-(`HANDOFF.md`, `HANDOFF-V2.md` … `HANDOFF-V4.md`).
+The complete, current state and the step-by-step plan to SpringBoard live in
+[**HANDOFF-V7.md**](HANDOFF-V7.md) (some of its status text predates the
+r116–r118 log entries; where they differ, the log wins). Earlier handoffs
+(`HANDOFF.md`, `HANDOFF-V2.md` … `HANDOFF-V6.md`) are kept for history.
 
 ### What the emulated hardware covers
 
@@ -77,7 +86,9 @@ The complete, current state and the work plan live in
 | AES | Command FIFO parser, FLAG completion interrupt, FIFO status (the IOAESAccelerator self-test passes) |
 | Everything else in the ADT | Logged register windows with pack-defined reset values |
 
-These models drive the headless Node harness and the website. The website also has a debug dashboard: CPU, MMU/TLB, trace ring, JIT hot blocks, NVMe, volumes and SEP state.
+Also modelled since: the GPU firmware coprocessor and mailbox (`build/coproc.js`, `GFX_MBOX=1`), AGX hardware blocks and an offline AGX renderer (`build/agx_*.js`), and the display controller/framebuffer.
+
+These models drive the headless Node harness and the website, which also has a debug dashboard (CPU, MMU/TLB, trace ring, JIT hot blocks, NVMe, volumes, SEP state).
 
 ## How it works
 
@@ -112,23 +123,54 @@ fallback (and is how other iOS versions will be tried later).
 phone: inspect and patch memory and registers, set breakpoints,
 single-step, and type into its serial port.
 
-**A JIT** (block compiler to JS) runs the same kernel byte-identically,
-checked by differential and lockstep harnesses (`test_jit.cjs`,
-`lockstep.cjs`). **A Rust/Wasm core** (`wasm/`, loaded by
-`build/wasm_machine.cjs`, `CORE=wasm`) is the fast path: a fresh boot
-to MKB_INIT takes about 90 seconds.
+**Cores.** There are two interchangeable cores behind one machine model:
+`build/emu.js` (JavaScript, the reference; optional JS block JIT with `JIT=1`)
+and a **Rust/Wasm core** (`wasm/`, loaded by `build/wasm_machine.cjs`,
+`CORE=wasm`), the fast one and the one that matters for the browser.
+Differential and lockstep harnesses check them against each other
+(`wasm_diff`, `test_jit.cjs`, `lockstep*.cjs`).
+
+**Speed (Wasm core, 4-core cloud container, measured 2026-12-10, see
+[`build/jitbench/NOTES.md`](build/jitbench/NOTES.md)):**
+
+- Real boot: about **85–95 MIPS** with the interpreter. Boot to the shell
+  (about 4e9 instructions) takes roughly 80–90 s on a fast container and
+  about 2.5 min on slower ones (about 34 MIPS was seen on one VM).
+- Hot loops with the opt-in page JIT: about **0.6–2 GIPS** on synthetic
+  workloads (4–9× the interpreter). The kernel boot gains nothing from it
+  (about 6 instructions per compiled-page visit), so it is off by default.
+- The JS core is much slower (a few MIPS (roughly 40× slower than the Wasm core)), and the website build
+  forces the page JIT off.
+- 400–800 MIPS on the boot is **not** reachable by tuning; the open lever
+  is a browser-legal Wasm superblock JIT, honestly estimated at 1.5–2.5×
+  ([`build/jitbench/BROWSER-SPEED-PLAN.md`](build/jitbench/BROWSER-SPEED-PLAN.md)).
+  A native x86-64 build of the same interpreter measured only 1.2–1.5×
+  faster, and a native runner is out of scope: the emulator must run in a
+  web browser.
+
+**Opt-in flags** (environment variables read by `build/wasm_machine.cjs`
+and `build/coproc.js`; all off by default so the default path stays
+deterministic):
+
+| Flag | Effect |
+|---|---|
+| `KJIT=1` | Wasm page JIT. Identical results to the interpreter, no boot speedup |
+| `KJIT=1 KCHAIN=1` | Also chain compiled pages with tail calls (needs wasm tail calls). No measurable gain |
+| `POLLSKIP=<chunk>` | Fast-forward MMIO poll loops by `<chunk>` virtual-time units (e.g. 1000000). About −12% wall on CPU-only boots, but it moves icount milestones, and **it panics the boot when combined with `GFX_MBOX=1`** |
+| `GFX_MBOX=1` | Run the real GPU firmware mailbox (needed for the Metal device) |
+| `CORE=wasm` | Use the Wasm core in the Node harness |
 
 ## Deliverables
 
 | Form | Status |
 |---|---|
 | **Website** — the emulator in a browser tab | [Live](https://a-user-of-python.github.io/fakedevice/) |
-| **iPad app** — native Swift core, no JavaScript | v1.2 released. The v1.3 kernel-boot gate is met; the release waits on the usable shell (HANDOFF-V3 Parts A–C) |
-| macOS app | Dropped — website + iPad only |
+| **iPad / macOS app** — native Swift core, no JavaScript (`native/`) | v1.2 released per the older notes; CI workflows exist for an unsigned IPA and macOS arm64/Intel builds (`.github/workflows/`). Current release state: unknown. The earlier "macOS dropped" note conflicts with those workflows |
 
-The native Swift core was in sync with the reference core through
-frontier 34. Syncing the later frontiers (storage, overlay writes, the
-SEP device model) is Part C1 of HANDOFF-V3.
+The native Swift core was last known to be in sync with the reference core
+through frontier 34 (per HANDOFF-V3); it has not been re-verified against
+storage, the SEP model, the GPU coprocessor or the display work. The
+browser site is the primary deliverable.
 
 ## Roadmap
 
@@ -142,9 +184,9 @@ Stages in the order the boot depends on them. Each one unblocks the next.
 | 3 | launchd starts: shared cache, mount phases, MSUEarlyBootTask, FIPS POST | ✅ Done |
 | 4 | SEP keystore: firmware boots, sks codecs, negotiate, refkey (P-256) | ✅ Done (r41a–r43) |
 | 5 | **System keybag**: effaceable lockers, `systembag.kb`, the SEP's load-bag / special-bag ops | ✅ Done (r45–r53); class keys / user bags still to model |
-| 6 | launchd init completes: LaunchDaemons load, system daemons start | 🔄 Daemons spawning (r55–r58) |
+| 6 | launchd init completes: LaunchDaemons load, system daemons start | ✅ Daemons start (r55–r58, r117) |
 | 7 | **Shell**: `krnl11#` prompt on the console, the acceptance transcript, real tools | ✅ Prompt + real tools (r60); `ps`/`mount` follow-ups |
-| 8 | Bootable UI: display, GPU, touch models → backboardd → SpringBoard | 🔄 **Next frontier** |
+| 8 | Bootable UI: display, GPU, touch models → backboardd → SpringBoard | 🔄 **Current frontier.** Metal device + committed command buffer work (r118); next: GPU work that renders, display path, then SpringBoard drawing a frame |
 | 9 | An app running on it | ⬜ |
 | 10 | Productize: website + iPad app releases, Krnl11\* rename everywhere | ⬜ |
 
@@ -183,7 +225,8 @@ iPhone 11 kernels.
   UART line appears), `probe_nvme`, `probe_undef`, `probe_fault_page`,
   `trace_fn`, `trace_thread`.
 - `shell/` — **krnl11-sh**, the device shell: source, build script,
-  trust-cache tool, launchd job, host tests. See `shell/README.md`.
+  entitlement signing, trust-cache tool, launchd job, host tests, and the
+  built-in `gputest` Metal client. See `shell/README.md`.
 - `wasm/` — the Rust/Wasm emulator core.
 - `docs/` — the website (`index.html`) and its translator pack copy.
 - `kernelcache/` — `PROVENANCE.md` only. `kernelcache.raw` is
@@ -193,8 +236,12 @@ iPhone 11 kernels.
   the native Swift emulator core (the same sources compile into the app
   and into the SwiftPM package whose `fakedevice-check` harness
   acceptance-tests them headlessly). See `native/README.md`.
-- `HANDOFF-V5.md` — the current handoff: proven state, the work plan,
-  and the hard rules.
+- `HANDOFF-V7.md` — the current handoff: proven state, the step list to
+  SpringBoard, and the hard rules. `build/GFX-HANDSHAKE.md` and
+  `build/jitbench/` hold the GPU-firmware and speed notes.
+- `muse/` — a second contributor's local run logs and probe scripts,
+  kept for reference; not merged into the main tree (see `muse/README.md`).
+- `gputest/` — stubs for the Metal test client built into the shell.
 
 ## Building and running
 
@@ -218,25 +265,47 @@ node packcheck.mjs
 node test_jit.cjs
 ```
 
-To run the headless boot you need, locally and never committed,
-`kernelcache/kernelcache.raw` (see `kernelcache/PROVENANCE.md`) and
-`rootfs/rootfs-18H17.img` (the Apple_APFS partition of the 18H17 root
-filesystem DMG, from `tools/ipsw_entry.py` + `tools/udif_extract.py`).
-Then:
+### Rebuilding the boot assets
 
-```sh
-mkdir -p runs && cd runs
-JIT=1 node --max-old-space-size=12000 ../build/run.cjs b1 3000000000
-```
+None of Apple's binaries are in the repo, but they rebuild in about
+10 minutes in a fresh container (verified 2026-12-10, all hashes match).
+Network needed: `api.ipsw.me` and `updates.cdn-apple.com` (range reads only).
 
-Or the fast core with the shell placed (see `shell/README.md`):
+1. `kernelcache/kernelcache.raw`: `tools/ipsw_entry.py` pulls the
+   `kernelcache.release.iphone12b` entry, then IM4P unwrap and LZFSE
+   decompress (`pip install pyimg4 lzfse`). Expect 46,748,272 bytes and the
+   SHA-256 in `kernelcache/PROVENANCE.md`.
+2. `rootfs/rootfs-18H17.img`: the root filesystem DMG entry through
+   `tools/ipsw_entry.py`, then the Apple_APFS partition with
+   `tools/udif_extract.py`.
+3. GPU firmware `runs/agx/armfw_g12p.bin` from the IPSW entry
+   `Firmware/agx/armfw_g12p.im4p` (`mkdir -p runs/agx` first).
+4. `rustup target add wasm32-unknown-unknown`, then
+   `(cd wasm && cargo build --release --target wasm32-unknown-unknown)`.
+5. `shell/build.sh`, then the overlays, keybag and trust cache in the exact
+   order of **HANDOFF-V7 Appendix A** (SEP image first; the trust cache must
+   have two entries).
+
+### Running
+
+Tests (from `build/`): `node test_emu.mjs`, `test_simd.mjs`, `keytest.mjs`,
+`adtcheck.mjs`, `packcheck.mjs`, `test_jit.cjs`, plus the Wasm checks
+`wasm_diff.mjs`, `test_wasm.mjs`, `test_wasm_progs.mjs`, `test_smc.mjs`.
+After changing `emu.js`, `simdx.js` or `boot.js`, regenerate the site core
+with `node build_site.mjs`.
+
+Boot to the shell on the Wasm core with the shell placed (see
+`shell/README.md`):
 
 ```sh
 CORE=wasm node tools/ksh_boot.cjs
 ```
 
-The JIT runs at roughly 3–6 M instructions/s. The root mount happens
-at about 0.9 G instructions.
+Other entry points: `tools/checkpoints.cjs` (boot and save snapshots at
+milestones), `tools/speed.cjs [icount]` (MIPS per segment, with a UART hash
+to compare builds), `tools/gfx_run.cjs` (GPU firmware alone), and the
+headless JS-core harness `JIT=1 node build/run.cjs <tag> <icount>` (much
+slower than the Wasm core).
 
 The repo also ships a [CodeGraph](https://github.com/colbymchenry/codegraph)
 MCP config (`.mcp.json`, version pinned, telemetry off) for code

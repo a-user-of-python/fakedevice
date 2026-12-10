@@ -124,6 +124,153 @@
   .tabs.dbgtabs-wide { display:none; } /* guess: the dropdown replaces the long tab row on small screens only; see media query */
   @media (min-width:900px) { .tabs.dbgtabs-wide { display:flex; } }
   @media (max-width:700px) { .top .in { flex-wrap:wrap; gap:8px; } .g2 { grid-template-columns:1fr; } .hero h1 { font-size:24px; } }
+  .bigphone { display:flex; gap:24px; align-items:flex-start; justify-content:center; flex-wrap:wrap; }
+  .bigphone canvas { height:min(78vh,900px); max-width:100%; aspect-ratio:828/1792; background:#000; border:clamp(8px,1.4vmin,16px) solid #222; border-radius:clamp(24px,5vmin,56px); }
+  .bigside .k { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.8px; margin-top:12px; } .bigside .v { font-family:var(--mono); font-size:18px; }
+  .bigside button { margin-top:16px; }
+  #livebar { border-top:1px solid var(--line); background:#0d1017; }
+  #livebar .in { flex-wrap:nowrap; max-width:1180px; margin:0 auto; padding:5px 20px; display:flex; gap:16px; overflow-x:auto; font-family:var(--mono); font-size:12px; white-space:nowrap; scrollbar-width:thin; }
+  #livebar b { color:var(--muted); font-weight:500; margin-right:5px; font-family:-apple-system,system-ui,sans-serif; font-size:10.5px; text-transform:uppercase; letter-spacing:.6px; }
+  #livebar .bad { color:var(--bad); }
+  .dbgstrip.wide { grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); }
+
+  /* ===== v4 clean theme: neutral, flat, one accent. Dark default, light via View menu ===== */
+  :root { --bg:#111315; --panel:#181b1f; --panel2:#1e2227; --inset:#0e1012; --line:#2a2e34; --text:#e4e6e9; --muted:#8b9199;
+          --accent:#5a9bf0; --ok:#5fbf8a; --warn:#d9a441; --bad:#e5645f; --radius:6px; --shadow:0 4px 16px rgba(0,0,0,.35); }
+  :root[data-theme=light] { --bg:#f5f6f7; --panel:#ffffff; --panel2:#f0f2f4; --inset:#f0f2f4; --line:#d8dce1; --text:#1c1f23; --muted:#5d6570;
+          --accent:#1f6fd1; --ok:#1d8a52; --warn:#9a6a00; --bad:#c0372f; --shadow:0 4px 16px rgba(0,0,0,.12); }
+  body { background:var(--bg); font-size:14px; line-height:1.5; }
+  a { color:var(--accent); }
+  header.top { background:var(--panel); backdrop-filter:none; }
+  .brand { font-size:16px; letter-spacing:0; } .brand span { color:var(--muted); }
+  .card { box-shadow:none; border-radius:var(--radius); background:var(--panel); padding:12px 14px; }
+  .card.stage:hover { transform:none; border-color:var(--line); }
+  .card.debugcard { border-left:1px solid var(--line); }
+  .problems { border-left:3px solid var(--bad); }
+  h2 { font-size:15px; text-transform:none; letter-spacing:0; color:var(--text); font-weight:600; margin:28px 0 10px; display:block; }
+  h2::after { content:none; }
+  .hero h1 { font-size:24px; font-weight:600; letter-spacing:0; } .hero p { color:var(--muted); }
+  button, a.btn { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:var(--radius); font-weight:500; padding:7px 13px; }
+  button.secondary, button.small { background:var(--panel2); }
+  button#boot, button#bootbtn, a.btn { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:hover, a.btn:hover { filter:none; border-color:var(--muted); }
+  .tabs button { background:transparent; border:1px solid transparent; color:var(--muted); }
+  .tabs button.on { background:var(--panel2); border-color:var(--line); color:var(--text); }
+  .dd > button.ddbtn { border:0; background:transparent; } .dd > button.ddbtn:hover, .dd.open > button.ddbtn { background:var(--panel2); }
+  .ddmenu { background:var(--panel); border-color:var(--line); border-radius:var(--radius); box-shadow:var(--shadow); }
+  .ddmenu a:hover, .ddmenu a:focus { background:var(--panel2); }
+  nav.ddnav > a.plain:hover { background:var(--panel2); }
+  pre, .txtin, #bdin, select.dbgsel, .bar { background:var(--inset); color:var(--text); border-color:var(--line); border-radius:var(--radius); }
+  #uart, #shellterm, #status, #log, #bdout, #regs, #dbgdev, #dbgexc { color:var(--text); background:var(--inset); }
+  #status { color:var(--text); }
+  code { background:var(--panel2); }
+  .stat, .dbgstrip > div { background:var(--panel2); border:1px solid var(--line); border-radius:var(--radius); padding:7px 10px; }
+  .stat { margin:0; }
+  .dbgstrip > div { background:var(--panel2); }
+  .stat .k, .dbgstrip .k, #livebar b, .panel h4, table.dbg th { text-transform:none; letter-spacing:0; font-size:12px; }
+  .stat .v { font-size:16px; }
+  .pill { border-radius:var(--radius); } .pill.live::before, .pill.run::before { content:none; }
+  .pill.live, .pill.run { color:var(--ok); border-color:var(--line); }
+  #livebar { background:var(--panel2); }
+  .bar > div { background:var(--accent); }
+  #dropzone, .awaiting { background:var(--panel); border-color:var(--line); }
+  .awaiting-tag { color:var(--warn); border-color:var(--line); }
+  table.dbg td, table.dbg th { border-bottom-color:var(--line); }
+  ul.tl { border-left-color:var(--line); } ul.tl li::before { background:var(--muted); width:8px; height:8px; left:-5px; } ul.tl li { color:var(--text); }
+  .bigphone canvas, #fbcanvas { border-color:#2a2e34 !important; }
+  @media (max-width:700px) { .top .in { padding:6px 12px; gap:4px 10px; } nav.ddnav { flex-wrap:wrap; } #runpill { display:none; } .dd { position:static; } .ddmenu, .dd.view .ddmenu { left:8px !important; right:8px !important; min-width:0 !important; top:100%; max-height:70vh; overflow:auto; } .dd > button.ddbtn, nav.ddnav > a.plain { padding:6px 8px; } #livebar .in { padding:4px 12px; } main { padding:14px 12px 40px; } }
+
+  /* ===== v5 Apple-style: system font, translucent bar, grouped lists, segmented controls, switches. Generic design language, own icons. ===== */
+  :root { --bg:#000; --panel:#1c1c1e; --panel2:#2c2c2e; --inset:#101012; --line:#38383a; --text:#f2f2f7; --muted:#98989f; --fill:#2c2c2e; --accent:#0a84ff;
+          --ok:#30d158; --warn:#ff9f0a; --bad:#ff453a; --radius:12px; --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif; }
+  :root[data-theme=light] { --bg:#f2f2f7; --panel:#ffffff; --panel2:#f2f2f7; --inset:#f2f2f7; --line:#d1d1d6; --text:#1c1c1e; --muted:#6c6c70; --fill:#e5e5ea; --accent:#007aff; --ok:#248a3d; --warn:#b25000; --bad:#d70015; }
+  @media (prefers-color-scheme: light) { :root:not([data-theme]) { --bg:#f2f2f7; --panel:#ffffff; --panel2:#f2f2f7; --inset:#f2f2f7; --line:#d1d1d6; --text:#1c1c1e; --muted:#6c6c70; --fill:#e5e5ea; --accent:#007aff; --ok:#248a3d; --warn:#b25000; --bad:#d70015; } }
+  body { font-family:var(--font); -webkit-font-smoothing:antialiased; }
+  header.top { background:color-mix(in srgb, var(--panel) 72%, transparent); -webkit-backdrop-filter:saturate(180%) blur(20px); backdrop-filter:saturate(180%) blur(20px); border-bottom:.5px solid var(--line); }
+  .brand { display:flex; align-items:center; gap:8px; font-weight:600; } .brand::before { content:""; width:22px; height:22px; border-radius:6px; background:linear-gradient(160deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #000)); }
+  .brand span { display:none; }
+  #livebar { background:transparent; border-top:.5px solid var(--line); }
+  .card { border:0; border-radius:var(--radius); background:var(--panel); }
+  .card.stage { background:var(--panel); }
+  h2 { font-size:22px; font-weight:700; letter-spacing:-.3px; margin:34px 0 10px; }
+  .panel h4, .dd.view h5 { font-size:12px; font-weight:400; text-transform:uppercase; letter-spacing:.3px; color:var(--muted); margin:16px 0 6px 12px; }
+  button, a.btn { border:0; border-radius:999px; background:color-mix(in srgb, var(--accent) 16%, transparent); color:var(--accent); font-weight:500; padding:7px 16px; }
+  button.secondary, button.small { background:var(--fill); color:var(--text); }
+  button#boot, button#bootbtn, a.btn { background:var(--accent); color:#fff; }
+  button:hover, a.btn:hover { border:0; opacity:.85; } button:active { opacity:.6; transform:none; }
+  button.small { padding:5px 12px; }
+  .tabs { background:var(--fill); border-radius:9px; padding:2px; gap:2px; display:flex; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
+  .tabs::-webkit-scrollbar { display:none; }
+  .tabs button { flex:1 0 auto; border-radius:7px; background:transparent; color:var(--text); padding:5px 12px; font-size:13px; white-space:nowrap; }
+  .tabs button.on { background:var(--panel); box-shadow:0 1px 3px rgba(0,0,0,.25); } :root[data-theme=light] .tabs button.on { box-shadow:0 1px 3px rgba(0,0,0,.15); }
+  .tabs.dbgtabs-wide { display:none; } @media (min-width:900px) { .tabs.dbgtabs-wide { display:flex; } }
+  .dd > button.ddbtn { border-radius:8px; color:var(--text); font-weight:400; opacity:.75; } .dd > button.ddbtn:hover, .dd.open > button.ddbtn { opacity:1; background:var(--fill); }
+  .ddmenu { background:color-mix(in srgb, var(--panel) 85%, transparent); -webkit-backdrop-filter:saturate(180%) blur(24px); backdrop-filter:saturate(180%) blur(24px); border:.5px solid var(--line); border-radius:14px; box-shadow:0 12px 40px rgba(0,0,0,.35); }
+  .ddmenu a { border-radius:8px; } .ddmenu a:hover, .ddmenu a:focus { background:var(--accent); color:#fff; } .ddmenu a:hover small { color:rgba(255,255,255,.8); }
+  nav.ddnav > a.plain { color:var(--text); opacity:.75; }
+  pre, .txtin, #bdin, select.dbgsel { border:0; background:var(--inset); border-radius:10px; }
+  .txtin, #bdin { padding:8px 12px; }
+  select.dbgsel { border:.5px solid var(--line); background:var(--panel2); }
+  .stat, .dbgstrip > div { background:var(--panel2); border:0; border-radius:10px; }
+  .stat .k, .dbgstrip .k { color:var(--muted); font-size:11.5px; }
+  .pill { border:0; background:var(--fill); border-radius:999px; padding:3px 11px; color:var(--text); }
+  .pill.live, .pill.run { background:color-mix(in srgb, var(--ok) 20%, transparent); color:var(--ok); }
+  /* grouped inset tables */
+  table.dbg { border-collapse:separate; border-spacing:0; background:var(--panel2); border-radius:10px; overflow:hidden; width:100%; }
+  table.dbg td, table.dbg th { padding:8px 12px; border-bottom:.5px solid var(--line); }
+  table.dbg tr:last-child td { border-bottom:0; }
+  table.dbg th { background:var(--panel2); color:var(--muted); font-weight:500; }
+  table.dbg td.k { color:var(--muted); }
+  /* switches */
+  input[type=checkbox] { appearance:none; -webkit-appearance:none; width:42px; height:25px; border-radius:13px; background:var(--fill); position:relative; cursor:pointer; flex:none; margin:0 6px 0 0; vertical-align:middle; transition:background .2s; }
+  input[type=checkbox]::after { content:""; position:absolute; top:2px; left:2px; width:21px; height:21px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.35); transition:left .2s; }
+  input[type=checkbox]:checked { background:var(--ok); } input[type=checkbox]:checked::after { left:19px; }
+  .dd.view label { justify-content:space-between; flex-direction:row-reverse; padding:6px 0; border-bottom:.5px solid var(--line); } .dd.view label:last-of-type { border-bottom:0; }
+  .dd.view input[type=checkbox] { margin:0; }
+  .dd.view .seg { background:var(--fill); border-radius:9px; padding:2px; } .dd.view .seg button { flex:1; border-radius:7px; background:transparent; color:var(--text); } .dd.view .seg button.on { background:var(--panel); color:var(--text); box-shadow:0 1px 3px rgba(0,0,0,.25); }
+  .dd.view .seg + h5 { margin-left:0; } .dd.view h5 { margin-left:0; }
+  ul.tl li::before { background:var(--accent); }
+  .problems { border-left:0; background:color-mix(in srgb, var(--bad) 14%, var(--panel)); }
+  #dropzone { background:var(--panel); border:1.5px dashed var(--line); }
+  .ovbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 6px; }
+
+  .bpwrap { position:relative; display:inline-block; line-height:0; }
+  .bpwrap canvas { display:block; }
+  .bpdbg { position:absolute; left:8px; right:8px; bottom:8px; line-height:1.35; pointer-events:none; }
+  .bpdbg pre { background:color-mix(in srgb, #000 62%, transparent); -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); color:#f2f2f7; border-radius:12px; padding:8px 10px; font-size:11px; margin:0; white-space:pre-wrap; overflow:hidden; max-height:40%; }
+  .bpctl { display:none; position:absolute; top:10px; right:10px; gap:6px; line-height:1; }
+  .bpwrap:fullscreen { background:#000; display:flex; align-items:center; justify-content:center; }
+  .bpwrap:fullscreen canvas { height:100vh; width:auto; max-width:100vw; border:0 !important; border-radius:0 !important; aspect-ratio:828/1792; }
+  .bpwrap:fullscreen .bpctl { display:flex; }
+  .bpwrap:fullscreen .bpdbg { left:auto; right:auto; width:min(100vw, 56.4vh); bottom:12px; }
+  mark { background:color-mix(in srgb, var(--warn) 45%, transparent); color:inherit; border-radius:3px; }
+  .hl-bad { color:var(--bad); font-weight:600; } .hl-warn { color:var(--warn); }
+  .heat { display:inline-block; height:9px; border-radius:3px; background:var(--accent); vertical-align:middle; }
+  .heat.hot { background:var(--bad); }
+  .diffcol { display:grid; grid-template-columns:1fr 1fr; gap:10px; } @media (max-width:700px) { .diffcol { grid-template-columns:1fr; } }
+  .changed { color:var(--warn); font-weight:600; }
+
+  .bpsplit { display:flex; gap:0; align-items:flex-start; }
+  .bpphone { display:flex; align-items:center; gap:8px; }
+  .bphw { display:flex; flex-direction:column; gap:10px; }
+  .hwbtn { writing-mode:horizontal-tb; font-size:11px; padding:10px 6px; min-width:46px; border-radius:8px; background:var(--fill); color:var(--muted); cursor:not-allowed; opacity:.75; }
+  .bpdebughost { display:none; }
+  #bpsplit:fullscreen { background:var(--bg); color:var(--text); display:flex; align-items:stretch; padding:8px; gap:12px; overflow:hidden; }
+  #bpsplit:fullscreen .bpphone { flex:none; align-items:center; height:100%; }
+  #bpsplit:fullscreen .bpwrap canvas { height:calc(100vh - 16px); width:auto; max-width:none; }
+  #bpsplit:fullscreen .bpdebughost { display:block; flex:1; min-width:0; overflow:auto; }
+  #bpsplit:fullscreen .bpdebughost .debugcard { margin:0; }
+  #bpsplit:fullscreen .bpctl { display:flex; }
+  @media (max-aspect-ratio:1/1) { #bpsplit:fullscreen { flex-direction:column; } #bpsplit:fullscreen .bpphone { height:56vh; } #bpsplit:fullscreen .bpwrap canvas { height:54vh; } #bpsplit:fullscreen .bpdebughost { flex:1; } }
+  /* compact density + hidden sections */
+  :root[data-density=compact] body { font-size:13px; } :root[data-density=compact] main { padding-top:10px; }
+  :root[data-density=compact] h2 { margin:16px 0 6px; } :root[data-density=compact] .card { padding:8px 10px; }
+  :root[data-density=compact] .hero p, :root[data-density=compact] .small.hint { display:none; }
+  [data-sec][hidden] { display:none !important; }
+  .dd.view .ddmenu { min-width:250px; padding:10px 12px; } .dd.view label { display:flex; gap:8px; align-items:center; font-size:13px; padding:3px 0; cursor:pointer; }
+  .dd.view h5 { margin:8px 0 4px; font-size:11px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.6px; } .dd.view h5:first-child { margin-top:0; }
+  .dd.view .seg { display:flex; gap:6px; } .dd.view .seg button { padding:4px 10px; font-size:12.5px; } .dd.view .seg button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .dd.view .ddmenu { right:0; left:auto; }
   footer { color:var(--muted); font-size:12.5px; border-top:1px solid var(--line); margin-top:40px; padding-top:16px; }
 </style>
 </head>
@@ -134,16 +281,18 @@
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Overview</button><div class="ddmenu">
       <a href="#state">Boot state<small>Where the boot stands</small></a><a href="#timeline">Boot timeline<small>Stamped events</small></a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Run</button><div class="ddmenu">
-      <a href="#setup">Setup<small>Translator pack and kernel</small></a><a href="#run">Controls<small>Boot, pause, step</small></a><a href="#screen">Screen<small>828 &times; 1792 display</small></a><a href="phone.html" target="_blank" rel="noopener">Phone view &#8599;<small>Large display, opens in a new tab</small></a></div></div>
+      <a href="#setup">Setup<small>Translator pack and kernel</small></a><a href="#run">Controls<small>Boot, pause, step</small></a><a href="#screen">Screen<small>828 &times; 1792 display</small></a><a href="#screen" data-screen="large">Large phone view<small>Tab inside the Screen section</small></a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Consoles</button><div class="ddmenu">
       <a href="#serial">Serial (UART)</a><a href="#shell">Shell terminal</a><a href="#console">Backdoor console</a></div></div>
     <div class="dd"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">Debug</button><div class="ddmenu" id="dbgmenu">
       <a href="#debug" data-goto="status">Status</a><a href="#debug" data-goto="cpu">CPU</a><a href="#debug" data-goto="regs">Registers</a><a href="#debug" data-goto="exc">Exceptions &amp; IRQs</a><a href="#debug" data-goto="mem">Memory</a><hr><a href="#debug" data-goto="env">Environment &amp; browser</a><a href="#debug" data-goto="events">Events</a></div></div>
+    <div class="dd view"><button class="ddbtn" aria-haspopup="true" aria-expanded="false">View</button><div class="ddmenu" id="viewmenu" onclick="event.stopPropagation()"></div></div>
     <a class="plain" href="https://github.com/a-user-of-python/fakedevice">Source &#8599;</a>
   </nav>
   <div style="flex:1"></div>
   <span class="pill" id="runpill">idle</span>
-</div></header>
+</div>
+<div id="livebar"><div class="in" id="livebarin"></div></div></header>
 <main>
 <section class="hero">
   <div class="small">iOS 14.8 (18H17) · iPhone 11 (t8030 / A13) · ARM64 interpreter + JIT in your browser</div>
@@ -252,15 +401,34 @@
 </div>
 
 <h2 id="screen">Screen — the iPhone 11 display (828 × 1792)</h2>
-<div class="card" style="display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start">
-  <canvas id="fbcanvas" width="828" height="1792" style="width:276px; height:597px; background:#000; border:10px solid #222; border-radius:36px; image-rendering:auto"></canvas>
-  <div style="flex:1; min-width:260px">
-    <p class="small">The boot chain hands the kernel a real framebuffer in <code>boot_args.Video</code> (828×1792, 32 bpp, at
-    physical 0x9_0000_0000), the way iBoot does. Everything drawn here is drawn by the unmodified iOS kernel's own video console;
-    the page only copies that memory onto the canvas. The display controller (AppleCLCD) is being modelled and there is no GPU model yet, so backboardd and
-    SpringBoard cannot draw here yet. The console and the shell stay on the serial port below, never on this screen.</p>
-    <p class="small" id="fbinfo">No framebuffer yet.</p>
-    <p><a class="btn" href="phone.html" target="_blank" rel="noopener">Open large phone display ↗</a></p>
+<div class="card">
+  <div class="tabs" id="scrtabs" role="tablist"><button data-st="small" class="on" role="tab">Compact</button><button data-st="large" role="tab">Large phone view</button></div>
+  <div id="scr_small" style="display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start">
+    <canvas id="fbcanvas" width="828" height="1792" style="width:276px; height:597px; background:#000; border:10px solid #222; border-radius:36px; image-rendering:auto"></canvas>
+    <div style="flex:1; min-width:260px">
+      <p class="small">The boot chain hands the kernel a real framebuffer in <code>boot_args.Video</code> (828×1792, 32 bpp, at
+      physical 0x9_0000_0000), the way iBoot does. Everything drawn here is drawn by the unmodified iOS kernel's own video console;
+      the page only copies that memory onto the canvas. The display controller (AppleCLCD) is being modelled and there is no GPU model yet, so backboardd and
+      SpringBoard cannot draw here yet. The console and the shell stay on the serial port below, never on this screen.</p>
+      <p class="small" id="fbinfo">No framebuffer yet.</p>
+    </div>
+  </div>
+  <div id="scr_large" hidden>
+    <div class="bigphone"><div class="bpsplit" id="bpsplit"><div class="bpphone"><div class="bphw" id="hwl"><button class="hwbtn" id="hw_mute" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Mute</button><button class="hwbtn" id="hw_volup" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Vol +</button><button class="hwbtn" id="hw_voldn" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Vol −</button></div><div class="bpwrap" id="bpwrap"><canvas id="bigcanvas" width="828" height="1792"></canvas>
+        <div class="bpdbg" id="bpdbg" hidden><pre id="bpdbgtxt"></pre></div>
+        <div class="bpctl"><button id="bp_dbgbtn" class="secondary small">Debug</button><button id="bp_fs2" class="secondary small">Exit full screen</button></div></div>
+      <div class="bphw" id="hwr"><button class="hwbtn" id="hw_power" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Power</button><button class="hwbtn" id="hw_home" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Home</button></div></div><div class="bpdebughost" id="bpdebughost"></div></div>
+      <div class="bigside">
+        <div><div class="k">State</div><div class="v" id="bp_state">—</div></div>
+        <div><div class="k">Instructions</div><div class="v" id="bp_ic">—</div></div>
+        <div><div class="k">Speed</div><div class="v" id="bp_ips">—</div></div>
+        <div><div class="k">Pixels drawn</div><div class="v" id="bp_lit">—</div></div>
+        <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:14px"><input type="checkbox" id="bp_dbgchk"> Debug overlay</label>
+        <button id="bp_fs" class="secondary">Full screen</button>
+        <button id="bp_fs_split" class="secondary">Full screen with debug</button>
+        <div class="small" id="bp_scale" style="margin-top:10px">—</div>
+        <div class="small" style="margin-top:10px;max-width:230px">Hardware buttons are shown but disabled: the emulator has no button, GPIO, HID or SMC-event model yet, so presses have nowhere to go.</div>
+      </div></div>
   </div>
 </div>
 
@@ -292,9 +460,12 @@
     <div><div class="k">Panic</div><div class="v" id="ds_panic">—</div></div>
   </div>
   <div class="tabs dbgtabs-wide" id="dbgtabs">
-    <button data-t="status" class="on">Status</button><button data-t="cpu">CPU</button><button data-t="regs">Registers</button><button data-t="sys">Sysregs</button><button data-t="exc">Exceptions &amp; IRQs</button><button data-t="trace">Trace &amp; breakpoints</button><button data-t="mem">Memory</button><button data-t="ram">RAM</button><button data-t="storage">Storage</button><button data-t="iop">Processors &amp; mailbox</button><button data-t="dev">MMIO / devices</button><button data-t="adt">Device tree</button><button data-t="env">Environment</button><button data-t="events">Events</button><button data-t="log">Machine log</button>
+    <button data-t="status" class="on">Status</button><button data-t="overview">Overview</button><button data-t="perf">Performance</button><button data-t="map">Memory map</button><button data-t="cpu">CPU</button><button data-t="regs">Registers</button><button data-t="sys">Sysregs</button><button data-t="exc">Exceptions &amp; IRQs</button><button data-t="trace">Trace &amp; breakpoints</button><button data-t="mem">Memory</button><button data-t="ram">RAM</button><button data-t="storage">Storage</button><button data-t="iop">Processors &amp; mailbox</button><button data-t="dev">MMIO / devices</button><button data-t="adt">Device tree</button><button data-t="env">Environment</button><button data-t="events">Events</button><button data-t="log">Machine log</button>
   </div>
   <pre id="status" data-p="status">No machine yet. Run the self-test or boot the kernel.</pre>
+  <div class="panel" id="dbgoverview" data-p="overview" hidden>—</div>
+  <div class="panel" id="dbgperf" data-p="perf" hidden>—</div>
+  <div class="panel" id="dbgmap" data-p="map" hidden>—</div>
   <div class="panel" id="dbgcpu" data-p="cpu" hidden>—</div>
   <pre id="regs" data-p="regs" hidden>—</pre>
   <pre id="dbgsys" data-p="sys" hidden>—</pre>
@@ -6078,9 +6249,6 @@ document.getElementById('selftest').addEventListener('click', function () {
 
 // Screen: copy the guest framebuffer (xRGB8888 little-endian: B,G,R,x in memory) onto the canvas a few times a second.
 var fbTimer = null;
-// Mirror the screen to the large phone page (phone.html) in another tab: it asks over a BroadcastChannel, we send frames only while it is listening.
-var fbChan = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('fakedevice-screen') : null, fbViewers = 0, fbViewerSeen = 0;
-if (fbChan) fbChan.onmessage = function (e) { if (e.data && e.data.t === 'hello') { fbViewers = 1; fbViewerSeen = Date.now(); } };
 function fbStart() {
   var cv = document.getElementById('fbcanvas'), ctx = cv.getContext('2d'), FB = FRAMEBUFFER_N104, n = FB.width * FB.height * 4;
   var img = ctx.createImageData(FB.width, FB.height), info = document.getElementById('fbinfo'), last = -1;
@@ -6093,10 +6261,10 @@ function fbStart() {
     var d = img.data, lit = 0;
     for (var j = 0; j < n; j += 4) { d[j] = src[j + 2]; d[j + 1] = src[j + 1]; d[j + 2] = src[j]; d[j + 3] = 255; if (src[j] | src[j + 1] | src[j + 2]) lit++; }
     ctx.putImageData(img, 0, 0);
-    if (fbChan && fbViewers && Date.now() - fbViewerSeen < 5000) {
-      var st = document.getElementById('runpill');
-      fbChan.postMessage({ t: 'frame', w: FB.width, h: FB.height, pix: new Uint8ClampedArray(d), lit: lit, state: st ? st.textContent : '', ic: (document.getElementById('s_ic') || {}).textContent, ips: (document.getElementById('s_ips') || {}).textContent });
-    } else fbViewers = 0;
+    var big = document.getElementById('bigcanvas');
+    if (big && !document.getElementById('scr_large').hidden) big.getContext('2d').putImageData(img, 0, 0);
+    window.__fbLit = lit;
+    var sg = 0; for (var q = 0; q < d.length; q += 4093) sg = (sg * 31 + d[q] + d[q + 1] * 3 + d[q + 2] * 7) | 0; if (window.__fbSig !== undefined && sg !== window.__fbSig) window.__fbPresents = (window.__fbPresents || 0) + 1; window.__fbSig = sg; window.__fbPolls = (window.__fbPolls || 0) + 1;
     if (lit !== last) { last = lit; info.textContent = lit ? lit.toLocaleString() + ' pixels drawn by the guest.' : 'Framebuffer handed over; nothing drawn yet.'; }
   }, machine && machine.readBlock ? 250 : 3000);
 }
@@ -7074,6 +7242,395 @@ autoAcquire();
     for (var k in map) { var a = $(k), b = $(map[k]); if (a && b && a.textContent !== b.textContent) a.textContent = b.textContent; }
     var e = $('dbgenv'); if (e && !e.hidden) env();
   }, 500);
+})();
+
+/* UI redesign v3: Large phone view as a tab inside Screen, always-visible live status bar, full-width debug strip. Reads existing ids only. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function setScr(which) {
+    var big = which === 'large';
+    $('scr_small').style.display = big ? 'none' : 'flex'; $('scr_large').hidden = !big;
+    Array.prototype.forEach.call(document.querySelectorAll('#scrtabs button'), function (b) { b.classList.toggle('on', b.getAttribute('data-st') === which); });
+    if (big) { var c = $('fbcanvas'), g = $('bigcanvas').getContext('2d'); try { g.drawImage(c, 0, 0); } catch (e) {} }
+  }
+  $('scrtabs').addEventListener('click', function (e) { var t = e.target.getAttribute && e.target.getAttribute('data-st'); if (t) setScr(t); });
+  document.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('[data-screen]'); if (a) setScr(a.getAttribute('data-screen')); });
+  if (location.hash === '#screen-large') { setScr('large'); location.hash = '#screen'; }
+  $('bp_fs').addEventListener('click', function () { var el = $('bpwrap'); (el.requestFullscreen || el.webkitRequestFullscreen || function () {}).call(el); });
+  // strip tiles: every stat tile of the Run card, mirrored into the Debug tab
+  var strip = $('dbgstrip'); strip.classList.add('wide'); strip.innerHTML = '';
+  var tiles = [['State','s_state'],['Boot stage','x_stage'],['Instructions','s_ic'],['Speed now','s_ips'],['Speed avg / peak','x_avgpk'],['Wall time','s_time'],['PC','s_pc'],['EL · MMU · DAIF','s_el'],['Exceptions · IRQs','s_exc'],['IRQs delivered','s_irq'],['JIT blocks · hit','s_jit'],['Engine','s_eng'],['UART bytes','s_uart'],['Undefined insns','s_undef'],['Devices','s_dev'],['RAM backing','s_ram'],['Disk writes','s_diskw'],['Pixels drawn','x_lit'],['Panic','s_panic']];
+  var dsEls = {};
+  tiles.forEach(function (t) { var d = document.createElement('div'); d.innerHTML = '<div class="k"></div><div class="v"></div>'; d.firstChild.textContent = t[0]; strip.appendChild(d); dsEls[t[1]] = d.lastChild; var oid = {s_state:'ds_state',s_pc:'ds_pc',s_ic:'ds_ic',s_ips:'ds_ips',s_eng:'ds_eng',s_panic:'ds_panic'}[t[1]]; if (oid) d.lastChild.id = oid; });
+  var peak = 0, sum = 0, n = 0;
+  function txt(id) { var e = $(id); return e ? e.textContent : '—'; }
+  function tick() {
+    var ips = 0; try { if (typeof lastIps === 'number') ips = lastIps; } catch (e) {}
+    var running = txt('s_state').toLowerCase().indexOf('run') >= 0;
+    if (running && ips > 0) { peak = Math.max(peak, ips); sum += ips; n++; }
+    var stage = '—'; var rows = document.querySelectorAll('#tlbody tr'); if (rows.length && rows[rows.length - 1].children.length > 3) stage = rows[rows.length - 1].children[0].textContent;
+    var x = { x_stage: stage, x_avgpk: n ? (sum / n / 1e6).toFixed(2) + ' / ' + (peak / 1e6).toFixed(2) + ' M/s' : '—', x_lit: window.__fbLit ? window.__fbLit.toLocaleString() : '—' };
+    for (var k in dsEls) { var v = x[k] !== undefined ? x[k] : txt(k); if (dsEls[k].textContent !== v) dsEls[k].textContent = v; }
+    var panic = txt('s_panic'), bad = panic && panic !== 'none' && panic !== '—';
+    var bar = [['state', txt('s_state')], ['stage', stage], ['insns', txt('s_ic')], ['speed', txt('s_ips')], ['avg/peak', x.x_avgpk], ['pc', txt('s_pc')], ['el', txt('s_el')], ['exc·irq', txt('s_exc')], ['uart', txt('s_uart')], ['jit', txt('s_jit')], ['panic', panic]];
+    var h = bar.map(function (r) { return '<span' + (r[0] === 'panic' && bad ? ' class="bad"' : '') + '><b>' + r[0] + '</b>' + String(r[1]).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>'; }).join('');
+    var lb = $('livebarin'); if (lb.getAttribute('data-h') !== h) { lb.innerHTML = h; lb.setAttribute('data-h', h); }
+    $('bp_state').textContent = txt('s_state'); $('bp_ic').textContent = txt('s_ic'); $('bp_ips').textContent = txt('s_ips'); $('bp_lit').textContent = x.x_lit;
+  }
+  setInterval(tick, 500); tick();
+})();
+
+/* UI v4: View menu (theme, density, show/hide sections, live bar) + Debug "Overview" panel. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); }, root = document.documentElement;
+  var store = {}; try { store = JSON.parse(localStorage.getItem('fd-view') || '{}'); } catch (e) {}
+  function save() { try { localStorage.setItem('fd-view', JSON.stringify(store)); } catch (e) {} }
+  // wrap each h2 + following siblings (and the hero) into a toggleable section
+  var main = document.querySelector('main'), kids = Array.prototype.slice.call(main.children), secs = [], cur = null;
+  kids.forEach(function (k) {
+    if (k.tagName === 'FOOTER') { cur = null; return; }
+    if (k.tagName === 'H2' || k.classList.contains('hero')) {
+      cur = document.createElement('section'); main.insertBefore(cur, k);
+      cur.setAttribute('data-sec', secs.length); cur._label = k.classList.contains('hero') ? 'Intro' : k.textContent.split(' — ')[0].replace(/^Where the boot stands$/, 'Boot state');
+      secs.push(cur);
+    }
+    if (cur) cur.appendChild(k);
+  });
+  var m = $('viewmenu'), h = '<h5>Theme</h5><div class="seg" id="v_theme"><button data-v="auto">Auto</button><button data-v="dark">Dark</button><button data-v="light">Light</button></div>' +
+    '<h5>Density</h5><div class="seg" id="v_dens"><button data-v="comfortable">Comfortable</button><button data-v="compact">Compact</button></div>' +
+    '<h5>Show</h5><label><input type="checkbox" id="v_livebar"> Live status bar</label>';
+  secs.forEach(function (c, i) { h += '<label><input type="checkbox" data-sec="' + i + '"> ' + c._label.replace(/</g, '&lt;') + '</label>'; });
+  h += '<h5>Presets</h5><div class="seg"><button id="v_all">Show all</button><button id="v_dbg">Debug only</button></div>';
+  m.innerHTML = h;
+  function apply() {
+    if (store.theme === 'dark' || store.theme === 'light') root.setAttribute('data-theme', store.theme); else root.removeAttribute('data-theme'); root.setAttribute('data-density', store.density || 'comfortable');
+    Array.prototype.forEach.call(m.querySelectorAll('#v_theme button'), function (b) { b.classList.toggle('on', b.getAttribute('data-v') === (store.theme || 'auto')); });
+    Array.prototype.forEach.call(m.querySelectorAll('#v_dens button'), function (b) { b.classList.toggle('on', b.getAttribute('data-v') === (store.density || 'comfortable')); });
+    var hid = store.hidden || {};
+    secs.forEach(function (c, i) { c.hidden = !!hid[i]; m.querySelector('input[data-sec="' + i + '"]').checked = !hid[i]; });
+    $('livebar').hidden = store.livebar === false; $('v_livebar').checked = store.livebar !== false;
+  }
+  m.addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.parentNode.id === 'v_theme') store.theme = b.getAttribute('data-v');
+    else if (b.parentNode.id === 'v_dens') store.density = b.getAttribute('data-v');
+    else if (b.id === 'v_all') store.hidden = {};
+    else if (b.id === 'v_dbg') { store.hidden = {}; secs.forEach(function (c, i) { if (!/^(Debug|Run|Boot timeline|Screen)$/.test(c._label)) store.hidden[i] = true; }); }
+    save(); apply();
+  });
+  m.addEventListener('change', function (e) {
+    var t = e.target; if (t.id === 'v_livebar') store.livebar = t.checked;
+    else if (t.hasAttribute('data-sec')) { store.hidden = store.hidden || {}; store.hidden[t.getAttribute('data-sec')] = !t.checked; }
+    save(); apply();
+  });
+  apply();
+  // nav links to hidden sections re-show them
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href^="#"]'); if (!a) return;
+    var t = document.getElementById(a.getAttribute('href').slice(1)); var sc = t && t.closest('[data-sec]');
+    if (sc && sc.hidden) { store.hidden[sc.getAttribute('data-sec')] = false; save(); apply(); }
+  });
+
+  // Overview debug panel
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function tbl(title, rows) { return '<h4>' + title + '</h4><table class="dbg">' + rows.map(function (r) { return '<tr><td class="k">' + r[0] + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>'; }
+  function t(id) { var e = $(id); return e ? e.textContent : '—'; }
+  function ov() {
+    var p = $('ovbody'); if (!p || $('dbgoverview').hidden) return;
+    var mm = null; try { mm = machine; } catch (e) {}
+    var strip = {}; Array.prototype.forEach.call(document.querySelectorAll('#dbgstrip > div'), function (d) { strip[d.firstChild.textContent] = d.lastChild.textContent; });
+    var ev = []; try { var fk = $('ovfilter').value; ev = events.filter(function (x) { return fk === 'all' || (fk === 'stage' ? x.stage : x.kind === fk); }).slice(-15).reverse(); } catch (e) {}
+    var up = ''; try { up = uartText.split('\n').filter(Boolean).slice(-3).join('  |  '); } catch (e) {}
+    var hp = performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(0) + ' MB used' : 'n/a';
+    var out = '<div class="grid g2"><div>' +
+      tbl('Execution', [['State', t('s_state')], ['Stop reason', mm && mm.trapInfo ? mm.trapInfo : '—'], ['Boot stage', strip['Boot stage']], ['Instructions', t('s_ic')], ['Speed now', t('s_ips')], ['Speed avg / peak', strip['Speed avg / peak']], ['Wall time', t('s_time')], ['Engine', t('s_eng')], ['JIT blocks · hit', t('s_jit')]]) +
+      tbl('CPU', [['PC', t('s_pc')], ['SP', mm ? '0x' + mm.sp.toString(16) : '—'], ['EL · MMU · DAIF', t('s_el')], ['Exceptions · IRQs', t('s_exc')], ['IRQs delivered', t('s_irq')], ['Undefined insns', t('s_undef')], ['Panic', t('s_panic')]]) +
+      '</div><div>' +
+      tbl('I/O and devices', [['UART bytes', t('s_uart')], ['Last UART lines', up || '—'], ['Devices', t('s_dev')], ['Disk writes (overlay)', t('s_diskw')], ['Pixels drawn', strip['Pixels drawn']]]) +
+      tbl('Memory and host', [['RAM backing', t('s_ram')], ['JS heap', hp], ['Viewport', innerWidth + ' x ' + innerHeight], ['Logical CPUs', navigator.hardwareConcurrency || '?']]) +
+      '</div></div><h4>Recent events (filtered)</h4><table class="dbg">' + (ev.length ? ev.map(function (x) { return '<tr><td class="k">' + ((x.t - (bootT0 || 0)) / 1000).toFixed(1) + ' s</td><td class="k">' + esc(x.kind) + '</td><td>' + esc(x.text) + '</td></tr>'; }).join('') : '<tr><td>No events yet.</td></tr>') + '</table>';
+    if (p._h !== out) { p._h = out; p.innerHTML = out; }
+  }
+  setInterval(ov, 500);
+})();
+
+/* UI v5: Overview controls (filter, copy/export), Performance and Memory map panels. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function hx(n) { try { return '0x' + BigInt(n).toString(16); } catch (e) { return String(n); } }
+  $('dbgoverview').innerHTML = '<div class="ovbar"><label class="small">Events <select class="dbgsel" id="ovfilter" style="min-width:0"><option value="all">all</option><option value="stage">stages only</option><option value="boot">boot</option><option value="dev">devices</option><option value="stop">stops</option></select></label>' +
+    '<button class="secondary small" id="ovcopy">Copy state JSON</button><button class="secondary small" id="ovdl">Download state JSON</button><span class="small" id="ovmsg"></span></div><div id="ovbody">—</div>';
+  function stateObj() {
+    var mm = null; try { mm = machine; } catch (e) {}
+    var o = { exported: new Date().toISOString(), tiles: {}, regs: {}, mmu: null, jit: null, events: [], uartTail: '' };
+    Array.prototype.forEach.call(document.querySelectorAll('#dbgstrip > div'), function (d) { o.tiles[d.firstChild.textContent] = d.lastChild.textContent; });
+    if (mm) {
+      try { o.pc = hx(mm.pc); o.sp = hx(mm.sp); o.status = mm.status; o.trapInfo = mm.trapInfo || null; o.icount = String(mm.icount); for (var i = 0; i < 31; i++) o.regs['x' + i] = hx(mm.x ? mm.x[i] : 0); } catch (e) {}
+      try { o.mmu = mm.mmuStats; o.jit = mm.jitStats; } catch (e) {}
+    }
+    try { o.events = events.slice(-300); o.uartTail = uartText.slice(-4000); } catch (e) {}
+    return o;
+  }
+  function json() { return JSON.stringify(stateObj(), function (k, v) { return typeof v === 'bigint' ? v.toString() : v; }, 2); }
+  $('ovcopy').addEventListener('click', function () { var j = json(); (navigator.clipboard ? navigator.clipboard.writeText(j) : Promise.reject()).then(function () { $('ovmsg').textContent = 'Copied ' + j.length.toLocaleString() + ' chars'; }, function () { $('ovmsg').textContent = 'Clipboard blocked — use Download'; }); });
+  $('ovdl').addEventListener('click', function () { var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json()], { type: 'application/json' })); a.download = 'krnl11-state.json'; a.click(); $('ovmsg').textContent = 'Downloaded'; });
+  function tbl(title, rows) { return '<h4>' + title + '</h4><table class="dbg">' + rows.map(function (r) { return '<tr><td class="k">' + r[0] + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>'; }
+  function spark(a) { var ch = '▁▂▃▄▅▆▇█', mx = Math.max.apply(null, a) || 1; return a.map(function (v) { return ch[Math.min(7, Math.floor(v / mx * 7.99))]; }).join(''); }
+  function perf() {
+    var p = $('dbgperf'); if (p.hidden) return; var mm = null; try { mm = machine; } catch (e) {} if (!mm) { p.textContent = 'No machine yet.'; return; }
+    var out = '', m = null, j = null; try { m = mm.mmuStats; j = mm.jitStats; } catch (e) {}
+    if (m) { var tot = (m.tlbHits || 0) + (m.tlbMisses || 0); out += tbl('MMU and TLB', Object.keys(m).map(function (k) { return [k, Number(m[k]).toLocaleString()]; }).concat([['TLB hit rate', tot ? (100 * m.tlbHits / tot).toFixed(2) + ' %' : '—']])); }
+    if (j) out += tbl('JIT', Object.keys(j).map(function (k) { return [k, typeof j[k] === 'number' ? j[k].toLocaleString() : String(j[k])]; }));
+    var h = []; try { h = ipsHist.slice(-60); } catch (e) {}
+    if (h.length) out += tbl('Throughput (last ' + h.length + ' samples)', [['min / avg / max', (Math.min.apply(null, h) / 1e6).toFixed(2) + ' / ' + (h.reduce(function (a, b) { return a + b; }, 0) / h.length / 1e6).toFixed(2) + ' / ' + (Math.max.apply(null, h) / 1e6).toFixed(2) + ' M/s'], ['trend', spark(h)]]);
+    var hot = []; try { hot = mm.jitHot ? mm.jitHot(15) : []; } catch (e) {}
+    out += '<h4>Hottest compiled blocks</h4>' + (hot.length ? '<table class="dbg"><tr><th>PC</th><th>Runs</th><th>Instructions</th></tr>' + hot.map(function (b) { return '<tr><td>' + hx(b.pc) + '</td><td>' + Number(b.execs).toLocaleString() + '</td><td>' + Number(b.insns).toLocaleString() + '</td></tr>'; }).join('') + '</table>' : '<p class="small">Per-block data exists on the JavaScript engine only (the WebAssembly engine does not expose it).</p>');
+    if (p._h !== out) { p._h = out; p.innerHTML = out; }
+  }
+  function map() {
+    var p = $('dbgmap'); if (p.hidden) return; var rows = [], pk = null, mm = null; try { pk = packNow(); mm = machine; } catch (e) {}
+    function add(n, base, size) { try { var b = BigInt(base), z = BigInt(size); rows.push([b, n, z]); } catch (e) {} }
+    if (pk) {
+      if (pk.memory) { add('DRAM', pk.memory.dramBase, pk.memory.memSize); add('Kernel image (phys base)', pk.memory.kernelPhysBase, 0x1000); }
+      if (pk.uart) add('UART0', pk.uart.base, pk.uart.size);
+      if (pk.aic) add('AIC (interrupt controller)', 0x200000000 + parseInt(pk.aic.regOffset, 16), pk.aic.regSize);
+      if (pk.timer) add('Timer', 0x200000000 + parseInt(pk.timer.regOffset, 16), pk.timer.regSize);
+      if (pk.armIo && pk.armIo.ranges) pk.armIo.ranges.forEach(function (r, i) { add('arm-io range ' + i, r.parentAddress, r.size); });
+    }
+    try { add('Framebuffer', FRAMEBUFFER_N104.base, FRAMEBUFFER_N104.width * FRAMEBUFFER_N104.height * 4); } catch (e) {}
+    ((mm && mm.devices) || []).forEach(function (d) { if (d.base !== undefined) add('device: ' + (d.name || '?'), d.base, d.size || 0); });
+    rows.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+    var out = '<h4>Physical address map (' + rows.length + ' regions)</h4><table class="dbg"><tr><th>Start</th><th>End</th><th>Size</th><th>Region</th></tr>' + rows.map(function (r) { return '<tr><td>' + hx(r[0]) + '</td><td>' + hx(r[0] + r[2]) + '</td><td>' + (r[2] >= 1048576n ? (Number(r[2]) / 1048576).toFixed(0) + ' MiB' : (Number(r[2]) / 1024).toFixed(0) + ' KiB') + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>';
+    out += '<p class="small" style="margin:8px 12px">Built from the translator pack, the framebuffer handoff and the attached device models. Syscall and process-spawn logs are not available: the emulator sees instructions and exceptions, not userspace semantics.</p>';
+    if (p._h !== out) { p._h = out; p.innerHTML = out; }
+  }
+  setInterval(function () { perf(); map(); }, 700);
+})();
+
+/* UI v6: kernel log search + panic decode, PC/symbols/disasm/backtrace, watch list + register diff, device heatmap + mailbox logs + exception timeline, milestones vs known-good, state compare, phone overlay. Page-side only; no core changes. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function M() { try { return machine; } catch (e) { return null; } }
+  function G(name, d) { try { return eval(name); } catch (e) { return d; } }
+  function hx(n) { try { return '0x' + BigInt(n).toString(16); } catch (e) { return String(n); } }
+  function N(n) { return Number(n).toLocaleString('en-US'); }
+  function ls(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }
+  function lset(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  var tabs = $('dbgtabs'), sel = $('dbgsel'), anchor = $('dbgcpu');
+  function addTab(key, label, html) {
+    var b = document.createElement('button'); b.setAttribute('data-t', key); b.textContent = label; tabs.appendChild(b);
+    var o = document.createElement('option'); o.value = key; o.textContent = label; sel.appendChild(o);
+    var d = document.createElement('div'); d.className = 'panel'; d.id = 'dbg_' + key; d.setAttribute('data-p', key); d.hidden = true; d.innerHTML = html; anchor.parentNode.insertBefore(d, anchor); return d;
+  }
+  function vis(key) { var e = $('dbg_' + key); return e && !e.hidden; }
+  function table(head, rows) { return '<table class="dbg">' + (head ? '<tr>' + head.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '</tr>' : '') + rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>'; }
+  function put(el, h) { if (el._h !== h) { el._h = h; el.innerHTML = h; } }
+
+  /* ---- symbols ---- */
+  var syms = []; function loadSyms() { syms = (ls('fd-syms-text', '') || '').split('\n').map(function (l) { var m = l.trim().match(/^(?:0x)?([0-9a-fA-F]+)\s+(?:[A-Za-z]\s+)?(\S+)/); return m ? [BigInt('0x' + m[1]), m[2]] : null; }).filter(Boolean).sort(function (a, b) { return a[0] < b[0] ? -1 : 1; }); }
+  loadSyms();
+  function sym(addr) { try { var a = BigInt(addr), best = null; for (var i = 0; i < syms.length; i++) { if (syms[i][0] <= a) best = syms[i]; else break; } if (best && a - best[0] < 0x100000n) return best[1] + (a === best[0] ? '' : '+' + hx(a - best[0])); } catch (e) {} return ''; }
+  function lab(addr) { var s = sym(addr); return hx(addr) + (s ? ' <span class="small">' + esc(s) + '</span>' : ''); }
+
+  /* ---- Kernel log ---- */
+  var kl = addTab('klog', 'Kernel log', '<div class="ovbar"><input class="txtin" id="klq" placeholder="Search the kernel log…" style="flex:1;min-width:180px"><select class="dbgsel" id="klmode" style="min-width:0"><option value="all">all lines</option><option value="match">matching only</option><option value="bad">errors and panics</option></select><label class="small"><input type="checkbox" id="klre"> regex</label><button class="secondary small" id="klcopy">Copy shown</button><span class="small" id="klcount"></span></div><div id="klpanic"></div><pre id="kltext" style="max-height:440px"></pre>');
+  var BAD = /panic|assert|fatal|abort|Debugger message|kernel data|SError|corrupt/i, WARN = /warn|fail|error|timeout|denied|invalid|cannot|unable/i;
+  function klog() {
+    if (!vis('klog')) return; var text = G('uartText', ''), lines = text.split('\n').slice(-4000), q = $('klq').value, mode = $('klmode').value, re = null;
+    if (q) { try { re = new RegExp($('klre').checked ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'); } catch (e) { re = null; } }
+    var shown = lines.filter(function (l) { return mode === 'bad' ? BAD.test(l) : (mode === 'match' && re ? (re.lastIndex = 0, re.test(l)) : true); });
+    $('klcount').textContent = shown.length + ' of ' + lines.length + ' lines';
+    var out = shown.slice(-700).map(function (l) { var h = esc(l); if (re) { re.lastIndex = 0; h = esc(l).replace(new RegExp($('klre').checked ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), function (m) { return '<mark>' + m + '</mark>'; }); } return BAD.test(l) ? '<span class="hl-bad">' + h + '</span>' : WARN.test(l) ? '<span class="hl-warn">' + h + '</span>' : h; }).join('\n');
+    var el = $('kltext'), stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 30; if (el._h !== out) { el._h = out; el.innerHTML = out; if (stick) el.scrollTop = el.scrollHeight; }
+    var pm = null; for (var i = lines.length - 1; i >= 0 && !pm; i--) { var m = lines[i].match(/panic\(cpu (\d+) caller (0x[0-9a-fA-F]+)\):\s*(.*)/); if (m) pm = { i: i, cpu: m[1], caller: m[2], msg: m[3] }; }
+    var ptxt = G('panicText', ''), card = '';
+    if (pm || ptxt) {
+      var tail = pm ? lines.slice(pm.i + 1, pm.i + 14).filter(function (l) { return /Panicked task|Debugger message|Kernel version|lr:|Backtrace|0xffff/i.test(l); }) : [];
+      card = '<div class="card problems" style="margin-bottom:8px"><h3>Kernel panic decoded</h3>' + table(null, [['Message', esc(pm ? pm.msg : ptxt)], ['CPU', pm ? pm.cpu : '—'], ['Caller', pm ? lab(pm.caller) : '—'], ['Extra lines', esc(tail.join('  |  ') || '—')]]) + '</div>';
+    }
+    put($('klpanic'), card);
+  }
+  $('klcopy').addEventListener('click', function () { var t = $('kltext').textContent; if (navigator.clipboard) navigator.clipboard.writeText(t); $('klcount').textContent = 'copied ' + t.length + ' chars'; });
+
+  /* ---- PC, symbols, disassembly, backtrace ---- */
+  var pcp = addTab('pc', 'PC & disassembly', '<div id="pcbody">—</div><h4>Symbols</h4><p class="small" style="margin:0 12px 6px">The kernelcache symbol table is not in this repository, so addresses are shown raw unless you label them. Paste lines like <code>0xfffffff007123456 _panic</code> (nm format also works); they are saved in this browser.</p><textarea id="symtxt" class="txtin" rows="4" style="width:100%" placeholder="0xADDR name"></textarea><div class="ovbar" style="margin-top:6px"><button class="secondary small" id="symsave">Save labels</button><span class="small" id="symmsg"></span></div>');
+  $('symtxt').value = ls('fd-syms-text', ''); $('symsave').addEventListener('click', function () { lset('fd-syms-text', $('symtxt').value); loadSyms(); $('symmsg').textContent = syms.length + ' labels saved'; });
+  function rd(m, a, n) { try { return m.peekQuiet(a, n); } catch (e) { return null; } }
+  function u64(b, o) { var v = 0n; for (var i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[o + i]); return v; }
+  function pcView() {
+    if (!vis('pc')) return; var m = M(), out; if (!m) { put($('pcbody'), '<p class="small">No machine yet.</p>'); return; }
+    var pc = BigInt(m.pc), start = pc - 32n, b = rd(m, start, 80), rows = [];
+    if (b) for (var i = 0; i < 20; i++) { var a = start + BigInt(i * 4), w = (b[i * 4] | (b[i * 4 + 1] << 8) | (b[i * 4 + 2] << 16) | (b[i * 4 + 3] << 24)) >>> 0, cur = a === pc; var d = ''; try { d = G('disasm', function () { return ''; })(w, a); } catch (e) {} rows.push([(cur ? '▶ ' : '') + lab(a), ('00000000' + w.toString(16)).slice(-8), esc(d)]); }
+    var bt = [], fp = BigInt(m.regs[29]), lr = BigInt(m.regs[30]);
+    bt.push(['lr', lab(lr)]); for (var f = 0; f < 12 && fp > 0xffff && !(fp & 7n); f++) { var fr = rd(m, fp, 16); if (!fr) break; var nf = u64(fr, 0), ret = u64(fr, 8); if (!ret) break; bt.push(['#' + f, lab(ret)]); if (nf <= fp) break; fp = nf; }
+    out = '<h4>Program counter</h4>' + table(null, [['PC', lab(pc)], ['SP', hx(m.sp)], ['EL · MMU', 'EL' + m.curEl + ' · ' + (m.mmuOn ? 'on' : 'off')], ['Symbols loaded', String(syms.length)]]) +
+      '<h4>Disassembly around PC</h4>' + (rows.length ? table(['Address', 'Word', 'Decode'], rows) + '<p class="small" style="margin:6px 12px">Decode is the page\'s partial AArch64 decoder; unknown encodings show as raw words.</p>' : '<p class="small" style="margin:0 12px">PC is not readable through the page tables right now.</p>') +
+      '<h4>Backtrace (frame-pointer walk)</h4>' + table(null, bt) + '<p class="small" style="margin:6px 12px">Pause, single-step and breakpoints live in the Trace &amp; breakpoints tab; the Memory tab is the hex viewer.</p>';
+    put($('pcbody'), out);
+  }
+
+  /* ---- Watch list + register diff ---- */
+  var wl = addTab('watch', 'Watch & reg diff', '<div class="ovbar"><input class="txtin numin" id="wladdr" placeholder="0xaddress" style="width:180px"><select class="dbgsel" id="wllen" style="min-width:0"><option>8</option><option>4</option><option>16</option><option>32</option></select><button class="secondary small" id="wladd">Add watch</button><span class="small">Live values read through the page tables; changes are highlighted.</span></div><div id="wlbody"></div><h4>Registers changed since the previous pause</h4><div class="ovbar"><button class="secondary small" id="rdsnap">Set baseline now</button><span class="small" id="rdmsg"></span></div><div id="rdbody"></div>');
+  var watches = ls('fd-watch', []), lastW = {};
+  $('wladd').addEventListener('click', function () { var a = $('wladdr').value.trim(); if (!a) return; watches.push([a, parseInt($('wllen').value, 10)]); lset('fd-watch', watches); $('wladdr').value = ''; });
+  $('wlbody').addEventListener('click', function (e) { var i = e.target.getAttribute && e.target.getAttribute('data-rm'); if (i !== null && i !== undefined) { watches.splice(+i, 1); lset('fd-watch', watches); $('wlbody')._h = null; } });
+  function watchView() {
+    if (!vis('watch')) return; var m = M(), rows = watches.map(function (w, i) { var v = '—', ch = false; try { var a = BigInt(w[0]), b = rd(m, a, w[1]); if (b) { v = Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join(' '); ch = lastW[w[0]] !== undefined && lastW[w[0]] !== v; lastW[w[0]] = v; } else v = '(unmapped)'; } catch (e) { v = '(bad address)'; } return [esc(w[0]), w[1] + ' B', '<span class="' + (ch ? 'changed' : '') + '">' + v + '</span>', '<button class="secondary small" data-rm="' + i + '">Remove</button>']; });
+    var h = rows.length ? table(['Address', 'Size', 'Bytes', ''], rows) : '<p class="small" style="margin:0 12px">No watches yet.</p>'; $('wlbody').innerHTML = h;
+  }
+  var pausedSnap = null, prevSnap = null, wasRunning = false;
+  function snap(m) { var o = { pc: hx(m.pc), sp: hx(m.sp), ic: Number(m.icount) }; for (var i = 0; i < 31; i++) o['x' + i] = hx(m.regs[i]); return o; }
+  function regDiffTick() {
+    var m = M(); if (!m) return; var r = !!G('running', false);
+    if (wasRunning && !r) { prevSnap = pausedSnap; pausedSnap = snap(m); } else if (!pausedSnap && !r && m.icount) { pausedSnap = snap(m); }
+    wasRunning = r;
+    if (!vis('watch')) return;
+    var cur = r ? null : snap(m), base = prevSnap, rows = [];
+    if (cur && base) Object.keys(cur).forEach(function (k) { if (k !== 'ic' && cur[k] !== base[k]) rows.push([k, base[k], '<span class="changed">' + cur[k] + '</span>']); });
+    $('rdmsg').textContent = r ? 'running — pause to see a diff' : (base ? 'compared with the pause at instruction ' + N(base.ic) : 'pause once more (or set a baseline) to compare');
+    put($('rdbody'), rows.length ? table(['Register', 'Before', 'Now'], rows) : '<p class="small" style="margin:0 12px">' + (base ? 'No registers changed.' : '—') + '</p>');
+  }
+  $('rdsnap').addEventListener('click', function () { var m = M(); if (m) { prevSnap = snap(m); $('rdmsg').textContent = 'baseline set — step or run, then pause'; } });
+
+  /* ---- Devices, mailboxes, interrupts ---- */
+  var dv = addTab('devs', 'Devices & IRQs', '<h4>Unmodelled MMIO touches (heatmap)</h4><div id="dvmmio"></div><h4>Coprocessor mailbox logs (GPU, storage, SEP, …)</h4><div id="dvmbox"></div><h4>Exceptions and interrupts</h4><div id="dvexc"></div>');
+  var prevMmio = new Map(), prevT = 0, hotCount = {}, rates = {}, excHist = [], lastExcT = 0;
+  function sampleMmio() {
+    var m = M(); if (!m || !m.mmioLog) return; var now = performance.now(), dt = (now - prevT) / 1000; if (!prevT || dt < 0.5) { if (!prevT) prevT = now; return; }
+    m.mmioLog.forEach(function (c, k) { var r = (c - (prevMmio.get(k) || 0)) / dt; rates[k] = r; if (r > 2000) hotCount[k] = (hotCount[k] || 0) + 1; else if (r < 200) hotCount[k] = 0; prevMmio.set(k, c); }); prevT = now;
+    if (now - lastExcT > 1000) { lastExcT = now; excHist.push([Number(m.exceptions || 0), Number(m.asyncExceptions || 0)]); if (excHist.length > 90) excHist.shift(); }
+  }
+  function spark(a) { var ch = '▁▂▃▄▅▆▇█', mx = Math.max.apply(null, a) || 1; return a.map(function (v) { return ch[Math.min(7, Math.floor(v / mx * 7.99))]; }).join(''); }
+  function devView() {
+    if (!vis('devs')) return; var m = M(); if (!m) return;
+    var rows = m.mmioLog ? Array.from(m.mmioLog).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 25) : [], mx = rows.length ? rows[0][1] : 1;
+    put($('dvmmio'), rows.length ? table(['Register', 'Touches', 'Rate /s', 'Heat', ''], rows.map(function (e) { var r = rates[e[0]] || 0, stuck = (hotCount[e[0]] || 0) >= 3; return [e[0], N(e[1]), N(Math.round(r)), '<span class="heat' + (stuck ? ' hot' : '') + '" style="width:' + Math.max(2, Math.round(120 * e[1] / mx)) + 'px"></span>', stuck ? '<span class="hl-bad">likely stuck poll loop</span>' : '']; })) + '<p class="small" style="margin:6px 12px">Only MMIO that no device model claims is counted here. A register read thousands of times a second for several seconds is flagged: the guest is spinning on hardware that is not modelled. Reads and writes of modelled devices have their own counters in the Processors &amp; mailbox tab.</p>' : '<p class="small" style="margin:0 12px">No unmodelled MMIO touched yet.</p>');
+    var mb = '', dev = m.dev || {}, any = false;
+    Object.keys(dev).forEach(function (k) { var d = dev[k]; if (!d || !Array.isArray(d.log)) return; var ev = d.log.filter(function (e) { return e && (e[0] === 'a2i' || e[0] === 'i2a'); }); if (!ev.length) return; any = true;
+      var rn = G('rtkitName', function () { return ''; }); mb += '<h4>' + esc(String(d.name || k)) + ' — ' + ev.length + ' messages retained</h4>' + table(['Dir', 'Message', 'Endpoint', 'Type'], ev.slice(-18).reverse().map(function (e) { return [e[0] === 'a2i' ? 'AP → IOP' : 'IOP → AP', '0x' + e[1], String(e[2]), esc(rn(e))]; })); });
+    put($('dvmbox'), any ? mb : '<p class="small" style="margin:0 12px">No coprocessor has exchanged mailbox messages yet.</p>');
+    var el = G('excLog', []), cnt = {}; el.forEach(function (e) { cnt[e.kind] = (cnt[e.kind] || 0) + 1; });
+    var h = table(null, [['Synchronous exceptions', N(m.exceptions || 0)], ['Async (IRQ/FIQ)', N(m.asyncExceptions || 0)]].concat(Object.keys(cnt).map(function (k) { return [esc(k) + ' (last ' + el.length + ' kept)', N(cnt[k])]; })));
+    if (excHist.length > 1) { var d1 = [], d2 = []; for (var i = 1; i < excHist.length; i++) { d1.push(Math.max(0, excHist[i][0] - excHist[i - 1][0])); d2.push(Math.max(0, excHist[i][1] - excHist[i - 1][1])); } h += table(null, [['Sync per second', spark(d1)], ['IRQ per second', spark(d2)]]); }
+    h += '<h4>Recent exceptions</h4>' + (el.length ? table(['At instruction', 'Kind', 'ELR', 'FAR', 'EC'], el.slice(-15).reverse().map(function (e) { return [N(e.ic), esc(e.kind), lab(e.elr), hx(e.far), '0x' + e.ec.toString(16)]; })) : '<p class="small" style="margin:0 12px">None recorded.</p>');
+    put($('dvexc'), h + '<p class="small" style="margin:6px 12px">Syscalls and process spawns cannot be seen from here: the emulator observes instructions, exceptions and device accesses, not what userspace means by them. For userspace activity read the kernel log.</p>');
+  }
+
+  /* ---- Milestones vs known-good ---- */
+  var ms = addTab('mile', 'Milestones', '<div id="msbody">—</div>');
+  var REF = [['Shell prompt (krnl11#), GFX mailbox on', 3970469207], ['Shell prompt (krnl11#), GFX mailbox off', 4045469234]];
+  function mileView() {
+    if (!vis('mile')) return; var ev = G('events', []).filter(function (e) { return e.stage; }), m = M(), ic = m ? Number(m.icount) : 0, t0 = G('bootT0', 0);
+    var shell = ev.filter(function (e) { return /krnl11#|shell/i.test(e.text); })[0];
+    var h = '<h4>Known-good reference</h4>' + table(['Milestone', 'Reference instruction count', 'This run', 'Difference'], REF.map(function (r) { return [r[0], N(r[1]), shell ? N(shell.ic) : '<span class="small">not reached (now ' + N(ic) + ', ' + (100 * ic / r[1]).toFixed(1) + '%)</span>', shell ? (shell.ic - r[1] >= 0 ? '+' : '') + N(shell.ic - r[1]) : '—']; })) +
+      '<div class="bar"><div style="width:' + Math.min(100, 100 * ic / REF[0][1]).toFixed(1) + '%"></div></div><p class="small" style="margin:4px 12px">Reference values come from the repo notes (build/GFX-HANDSHAKE.md). No known-good counts are recorded for earlier stages, so those are shown without a comparison rather than guessed.</p>' +
+      '<h4>Stages seen this run</h4>' + (ev.length ? table(['Wall', 'Instructions', 'Δ instructions', 'Stage'], ev.map(function (e, i) { return [((e.t - t0) / 1000).toFixed(1) + ' s', N(e.ic), i ? '+' + N(e.ic - ev[i - 1].ic) : '', esc(e.text)]; })) : '<p class="small" style="margin:0 12px">Nothing yet.</p>');
+    put($('msbody'), h);
+  }
+
+  /* ---- Compare two exported states ---- */
+  var cp = addTab('cmp', 'Compare states', '<p class="small" style="margin:0 12px 8px">Export with <b>Download state JSON</b> in the Overview tab, then load two files to see only what differs.</p><div class="ovbar">A <input type="file" id="cmpa" accept=".json"> B <input type="file" id="cmpb" accept=".json"></div><div id="cmpbody"></div>');
+  var cmpS = {}; function loadCmp(k, f) { if (!f) return; var r = new FileReader(); r.onload = function () { try { cmpS[k] = JSON.parse(r.result); } catch (e) { cmpS[k] = null; $('cmpbody').textContent = 'Could not parse ' + k; return; } cmpRender(); }; r.readAsText(f); }
+  $('cmpa').addEventListener('change', function () { loadCmp('a', this.files[0]); }); $('cmpb').addEventListener('change', function () { loadCmp('b', this.files[0]); });
+  function flat(o, p, out) { Object.keys(o || {}).forEach(function (k) { var v = o[k]; if (v && typeof v === 'object') flat(v, p + k + '.', out); else out[p + k] = String(v); }); return out; }
+  function cmpRender() {
+    var a = cmpS.a, b = cmpS.b; if (!a || !b) { $('cmpbody').innerHTML = '<p class="small" style="margin:0 12px">Load both files.</p>'; return; }
+    var fa = flat({ tiles: a.tiles, regs: a.regs, pc: a.pc, sp: a.sp, status: a.status, icount: a.icount, mmu: a.mmu, jit: a.jit }, '', {}), fb = flat({ tiles: b.tiles, regs: b.regs, pc: b.pc, sp: b.sp, status: b.status, icount: b.icount, mmu: b.mmu, jit: b.jit }, '', {}), keys = {}; Object.keys(fa).concat(Object.keys(fb)).forEach(function (k) { keys[k] = 1; });
+    var rows = Object.keys(keys).filter(function (k) { return fa[k] !== fb[k]; }).map(function (k) { return [esc(k), esc(fa[k] === undefined ? '—' : fa[k]), esc(fb[k] === undefined ? '—' : fb[k])]; });
+    $('cmpbody').innerHTML = '<p class="small" style="margin:0 12px">A exported ' + esc(a.exported || '?') + ' · B exported ' + esc(b.exported || '?') + ' · ' + rows.length + ' differences · events ' + (a.events || []).length + ' vs ' + (b.events || []).length + '</p>' + (rows.length ? table(['Field', 'A', 'B'], rows) : '<p class="small" style="margin:0 12px">The states are identical.</p>');
+  }
+
+  /* ---- phone overlay ---- */
+  var ovOn = ls('fd-bpdbg', false);
+  function bpApply() { $('bp_dbgchk').checked = ovOn; $('bpdbg').hidden = !ovOn; }
+  $('bp_dbgchk').addEventListener('change', function () { ovOn = this.checked; lset('fd-bpdbg', ovOn); bpApply(); });
+  $('bp_dbgbtn').addEventListener('click', function () { ovOn = !ovOn; lset('fd-bpdbg', ovOn); bpApply(); });
+  $('bp_fs2').addEventListener('click', function () { if (document.exitFullscreen) document.exitFullscreen(); });
+  bpApply();
+  function bpTick() {
+    if (!ovOn) return; var m = M(), t = function (id) { var e = $(id); return e ? e.textContent : '—'; }, up = G('uartText', '').split('\n').filter(Boolean).slice(-3).join('\n'), pan = t('s_panic');
+    $('bpdbgtxt').textContent = 'state ' + t('s_state') + '   insns ' + t('s_ic') + '   ' + t('s_ips') + '\nPC ' + (m ? hx(m.pc) : '—') + (m && sym(m.pc) ? ' ' + sym(m.pc) : '') + '   ' + t('s_el') + '\n' + (pan !== 'none' ? 'PANIC ' + G('panicText', '') + '\n' : '') + up;
+  }
+
+  setInterval(function () { sampleMmio(); regDiffTick(); klog(); pcView(); watchView(); devView(); mileView(); bpTick(); }, 700);
+})();
+
+/* UI v7: GPU activity tab. Reads only what the browser build exposes: the GFX RTKit mailbox model, the framebuffer, and GPU lines in the kernel log. */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function M() { try { return machine; } catch (e) { return null; } }
+  function G(n, d) { try { return eval(n); } catch (e) { return d; } }
+  function N(n) { return Number(n).toLocaleString('en-US'); }
+  function esc(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  var tabs = $('dbgtabs'), sel = $('dbgsel'), anchor = $('dbgcpu');
+  var b = document.createElement('button'); b.setAttribute('data-t', 'gpu'); b.textContent = 'GPU'; tabs.appendChild(b);
+  var o = document.createElement('option'); o.value = 'gpu'; o.textContent = 'GPU'; sel.appendChild(o);
+  var pn = document.createElement('div'); pn.className = 'panel'; pn.id = 'dbg_gpu'; pn.setAttribute('data-p', 'gpu'); pn.hidden = true;
+  pn.innerHTML = '<div id="gpu_tiles" class="dbgstrip wide"></div><canvas id="gpu_graph" width="1000" height="90" style="width:100%;height:90px;background:var(--inset);border-radius:10px"></canvas><div class="small" style="margin:4px 12px">Graph: GFX mailbox messages per second (blue) and framebuffer updates per second (green), last 120 samples.</div><div id="gpu_body"></div>';
+  anchor.parentNode.insertBefore(pn, anchor);
+  var hist = { mb: [], fb: [] }, prev = null, tPrev = 0, total = { a2i: 0, i2a: 0 }, rate = { mb: 0, fb: 0 }, peak = { mb: 0, fb: 0 }, lastMsg = 0;
+  function gfxDev() { var m = M(); return m && m.dev && m.dev.gfx ? m.dev.gfx : null; }
+  function counts(d) { var a = 0, i = 0; ((d && d.log) || []).forEach(function (e) { if (!e) return; if (e[0] === 'a2i') a++; else if (e[0] === 'i2a') i++; }); return { a2i: a, i2a: i }; }
+  function sample() {
+    var now = performance.now(), d = gfxDev(), c = counts(d), pres = window.__fbPresents || 0;
+    if (!prev) { prev = { a: c.a2i + c.i2a, f: pres }; tPrev = now; return; }
+    var dt = (now - tPrev) / 1000; if (dt < 1) return;
+    rate.mb = Math.max(0, (c.a2i + c.i2a - prev.a) / dt); rate.fb = Math.max(0, (pres - prev.f) / dt); if (rate.mb > 0) lastMsg = now;
+    peak.mb = Math.max(peak.mb, rate.mb); peak.fb = Math.max(peak.fb, rate.fb);
+    hist.mb.push(rate.mb); hist.fb.push(rate.fb); if (hist.mb.length > 120) { hist.mb.shift(); hist.fb.shift(); }
+    prev = { a: c.a2i + c.i2a, f: pres }; tPrev = now; total = c;
+  }
+  function draw() {
+    var cv = $('gpu_graph'), g = cv.getContext('2d'), w = cv.width, h = cv.height; g.clearRect(0, 0, w, h);
+    [['mb', '#0a84ff'], ['fb', '#30d158']].forEach(function (s) { var a = hist[s[0]], mx = Math.max.apply(null, hist.mb.concat(hist.fb).concat([1])); g.strokeStyle = s[1]; g.lineWidth = 2; g.beginPath(); a.forEach(function (v, i) { var x = i / 119 * w, y = h - 6 - (h - 12) * v / mx; i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); });
+  }
+  function tile(k, v) { return '<div><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; }
+  function tbl(rows) { return '<table class="dbg">' + rows.map(function (r) { return '<tr><td class="k">' + r[0] + '</td><td>' + r[1] + '</td></tr>'; }).join('') + '</table>'; }
+  var NA = '<span class="small">not available</span>';
+  window.__gpuSummary = function () { var d = gfxDev(); return 'GPU mbox ' + (d ? N(total.a2i + total.i2a) + ' msgs, ' + rate.mb.toFixed(1) + '/s' : 'no GFX model') + ' · fb updates ' + rate.fb.toFixed(1) + '/s' + (d && d.st && d.st.shook ? ' · RTKit up' : ''); };
+  function render() {
+    if ($('dbg_gpu').hidden) return; var m = M(), d = gfxDev(), st = d && d.st || {};
+    var lines = G('uartText', '').split('\n'), gl = lines.filter(function (l) { return /gfx|agx|gpu|gxf|ppl/i.test(l); }), ge = gl.filter(function (l) { return /fail|error|timeout|panic|abort|invalid|unable/i.test(l); });
+    var idle = lastMsg ? Math.round((performance.now() - lastMsg) / 1000) : null, up = d ? (rate.mb > 0 ? 'active' : (total.a2i + total.i2a ? 'idle' : 'no traffic yet')) : 'no model';
+    $('gpu_tiles').innerHTML = tile('GPU state', up) + tile('Mailbox msgs/s', rate.mb.toFixed(1)) + tile('Peak msgs/s', peak.mb.toFixed(1)) + tile('Mailbox total', d ? N(total.a2i + total.i2a) : '—') + tile('Present/s', rate.fb.toFixed(1)) + tile('Peak present/s', peak.fb.toFixed(1)) + tile('GPU errors in log', N(ge.length));
+    var rn = G('rtkitName', function () { return ''; }), ev = ((d && d.log) || []).filter(function (e) { return e && (e[0] === 'a2i' || e[0] === 'i2a'); });
+    var h = '<h4>Firmware and coprocessor</h4>' + tbl([
+      ['GFX RTKit model', d ? esc(String(d.name || 'gfx')) + ' @0x' + (d.base !== undefined ? BigInt(d.base).toString(16) : '?') : NA],
+      ['RTKit handshake complete', d ? (st.shook ? 'yes' : 'no') : NA],
+      ['Messages queued for the AP', d ? String((d.q || []).length) : NA],
+      ['Seconds since last mailbox message', idle === null ? '—' : String(idle)],
+      ['GFX firmware core (second ARM64 core)', 'not attached in the browser — it runs only in the Node harness, so firmware-side state is ' + NA],
+      ['AGX rendering counters (draws, compute, blits, command buffers)', NA + ' <span class="small">the browser build has no GPU renderer; those counters live only in build/agx_* test tools</span>'],
+      ['GPU busy / idle time', NA],
+      ['GPU clock / speed', NA]]) +
+      '<h4>Display output (measured from the framebuffer)</h4>' + tbl([
+      ['Pixels drawn by the guest', window.__fbLit ? N(window.__fbLit) : '0'],
+      ['Framebuffer updates seen', N(window.__fbPresents || 0) + ' <span class="small">of ' + N(window.__fbPolls || 0) + ' samples (sampled 4 times a second; fast changes are undercounted)</span>'],
+      ['Render target', '828 × 1792, 32 bpp at 0x900000000, written by the kernel video console']]) +
+      '<h4>Mailbox traffic (GFX)</h4>' + (ev.length ? '<table class="dbg"><tr><th>Dir</th><th>Message</th><th>Endpoint</th><th>Type</th></tr>' + ev.slice(-20).reverse().map(function (e) { return '<tr><td>' + (e[0] === 'a2i' ? 'AP → GFX' : 'GFX → AP') + '</td><td>0x' + e[1] + '</td><td>' + esc(String(e[2])) + '</td><td>' + esc(rn(e)) + '</td></tr>'; }).join('') + '</table><p class="small" style="margin:6px 12px">Rates are computed from the retained log; if the log is capped, rates can read low.</p>' : '<p class="small" style="margin:0 12px">No GFX messages yet.</p>') +
+      '<h4>GPU lines in the kernel log (' + gl.length + ', ' + ge.length + ' look like errors)</h4><pre style="max-height:220px">' + (gl.slice(-40).map(function (l) { return /fail|error|timeout|panic|abort|invalid|unable/i.test(l) ? '<span class="hl-bad">' + esc(l) + '</span>' : esc(l); }).join('\n') || 'none') + '</pre>';
+    var el = $('gpu_body'); if (el._h !== h) { el._h = h; el.innerHTML = h; } draw();
+  }
+  setInterval(function () { sample(); render(); }, 700);
+  // overlay line
+  var base = $('bpdbgtxt'); setInterval(function () { if (!$('bpdbg').hidden && base.textContent.indexOf('GPU mbox') < 0) base.textContent += '\n' + window.__gpuSummary(); }, 800);
+})();
+
+/* UI v8: split full-screen mode (phone left at native aspect, the whole Debug card on the right) + hardware button rails (disabled: no input model exists). */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var split = $('bpsplit'), host = $('bpdebughost'), card = document.querySelector('.debugcard'), ph = null;
+  $('bp_fs_split').addEventListener('click', function () { (split.requestFullscreen || split.webkitRequestFullscreen || function () {}).call(split); });
+  function scale() { var c = $('bigcanvas'), r = c.getBoundingClientRect(); var pct = r.height ? Math.round(100 * r.height / 1792 * (window.devicePixelRatio || 1)) : 0; $('bp_scale').textContent = 'Display: 828 × 1792 px, drawn at ' + Math.round(r.width) + ' × ' + Math.round(r.height) + ' CSS px (' + pct + '% of device pixels, aspect ratio kept)'; }
+  document.addEventListener('fullscreenchange', function () {
+    var fs = document.fullscreenElement === split;
+    if (fs && card && !ph) { ph = document.createComment('debug-card'); card.parentNode.insertBefore(ph, card); host.appendChild(card); }
+    else if (!fs && ph) { ph.parentNode.insertBefore(card, ph); ph.parentNode.removeChild(ph); ph = null; }
+    setTimeout(scale, 100);
+  });
+  window.addEventListener('resize', scale); setInterval(scale, 1500); scale();
 })();
 </script>
 </body>
