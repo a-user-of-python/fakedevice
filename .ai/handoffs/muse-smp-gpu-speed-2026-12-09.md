@@ -37,6 +37,39 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
   b. Dump the command buffer the firmware hands the hardware; parse with agx_genxml (VDM/PDM/CDM words) and feed
      agx_raster.js. Run `gputest clear` and check the 64x64 texture becomes (0,128,255). (items 2-4 on real data)
   c. Display: send the composited framebuffer to the screen model; then backboardd/SpringBoard (item 5).
+- UPDATE (Muse, 2026-12-09 evening, LOCAL ONLY -- not pushed, per owner's no-push rule for Muse):
+  step 0's question is answered -- MTLCreateSystemDefaultDevice does NOT wait on the GPU at all.
+  - r108: hang reproduced from a fresh local shell snapshot (runs/ckpt/m13.shell.snap; krnl11# at ic
+    4,045,469,234, IDENTICAL to g8/g10, so the locally re-authored overlay chain is equivalent). During
+    the hang the gfx coproc sits at WFI (pc 0xffffff8000030b50), the AGX census delta is ZERO registers,
+    mailbox a2i/i2a counts frozen (9/8). No submission ever reaches the firmware. Steps a-c are premature:
+    there is nothing to model completion for yet.
+  - r109: the local boot first panicked in data-protection (exit 5): the personalized SEP image was
+    missing from Preboot because rootfs/sep/sep-firmware.img4 had never been authored locally
+    (author_volumes only places it if that file exists). Fixed with tools/author_sepimg4.py; the
+    effaceable key file was reused unchanged, so runs/systembag.kb stayed valid.
+  - r110-r113: the AP thread is in the KERNEL, in an in-kernel Huffman/FSE decompressor
+    (0xfffffff00953e50c family), called from a kext via the syscall path during device creation. Its
+    input is a VALID zlib stream (78 5e ...): dumped from guest memory, host zlib decompresses it cleanly
+    to exactly 65536 bytes of ARM64 code -- one 64 KiB chunk of a compressed (decmpfs-style) file; the
+    stream's byte pattern occurs exactly once in the base container (offset 0x1a64f786d). The decoder is
+    not a true fixed point (state counters grow between catches 2e8 insns apart) but progresses at a
+    pathologically slow/repetitive rate and never finishes the file in 6e8 insns here (3e9 on r107's
+    host). Not corrupt input, not the GPU model, not the overlay.
+  - r114/r115 DONE (2026-12-10, Muse local): the JS-interpreter comparison ran. A wasm->emu snapshot
+    converter was built and abandoned (converted state panics in emu.js: "JOP Hash Mismatch" -- PAC/JOP
+    state does not transfer between cores), so a full JS boot ran instead: krnl11# at ic 3275000000,
+    0.811 MIPS (shell ic differs from wasm's 4045469234: emu.js has no GPU coprocessor and no
+    setTickDiv, so its timer ticks 16x faster per insn). The 6e8-insn gputest probe stalls
+    identically ("gt: dev", then nothing); r113-style decoder catches 2.008e8 insns apart show the
+    counters FROZEN (+0x20 0x48578->0x48578, +0x28 0x32c->0x32c, input cursor pinned, output fill
+    0->0) -- even less progress than the wasm core's creep. VERDICT: (B) shared machine-model /
+    kernel-caller behaviour; a wasm-core semantics divergence is REFUTED. Next: the kernel
+    caller/wrapper around the decompressor (note +0x8 halving 0x10000->0x8000 between catches --
+    a retry with a smaller chunk?) and identifying the compressed file by live-tree extent walk.
+  - Also open: the chunk's container block (0x1a64f78) is covered by NO System-volume file extent in
+    rootfs/sysrecs.pkl, so the compressed file's name is still unresolved from the authoring-side dump.
+  - STAGE5-LOG r108-r114 (local) hold the full evidence; probe scripts are runs/probe*.cjs (local).
 - Quick tools: tools/checkpoints.cjs (save .snap every N insns), tools/rbp.cjs (restore + breakpoint, one pc at a time),
   tools/snaptest.cjs. Restore costs 0.4 s; never re-boot from zero for a probe.
 
