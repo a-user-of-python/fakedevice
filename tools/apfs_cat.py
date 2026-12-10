@@ -41,6 +41,11 @@ if not exts and b'com.apple.decmpfs' in xat or (not exts and any(n.endswith(b'de
         for i in range(nblk):
             bo, bl = struct.unpack_from('<II', rf, base + 4 + 8 * i); blk = rf[base + bo: base + bo + bl]
             out += blk[1:] if blk[0] == 0xFF else zlib.decompress(blk)
+    elif ctype in (7, 9):   # inline LZVN (7), 9: inline LZVN/raw (0x06 prefix = raw)
+        pl = hdr[16:]
+        if pl[:1] == b'\x06' or ctype == 9: out = bytearray(pl[1:])
+        else:
+            import lzfse; out = bytearray(lzfse.decompress(pl))
     else: sys.exit('decmpfs type %d not supported' % ctype)
     out = out[:usize]; print('decmpfs type', ctype, 'size', usize)
 open(sys.argv[2], 'wb').write(out); print('wrote', len(out))
