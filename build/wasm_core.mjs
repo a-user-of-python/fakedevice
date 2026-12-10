@@ -9,7 +9,7 @@ const u = v => BigInt.asUintN(64, v);
 
 export async function createWasmMachine(onUart = () => {}, host = {}) {
   let e = null;
-  const path = fileURLToPath(new URL('../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm', import.meta.url));
+  const path = process.env.KRNL_WASM || fileURLToPath(new URL('../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm', import.meta.url));
   const { instance } = await WebAssembly.instantiate(readFileSync(path), {
     env: {
       host_uart_tx: b => onUart(b),

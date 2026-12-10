@@ -42,6 +42,9 @@ const LA: u32 = 2; const LB: u32 = 3; const LR: u32 = 4; const LADDR: u32 = 5; c
 const LE: u32 = 8; const LP: u32 = 9; const LP2: u32 = 10; const LN: u32 = 11;
 /// Instructions already added to icount (and taken off LBUDGET) before an interpreter fallback.
 const LT: u32 = 12;
+/// First of 34 i64 locals caching Machine::r[0..34) while a page runs (register caching, `jit_rc`).
+const LRC: u32 = 13;
+const NREG: u32 = 34;
 const CALL: u8 = 0x10; const I32_SUB: u8 = 0x6b;
 
 
@@ -82,15 +85,26 @@ impl Addrs {
     }
 }
 
-struct G<'a> { e: E, a: &'a Addrs, hi: u64, depth: u32 }
+struct G<'a> { e: E, a: &'a Addrs, hi: u64, depth: u32, rc: bool, used: u64, dirty: u64, used_all: u64, dirty_all: u64 }
 
 impl<'a> G<'a> {
     // ---- guest state through the machine pointer ----
     fn ld_reg(&mut self, slot: u8) {
         if slot == 31 { self.e.i64c(0); return; }
+        if self.rc { self.used |= 1 << slot; self.e.get(LRC + slot as u32); return; }
         self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * slot as u32);
     }
-    fn st_reg(&mut self, slot: u8, l: u32) { self.e.get(LBASE); self.e.get(l); self.e.mem(I64_STORE, 3, self.a.r + 8 * slot as u32); }
+    fn st_reg(&mut self, slot: u8, l: u32) {
+        if self.rc { self.used |= 1 << slot; self.dirty |= 1 << slot; self.e.get(l); self.e.set(LRC + slot as u32); return; }
+        self.e.get(LBASE); self.e.get(l); self.e.mem(I64_STORE, 3, self.a.r + 8 * slot as u32);
+    }
+    /// Register caching: write the cached registers in `mask` back to the machine / reload them from it.
+    fn spill(&mut self, mask: u64) {
+        for s in 0..NREG { if mask >> s & 1 != 0 { self.e.get(LBASE); self.e.get(LRC + s); self.e.mem(I64_STORE, 3, self.a.r + 8 * s); } }
+    }
+    fn reload(&mut self, mask: u64) {
+        for s in 0..NREG { if mask >> s & 1 != 0 { self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * s); self.e.set(LRC + s); } }
+    }
     fn mask(&mut self, w64: bool) { if !w64 { self.e.i64c(0xFFFF_FFFF); self.e.b(I64_AND); } }
     fn flag(&mut self, off: u32, emit_i32: impl FnOnce(&mut Self)) { self.e.get(LBASE); emit_i32(self); self.e.mem(I32_STORE8, 0, off); }
     fn ld_flag(&mut self, off: u32) { self.e.get(LBASE); self.e.mem(I32_LOAD8_U, 0, off); }
@@ -113,8 +127,11 @@ impl<'a> G<'a> {
         e.get(LBUDGET); e.get(LN); e.b(I32_SUB); e.i32c(1); e.b(I32_SUB); e.set(LBUDGET);
         e.i32c(0); e.set(LN);
         e.get(LBASE); e.i64c(pc); e.mem(I64_STORE, 3, mpc);
+        if self.rc { let d = self.dirty_all; self.spill(d); }
+        let e = &mut self.e;
         let _ = helper; e.get(LBASE); e.i32c(insn); e.b(CALL); e.u(0);              // import 0: env.h = krnl_jit_safe
-        e.b(I32_EQZ);
+        if self.rc { let u = self.used_all; self.reload(u); }
+        self.e.b(I32_EQZ);
         self.open_if(); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, mpc); self.e.set(LPC); self.e.b(BR); self.e.u(self.depth as u64); self.close();
     }
     fn count(&mut self) { self.e.get(LN); self.e.i32c(1); self.e.b(I32_ADD); self.e.set(LN); }
@@ -548,11 +565,21 @@ impl<'a> G<'a> {
 /// idle PC, before which the code always leaves (the run loop handles it).
 pub(crate) fn compile_page(m: &Machine, va_page: u64, tag: u64, host: *const u8, idle: Option<u64>, pcs: &[u64]) -> Vec<u8> {
     let a = Addrs::of(m);
-    let mut g = G { e: E { c: Vec::new() }, a: &a, hi: tag & !((1u64 << 52) - 1), depth: 0 };
+    let hi = tag & !((1u64 << 52) - 1);
+    if !m.jit_rc { return module(&gen_page(&a, hi, va_page, host, idle, pcs, false, 0, 0).0); }
+    // Register caching: pass 1 finds the registers the page reads and writes; pass 2 loads those into locals on
+    // entry, writes the written ones back on every exit, and syncs them around interpreter fallbacks.
+    let (_, used, dirty) = gen_page(&a, hi, va_page, host, idle, pcs, true, 0, 0);
+    module(&gen_page(&a, hi, va_page, host, idle, pcs, true, used, dirty).0)
+}
+
+fn gen_page(a: &Addrs, hi: u64, va_page: u64, host: *const u8, idle: Option<u64>, pcs: &[u64], rc: bool, used_all: u64, dirty_all: u64) -> (Vec<u8>, u64, u64) {
+    let mut g = G { e: E { c: Vec::new() }, a, hi, depth: 0, rc, used: 0, dirty: 0, used_all, dirty_all };
     let n = pcs.len();
     // label of each page slot: its position in `pcs`, or n (-> $X)
     let mut slot = vec![n as u32; 1024];
     for (k, &pc) in pcs.iter().enumerate() { slot[((pc - va_page) >> 2) as usize] = k as u32; }
+    if rc { g.reload(used_all); }
     g.e.get(LBASE); g.e.mem(I64_LOAD, 3, a.pc); g.e.set(LPC);
     g.e.b(LOOP); g.e.b(VOID);
     g.e.b(BLOCK); g.e.b(VOID);                                   // $X: exit
@@ -585,12 +612,13 @@ pub(crate) fn compile_page(m: &Machine, va_page: u64, tag: u64, host: *const u8,
     }
     g.depth = 0;
     g.e.b(END);                                                     // end $X
+    if rc { g.spill(dirty_all); }
     g.e.get(LBASE); g.e.get(LPC); g.e.mem(I64_STORE, 3, a.pc);
     g.e.get(LBASE); g.e.get(LBASE); g.e.mem(I64_LOAD, 3, a.icount); g.e.get(LN); g.e.b(I64_EXT_U); g.e.b(I64_ADD); g.e.mem(I64_STORE, 3, a.icount);
     g.e.get(LN); g.e.get(LT); g.e.b(I32_ADD); g.e.b(RETURN);
     g.e.b(END);                                                     // end loop
     g.e.i32c(0); g.e.b(END);                                        // end function
-    module(&g.e.c)
+    (g.e.c, g.used, g.dirty)
 }
 
 fn module(body: &[u8]) -> Vec<u8> {
@@ -606,7 +634,7 @@ fn module(body: &[u8]) -> Vec<u8> {
     sec(&mut m, 3, vec![1, 0]);
     sec(&mut m, 7, vec![1, 1, b'f', 0x00, 0x01]);                                     // f = function 1 (0 is the import)
     let mut f = E { c: Vec::new() };
-    f.u(2); f.u(6); f.b(0x7e); f.u(5); f.b(0x7f);                                     // locals: 6 x i64, 5 x i32
+    f.u(3); f.u(6); f.b(0x7e); f.u(5); f.b(0x7f); f.u(NREG as u64); f.b(0x7e);          // locals: 6 x i64, 5 x i32, 34 x i64 (cached registers)
     f.c.extend_from_slice(body);
     let mut code = E { c: Vec::new() }; code.u(1); code.u(f.c.len() as u64); code.c.extend(f.c);
     sec(&mut m, 10, code.c);

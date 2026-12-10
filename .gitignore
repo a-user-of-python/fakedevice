@@ -24,3 +24,5 @@ __pycache__/
 # krnl11-sh host test build (Linux)
 /shell/out/krnl11-sh-host
 gputest/gputest
+build/jitbench/out/
+wasm/target-*/
