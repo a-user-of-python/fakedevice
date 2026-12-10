@@ -1398,3 +1398,10 @@ crashlog buffer request is answered; boot still reaches krnl11# (later in icount
   the interpreter's predecoded blocks: guest state lives in Machine memory and every instruction is a br_table entry.
   Getting past the interpreter needs the trace redesign (registers in locals, batched modules, chained traces), which
   is not done here. ksh_boot with the kb overlay still reaches krnl11#.
+
+## r95: wasm-core save/restore
+The snapshot is the core's whole wasm linear memory (both CPU contexts, RAM, TLBs), sparse in 64 KiB chunks, plus the JS
+side: the IRQ lines, UART rx, every device's snapshot(), the coproc g/mailbox and agx_hw blocks (m.snapExtras /
+cp.devices), and the ASC IOP app state (sepOS st/state, pmpApp). tools/snaptest.cjs 2e8 3e8 (kb overlay): MATCH
+(icount, pc, x0..x30, UART identical). Save 1.4 s / 43 MB, restore 0.4 s. KJIT must be off (JIT table not saved).
+Not yet tested across an active GPU coprocessor.

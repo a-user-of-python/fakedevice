@@ -204,8 +204,8 @@ function makeAscIop(m, aic, base, size, irq, opts = {}) {
     pending() { return later.length > 0; },
     tick(ic) { for (let i = 0; i < later.length;) { if (Number(ic) >= later[i][2]) { const [msg, ep] = later.splice(i, 1)[0]; push(msg, ep); } else i++; } },
     afterRestore() { aic.raise(irq, q.length ? 1 : 0); },
-    snapshot() { return { q: q.slice(), regs: [...regs], st: Object.assign({}, st), later: later.slice() }; },
-    restore(s) { q.length = 0; q.push(...s.q); later.length = 0; if (s.later) later.push(...s.later); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
+    snapshot() { return { q: q.slice(), regs: [...regs], st: Object.assign({}, st), later: later.slice(), app: opts.onApp && opts.onApp.snapshot ? opts.onApp.snapshot() : null }; },
+    restore(s) { if (s.app && opts.onApp && opts.onApp.restore) opts.onApp.restore(s.app); q.length = 0; q.push(...s.q); later.length = 0; if (s.later) later.push(...s.later); if (s.st) Object.assign(st, s.st); regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); aic.raise(irq, q.length ? 1 : 0); },
   };
   return dev;
 }
@@ -258,6 +258,7 @@ function pmpApp(cfg, lg, m) {
     return (e2 & 0xFFFFFFC000n) | (iova & 0x3fffn);
   }
   let sent = false;
+  fn.snapshot = () => ({ sent }); fn.restore = s => { sent = s.sent; };
   fn.onApPwr = (push, pushLater) => { if (sent) return; sent = true; pushLater(ready, ep, cfg.readyDelay ?? 2000000); lg.push(['i2a-later', ready.toString(16), Number(ep)]); };
   return fn;
 }
@@ -599,6 +600,10 @@ function sepOS(cfg, lg, m, pack) {
     }
   };
   fn.onEnable = advertise; fn.st = st; fn.state = state;
+  const v8c = (typeof require === 'function') ? require('v8') : null;   // structured clone (BigInt, typed arrays)
+  const clone = o => v8c ? v8c.deserialize(v8c.serialize(o)) : structuredClone(o);
+  fn.snapshot = () => clone({ st, state, rkCounter });
+  fn.restore = s => { const c = clone(s); for (const k of Object.keys(st)) delete st[k]; Object.assign(st, c.st); Object.assign(state, c.state); rkCounter = c.rkCounter; };
   return fn;
 }
 

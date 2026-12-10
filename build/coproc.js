@@ -155,6 +155,11 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     return st;
   };
   if (cfg.realMailbox || process.env.GFX_MBOX === '1') g.mbox = wireMailbox(m, asc, pack, g, opts.aic, log);
+  // Save/restore (wasm_machine snapshot): the coprocessor's CPU state is in the core's memory; this is the JS side.
+  const GK = ['running', 'started', 'icount', 'status', 'cpuControl', 'slices', 'kick', 'pc', 'mmuOn', 'el'];
+  (m.snapExtras = m.snapExtras || []).push({ name: 'gfxCoproc',
+    snapshot: () => ({ g: Object.fromEntries(GK.map(k => [k, g[k]])), lastExc, wfis: m.coproc.wfis || 0, mbox: g.mbox ? g.mbox.snapshot() : null }),
+    restore: s => { for (const k of GK) g[k] = s.g[k]; lastExc = s.lastExc; m.coproc.wfis = s.wfis; if (s.mbox && g.mbox) g.mbox.restore(s.mbox); } });
   if (opts.gfxStartNow || process.env.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
   return g;
 }
@@ -246,7 +251,11 @@ function wireMailbox(m, asc, pack, g, aic, log) {
       else if (o === 0x820) i2a.lo = val; else if (o === 0x828) push(i2a, val, 'i2a');
     } });
   log('gfx coproc: real ASC mailbox wired (AP ctrl 0x' + A2I_CTRL.toString(16) + '/0x' + I2A_CTRL.toString(16) + ', IOP at 0x' + base.toString(16) + ')');
-  return Object.assign(st, { a2i, i2a, getMask: () => mask });
+  const fifo = f => ({ q: f.q.map(e => e.slice()), lo: f.lo, en: f.en, ovf: f.ovf });
+  const unfifo = (f, s) => { f.q = s.q.map(e => e.slice()); f.lo = s.lo; f.en = s.en; f.ovf = s.ovf; };
+  return Object.assign(st, { a2i, i2a, getMask: () => mask,
+    snapshot: () => ({ a2i: fifo(a2i), i2a: fifo(i2a), mask, a2iCount: st.a2iCount, i2aCount: st.i2aCount }),
+    restore: s => { unfifo(a2i, s.a2i); unfifo(i2a, s.i2a); mask = s.mask; st.a2iCount = s.a2iCount; st.i2aCount = s.i2aCount; update(); } });
 }
 
 module.exports = { attachGfxCoproc, loadGfxFirmware, parseRkosftab, parseMachO64 };

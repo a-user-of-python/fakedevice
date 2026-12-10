@@ -149,7 +149,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     get idleLoopSkips() { return Number(e.krnl_idle_loop_skips()); },
     get mmuStats() { const g = i => Number(e.krnl_mmu_stat(i)); return { tlbHits: g(0), tlbMisses: g(1), walks: g(2), walkFaults: g(3), invalidations: g(4) }; },
     lastPcs(n) { const k = Math.min(n === undefined ? 64 : n, 64), out = []; for (let i = 0; i < k; i++) { const v = BigInt.asUintN(64, e.krnl_pc_ring(i)); if (v) out.push(v); } return out.reverse(); },   // run-loop dispatch PCs: block entries + single steps
-    caps: { lastPcs: true, lastPcsGranularity: 'dispatch (block entry or single step)', snapshot: false, excTrace: false, execTrace: false },
+    caps: { lastPcs: true, lastPcsGranularity: 'dispatch (block entry or single step)', snapshot: true, excTrace: false, execTrace: false },
     get ticksPerInsn() { return Number(st(11)); },
     setTicksPerInsn(n) { e.krnl_set_state(11, BigInt(n)); },
     setTickDiv(n) { e.krnl_set_state(16, BigInt(n)); },
@@ -176,6 +176,35 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
       try { st = e.krnl_status() === 0 ? STATUS[e.krnl_run(BigInt(Math.max(0, Math.floor(n))))] : STATUS[e.krnl_status()]; if (inspect) inspect(this); }
       finally { this.swapCtx(); }
       return st;
+    },
+    // Save/restore: the whole core state (both CPU contexts, RAM, TLBs, caches) lives in the wasm linear memory, so a
+    // snapshot is that memory plus the JS side (IRQ lines, UART rx, devices' own snapshot(), m.snapExtras).
+    // Restore into a machine built the same way (same pack, devices and env). The page JIT's function table is not
+    // saved, so snapshots require KJIT off.
+    snapshot() {
+      if (jitCompiled) throw new Error('snapshot: page JIT state is not saveable (run with KJIT unset)');
+      const mem = new Uint8Array(e.memory.buffer), CH = 1 << 16, chunks = [];
+      for (let o = 0; o < mem.length; o += CH) {          // sparse: only non-zero 64 KiB chunks
+        const c = mem.subarray(o, o + CH); let nz = false;
+        for (let i = 0; i < c.length; i += 8) if (c[i] | c[i+1] | c[i+2] | c[i+3] | c[i+4] | c[i+5] | c[i+6] | c[i+7]) { nz = true; break; }
+        if (nz) chunks.push([o, c.slice()]);
+      }
+      return { core: 'wasm', memLen: mem.length, chunks, irqPin, ctx, cpIrq: cp.irqPin, uartRx: uartRxQueue.slice(),
+        mmioLog: [...mmioLog], devices: devices.map(d => d.snapshot ? d.snapshot() : null),
+        cpDevices: cp.devices.map(d => d.snapshot ? d.snapshot() : null),
+        extras: (this.snapExtras || []).map(x => [x.name, x.snapshot()]) };
+    },
+    restore(s) {
+      if (s.core !== 'wasm') throw new Error('restore: not a wasm-core snapshot');
+      const grow = s.memLen - e.memory.buffer.byteLength; if (grow > 0) e.memory.grow(Math.ceil(grow / 65536));
+      const mem = new Uint8Array(e.memory.buffer); mem.fill(0);
+      for (const [o, c] of s.chunks) mem.set(c, o);
+      irqPin = s.irqPin; ctx = s.ctx; cp.irqPin = s.cpIrq; uartRxQueue.length = 0; uartRxQueue.push(...s.uartRx);
+      mmioLog.clear(); for (const [k, v] of s.mmioLog) mmioLog.set(k, v);
+      s.devices.forEach((ds, i) => { if (ds && devices[i] && devices[i].restore) devices[i].restore(ds); });
+      s.cpDevices.forEach((ds, i) => { if (ds && cp.devices[i] && cp.devices[i].restore) cp.devices[i].restore(ds); });
+      const ex = new Map((this.snapExtras || []).map(x => [x.name, x]));
+      for (const [n, xs] of s.extras) { const x = ex.get(n); if (!x) throw new Error('restore: no extra ' + n); x.restore(xs); }
     },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },

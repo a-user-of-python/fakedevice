@@ -29,6 +29,8 @@ class Block {
     let c = this.census.get(off); if (!c) this.census.set(off, c = { r: 0, w: 0, last: 0n });
     c[rw]++; c.last = val;
   }
+  snapshot() { return { regs: [...this.regs], mask: this.mask ? this.mask.slice() : null, sent: this.sent ? this.sent.slice() : null }; }
+  restore(s) { this.regs = new Map(s.regs); if (s.mask && this.mask) this.mask = s.mask.slice(); if (s.sent && this.sent) this.sent = s.sent.slice(); }
   get(off) { return this.regs.get(off) || 0n; }
   set(off, v) { this.regs.set(off, BigInt.asUintN(64, BigInt(v))); }
   rd(off) { return this.get(off); }                 // overridden per block
