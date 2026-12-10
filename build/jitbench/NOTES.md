@@ -51,3 +51,12 @@ jitbench states identical. Speed: Rust-side JIT calls drop 8.2M -> 3.6M on `spre
 interpreter 86-95 MIPS wall; page JIT 90-95 wall (55-58 cpu); JIT + chaining 82 wall. Profile (prof build): 71% of
 instructions run in JIT pages but at only ~6 insns per page call, 16.5M single steps, 6M read-cache misses,
 5M MMIO reads; 78% of interpreter-run time is the monolithic Machine::run dispatch loop.
+
+## Where the real boot spends its instructions (tools/hotfn_windows.cjs, 2026-12-10)
+- 0.75e9-1.45e9 (about 17% of the 4.05e9-instruction boot to the shell): the kernel polls the unmodelled MMIO registers
+  0x23b098000 then 0x23b098004 (always reads 0xff) in a 94-instruction loop spanning 4 small functions, ~2.1M iterations
+  per 200M instructions. Each iteration costs an MMIO read through JS plus single-stepped instructions, so the JIT gets
+  ~73 MIPS here (same as the interpreter). It exits after a long time, apparently on a timeout, not on the value.
+  Candidate fix (not done, changes icount milestones, so needs the boot thread's sign-off): model the register or fast-forward
+  a poll loop that re-reads one MMIO address with an unchanged value, advancing virtual time instead of executing it.
+- 1.5e9-4.05e9: flat profile over many kernel functions (top function 7%), no single hot loop to optimise.
