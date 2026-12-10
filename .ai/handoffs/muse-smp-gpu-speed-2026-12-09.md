@@ -27,7 +27,7 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
 - NEW (end of session 2026-12-10): build/agx_genxml.js unpacks Mesa cmdbuf.xml structs (build/agx/cmdbuf.xml, MIT);
   build/agx_tex.js samples Texture descriptors (linear/twiddled, nearest/bilinear; tested on an 8x8 twiddled image).
   smpf/smpi are NOT yet wired into agx_usc.js: add a `sample` hook like `tile`/`varyings`.
-- RUNNING when the session ended: boot g10 (`runs/ckpt/g10.*`, overlay rootfs/volumes-kbgpu.overlay, EXTRA_TC
+- g10 REACHED krnl11# at ic 4045469234 (runs/ckpt/g10.shell.snap saved, local only). Boot g10 (`runs/ckpt/g10.*`, overlay rootfs/volumes-kbgpu.overlay, EXTRA_TC
   shell/out/krnl11.tc with 2 entries, GFX_MBOX=1). If runs/ckpt/g10.shell.snap exists: restore it, type `gputest`
   (m.queueUartRx('gputest\n')), run ~1e9, read UART and g.hw.census() (dev gfxCpu .hw). Expected: hang in
   waitUntilCompleted. Then NEXT STEPS in order:
