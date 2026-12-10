@@ -3,7 +3,7 @@
 import { readFileSync } from 'fs';
 import { createWasmMachine } from '../wasm_core.mjs';
 const n = process.argv[2], jit = process.argv[3] !== '0';
-const m = await createWasmMachine(); if (jit) m.exports.krnl_set_state(15, 1n);
+const m = await createWasmMachine(); if (jit) { m.exports.krnl_set_state(15, 1n); m.exports.krnl_set_state(19, BigInt(process.env.CHAIN || 0)); }
 m.loadBytes(0x800000000n, new Uint8Array(readFileSync(new URL(`./out/${n}.bin`, import.meta.url)))); m.pc = 0x800000000n;
 const t = performance.now(); m.run(1e13); const s = (performance.now() - t) / 1000, e = m.exports;
 const path = [0, 1, 2].map(i => Number(e.krnl_prof_path(i))), tot = path.reduce((a, b) => a + b, 0);

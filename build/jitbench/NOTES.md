@@ -38,3 +38,16 @@ Verdict: kept in the tree **off by default**; not worth enabling.
 
 ## Open
 - Real boot benchmark needs `kernelcache/kernelcache.raw` (not in the repo, CDN blocked here).
+
+## Experiment 2 — page chaining (state 19 / `KCHAIN=1`, tail calls between compiled pages)
+A compiled page that jumps to another compiled page looks it up (fetch cache + link table `Machine::links`, one
+entry per Region slot) and `return_call_indirect`s into it instead of returning to the Rust run loop; the retired
+instruction count travels in `Machine::jit_acc`. Needs wasm tail calls (feature-detected in `wasm_machine.cjs`).
+Correctness: lockstep_jit to 1.2e9 on the real boot OK (UART hash identical), test_jit 55,715 cases 0 mismatches,
+jitbench states identical. Speed: Rust-side JIT calls drop 8.2M -> 3.6M on `spread`, but MIPS does not move
+(spread 138-153 vs 141-169, boot 82 vs 90 wall). Verdict: opt-in, no measurable gain.
+
+## Real kernel boot (kernelcache rebuilt here per STAGE5-LOG r116; tools/speed.cjs, 1.2e9 insns, same UART hash)
+interpreter 86-95 MIPS wall; page JIT 90-95 wall (55-58 cpu); JIT + chaining 82 wall. Profile (prof build): 71% of
+instructions run in JIT pages but at only ~6 insns per page call, 16.5M single steps, 6M read-cache misses,
+5M MMIO reads; 78% of interpreter-run time is the monolithic Machine::run dispatch loop.

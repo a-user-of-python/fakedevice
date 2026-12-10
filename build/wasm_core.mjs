@@ -17,7 +17,7 @@ export async function createWasmMachine(onUart = () => {}, host = {}) {
       host_mmio_write: (a, v, s) => { if (host.mmioWrite) host.mmioWrite(u(a), u(v), s); },
       host_jit: (ptr, len, reuse) => {
         const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr, len).slice());
-        const f = new WebAssembly.Instance(mod, { env: { mem: e.memory, h: e.krnl_jit_safe } }).exports.f;
+        const f = new WebAssembly.Instance(mod, { env: { mem: e.memory, tab: e.__indirect_function_table, h: e.krnl_jit_safe } }).exports.f;
         const t = e.__indirect_function_table, idx = reuse || t.grow(1);
         t.set(idx, f); return idx;
       },

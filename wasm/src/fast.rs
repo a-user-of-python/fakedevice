@@ -479,9 +479,10 @@ impl Machine {
                 if jb > 0 {
                     if let Some(f) = self.region_for(h) {
                         #[cfg(feature = "prof")] crate::prof::ev(10);
-                        let k = crate::jit::call(f, self as *mut Machine, jb) as u64;
+                        let kr = crate::jit::call(f, self as *mut Machine, jb) as u64;
+                        let k = kr + std::mem::take(&mut self.jit_acc) as u64;
                         #[cfg(feature = "prof")] unsafe { crate::prof::EV[11] += k; }
-                        if k == 0 { self.region_missed(); }
+                        if kr == 0 { self.region_missed(); }
                         if self.jit_exit != 0 {
                             let keep = self.jit_exit == 2; self.jit_exit = 0; self.in_step = false;
                             return Some((n + k, keep));
@@ -651,11 +652,16 @@ impl Machine {
             if g == r.pgen { r.cep = self.code_epoch; self.regions[s].cep = r.cep; }
         }
         if r.tag == tag && r.host == host && r.cep == self.code_epoch && r.idle == self.idle_pc {
-            if r.func != 0 { return if r.func == u32::MAX { None } else { Some(r.func) }; }
+            if r.func != 0 {
+                if r.func == u32::MAX { return None; }
+                if self.jit_chain { self.links[s] = crate::Link { tag, host: host as u32, cep: self.code_epoch, func: r.func, _p: 0 }; }
+                return Some(r.func);
+            }
             if r.hits + 1 < JIT_THRESHOLD { self.regions[s].hits += 1; return None; }
             return self.compile_region(h, s, pc, host);
         }
         if r.func != 0 && r.func != u32::MAX { self.jit_free.push(r.func); }
+        self.links[s].func = 0;
         let pgen = self.code_pages.get(&host).copied().unwrap_or(0);
         self.regions[s] = Region { tag, host, cep: self.code_epoch, idle: self.idle_pc, hits: 1, func: 0, misses: 0, gen: 0, pgen };
         None
@@ -673,6 +679,7 @@ impl Machine {
         // stops being recompiled; its uncompiled entries run in the interpreter's blocks).
         if r.gen < 2 && r.misses >= (16u32 << (2 * r.gen)) && r.func != 0 && r.func != u32::MAX {
             self.jit_free.push(r.func);
+            self.links[s].func = 0;
             r.func = 0; r.misses = 0; r.hits = JIT_THRESHOLD - 1; r.gen += 1;
         }
     }

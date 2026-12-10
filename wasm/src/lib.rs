@@ -49,6 +49,11 @@ struct VEnt { tag: u64, ep: u32, ptr: *mut u8 }
 pub(crate) const VENT_TAG: u32 = std::mem::offset_of!(VEnt, tag) as u32;
 pub(crate) const VENT_EP: u32 = std::mem::offset_of!(VEnt, ep) as u32;
 pub(crate) const VENT_PTR: u32 = std::mem::offset_of!(VEnt, ptr) as u32;
+/// Direct-link entry of a compiled page (one per Region slot, read by compiled code in jit.rs to chain into the next page).
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Link { pub tag: u64, pub host: u32, pub cep: u32, pub func: u32, pub _p: u32 }
+impl Link { pub const EMPTY: Link = Link { tag: u64::MAX, host: 0, cep: 0, func: 0, _p: 0 }; }
 impl VEnt { const EMPTY: VEnt = VEnt { tag: u64::MAX, ep: 0, ptr: std::ptr::null_mut() }; }
 #[inline(always)]
 fn vslot(va: u64) -> usize { ((va >> 12) ^ (va >> 20)) as usize & (VC - 1) }
@@ -156,6 +161,12 @@ pub struct Machine {
     pub bp_hit: bool,
     pub(crate) jit_free: Vec<u32>,
     pub(crate) regions: Box<[fast::Region]>,
+    /// Link table mirroring `regions` (same slot): lets a compiled page tail-call the next compiled page (jit_chain).
+    pub(crate) links: Box<[Link]>,
+    /// Instructions retired by pages already left through a chain call (added to the final page's return value).
+    pub(crate) jit_acc: u32,
+    /// Compiled pages may chain into each other (needs wasm tail calls in the host engine); state 19.
+    pub jit_chain: bool,
     pub(crate) blocks: Box<[fast::Blk]>,
     pub(crate) tlb_live: bool,
     /// Debug counters (page API machine.mmuStats): TLB hits, misses, walks, walk faults, invalidations.
@@ -250,7 +261,7 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_rc: false, jit_exit: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_rc: false, jit_exit: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), links: vec![Link::EMPTY; fast::RN].into_boxed_slice(), jit_acc: 0, jit_chain: false,
             blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
         }
     }
@@ -315,6 +326,8 @@ impl Machine {
         }
     }
     pub(crate) fn vrc_ptr(&self) -> *const u8 { self.vrc.as_ptr() as *const u8 }
+    pub(crate) fn vfc_ptr(&self) -> *const u8 { self.vfc.as_ptr() as *const u8 }
+    pub(crate) fn links_ptr(&self) -> *const u8 { self.links.as_ptr() as *const u8 }
     pub(crate) fn vwc_ptr(&self) -> *const u8 { self.vwc.as_ptr() as *const u8 }
     pub(crate) fn bump_mem_epoch(&mut self) {
         self.mem_epoch = self.mem_epoch.wrapping_add(1);

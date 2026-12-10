@@ -7,7 +7,7 @@ const names = process.argv.length > 2 ? process.argv.slice(2) : readdirSync(new 
 async function once(bin, mode) {
   const m = await createWasmMachine();
   // mode 0 interpreter, 1 page JIT with register caching (jit_rc, experimental), 2 page JIT with guest registers in memory (the default JIT)
-  if (mode) { m.exports.krnl_set_state(15, 1n); m.exports.krnl_set_state(18, mode === 1 ? 1n : 0n); }
+  if (mode) { m.exports.krnl_set_state(15, 1n); m.exports.krnl_set_state(18, mode === 1 ? 1n : 0n); m.exports.krnl_set_state(19, mode === 3 ? 1n : 0n); }  // mode 3: page JIT with page chaining (tail calls)
   m.loadBytes(BASE, bin); m.pc = BASE;
   const t = performance.now(); for (let g = 0; g < 1e6 && m.status === 'ready'; g++) m.run(SLICE); const s = (performance.now() - t) / 1000;
   return { m, s };
@@ -28,7 +28,7 @@ for (const n of names) {
     rate[mode] = best; if (ref === null) ref = sn; else if (sn !== ref) { bad++; console.log('MISMATCH', n, 'mode', mode, '\n ', ref.slice(0, 300), '\n ', sn.slice(0, 300)); }
     rate.ic = ic;
   }
-  console.log(`${n.padEnd(12)} insns ${(rate.ic / 1e6).toFixed(1).padStart(7)}M  ` + Object.keys(rate).filter(k => k !== 'ic').map(k => `${['interp', 'jit+rc', 'jit'][k]} ${rate[k].toFixed(0).padStart(5)}`).join('  ') + '  MIPS');
+  console.log(`${n.padEnd(12)} insns ${(rate.ic / 1e6).toFixed(1).padStart(7)}M  ` + Object.keys(rate).filter(k => k !== 'ic').map(k => `${['interp', 'jit+rc', 'jit', 'jit+chain'][k]} ${rate[k].toFixed(0).padStart(5)}`).join('  ') + '  MIPS');
 }
 console.log(bad ? `FAIL: ${bad} mismatches` : 'all states identical (interp vs jit)');
 process.exit(bad ? 1 : 0);
