@@ -1012,6 +1012,61 @@ function nodeRegs(pack, name, armIoBase) {
   return out;
 }
 
+// ---------------- Display scanout (synthetic, behavior-neutral) ----------------
+// The page shows the guest framebuffer at FB.base (boot_args.Video, 828x1792 xRGB8888, B,G,R,x in memory). Today only the kernel's
+// text console draws there. This model is the path a rendered frame takes: present() copies a surface (guest PA, stride, size, format)
+// into that framebuffer, exactly what a swap/scanout commit has to do, and testPattern() draws a known pattern through the same
+// path so the page can be checked without SpringBoard. It adds no MMIO and no ticker unless opts.displayScanout (or env
+// DISP_SCANOUT=1, Node) is set, in which case a small register block at 0x23ff00000 lets a test commit a surface by register writes:
+//  +0x00 ADDR_LO +0x04 ADDR_HI (surface PA)  +0x08 STRIDE (bytes)  +0x0c WIDTH  +0x10 HEIGHT  +0x14 FORMAT (0 BGRX, 1 RGBX)
+//  +0x18 COMMIT (write 1: present)  +0x1c FRAMES (read: committed frames)
+// The real AppleMobileDispH12P swap registers are not mapped yet (disp0 is still a logged window), so nothing in the guest calls this.
+function makeDisplay(m, fbIn) {
+  const FB = Object.assign({ base: 0x900000000, width: 828, height: 1792 }, fbIn || {});
+  const rowB = FB.width * 4, size = rowB * FB.height;
+  const rd = (pa, len) => {
+    if (m.readBlock) return new Uint8Array(m.readBlock(BigInt(pa), len));
+    const o = new Uint8Array(len); for (let i = 0; i < len; i += 8) { const v = BigInt(m.readPhys(BigInt(pa) + BigInt(i), 8)); for (let k = 0; k < 8 && i + k < len; k++) o[i + k] = Number((v >> BigInt(8 * k)) & 0xFFn); } return o;
+  };
+  const d = { fb: FB, frames: 0, last: null };
+  d.putFrame = bytes => { m.loadBytes(BigInt(FB.base), bytes); d.frames++; };
+  // Copy a guest surface (PA, stride in bytes, w x h, fmt 0 = BGRX as in memory, 1 = RGBX swapped) to the framebuffer, cropped/padded.
+  d.present = (pa, stride, w, h, fmt) => {
+    const out = new Uint8Array(size), W = Math.min(w, FB.width), H = Math.min(h, FB.height);
+    for (let y = 0; y < H; y++) {
+      const row = rd(BigInt(pa) + BigInt(y * stride), W * 4);
+      if (fmt === 1) for (let x = 0; x < W * 4; x += 4) { const t = row[x]; row[x] = row[x + 2]; row[x + 2] = t; }
+      out.set(row, y * rowB);
+    }
+    d.putFrame(out); d.last = { pa: Number(pa), stride, w, h, fmt: fmt | 0 }; return d.frames;
+  };
+  d.testPattern = kind => {
+    const out = new Uint8Array(size), W = FB.width, H = FB.height, px = (x, y, r, g, b) => { const i = (y * W + x) * 4; out[i] = b; out[i + 1] = g; out[i + 2] = r; out[i + 3] = 255; };
+    const bars = [[255, 255, 255], [255, 255, 0], [0, 255, 255], [0, 255, 0], [255, 0, 255], [255, 0, 0], [0, 0, 255], [0, 0, 0]];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let c;
+      if (y < H * 0.6) c = bars[Math.min(7, Math.floor(x * 8 / W))];                                  // colour bars
+      else if (y < H * 0.8) { const v = Math.floor(x * 255 / (W - 1)); c = [v, v, v]; }                  // grey ramp
+      else c = (((x >> 5) + (y >> 5)) & 1) ? [230, 230, 230] : [40, 40, 40];                             // checkerboard
+      if (x < 4 || y < 4 || x >= W - 4 || y >= H - 4) c = [255, 128, 0];                                 // orange border: shows the exact edges
+      px(x, y, c[0], c[1], c[2]);
+    }
+    d.putFrame(out); d.last = { pattern: kind || 'bars' }; return d.frames;
+  };
+  d.clear = () => { d.putFrame(new Uint8Array(size)); d.last = { cleared: true }; };
+  return d;
+}
+function makeDisplayRegs(m, disp) {
+  const r = { addr: 0n, stride: 0, w: 0, h: 0, fmt: 0 };
+  return {
+    name: 'display-scanout', base: 0x23ff00000n, size: 0x100n,
+    read(off, sz) { off = Number(off); switch (off) { case 0: return r.addr & 0xFFFFFFFFn; case 4: return r.addr >> 32n; case 8: return BigInt(r.stride); case 0xc: return BigInt(r.w); case 0x10: return BigInt(r.h); case 0x14: return BigInt(r.fmt); case 0x1c: return BigInt(disp.frames); } return 0n; },
+    write(off, v, sz) { off = Number(off); v = BigInt(v); switch (off) { case 0: r.addr = (r.addr & ~0xFFFFFFFFn) | (v & 0xFFFFFFFFn); break; case 4: r.addr = (r.addr & 0xFFFFFFFFn) | ((v & 0xFFFFFFFFn) << 32n); break; case 8: r.stride = Number(v); break; case 0xc: r.w = Number(v); break; case 0x10: r.h = Number(v); break; case 0x14: r.fmt = Number(v); break; case 0x18: if (v & 1n) disp.present(r.addr, r.stride, r.w, r.h, r.fmt); break; } },
+    snapshot() { return { r: Object.assign({}, r), frames: disp.frames }; },
+    restore(s) { Object.assign(r, s.r); disp.frames = s.frames; },
+  };
+}
+
 function attachDevices(m, pack, log = () => {}, opts = {}) {
   const armIoBase = BigInt(pack.armIo.regAddress);
   const out = {};
@@ -1076,6 +1131,9 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
       }
     });
   }
+  // Display scanout helper (inert unless called); its register block only with opts.displayScanout / DISP_SCANOUT=1.
+  out.display = makeDisplay(m, opts.framebuffer);
+  if (opts.displayScanout || (typeof process !== 'undefined' && process.env && process.env.DISP_SCANOUT === '1')) { out.displayRegs = makeDisplayRegs(m, out.display); m.addDevice(out.displayRegs); }
   // Devices with replies in flight: run in short slices and tick them (core-agnostic; no effect when none is pending).
   // Devices waiting on the host (the page's on-demand disk): the guest does not run at all until they are done, so
   // host latency never becomes guest time (otherwise idle-skip would jump to the I/O timeout while a chunk loads).
@@ -1107,5 +1165,5 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { attachDevices, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk };
+if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk };
 if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };

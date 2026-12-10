@@ -22,3 +22,12 @@ Findings:
 - Running `/usr/libexec/backboardd` by hand from krnl11# (tools/disp_probe.cjs) stays alive through 2e9 insns, prints nothing and the
   framebuffer at PA 0x900000000 stays empty (it is also empty without it: with serial=3 the kernel console does not draw there).
 - Tool: `tools/disp_probe.cjs <snap> <cmd> <budget> <outPrefix>` (types a shell command, reports framebuffer lit pixels every 5e8, SAVE=<snap>).
+
+## Display scanout model (build/devices.js makeDisplay, tools/disp_test.cjs)
+- `machine.dev.display`: `present(pa, stride, w, h, fmt)` copies a guest surface into the page framebuffer (PA 0x900000000), `testPattern()`,
+  `clear()`. Inert unless called; boot unchanged (shell at 3,970,469,207, GFX_MBOX=1, 5e6 slices, re-verified).
+- Opt-in register block (`DISP_SCANOUT=1` or `opts.displayScanout`) at PA 0x23ff00000 commits a surface by MMIO writes (offsets in the source).
+- The real AppleMobileDispH12P swap registers are NOT mapped yet: disp0 is still a logged window, so no guest frame reaches this path yet.
+  Next step once backboardd stays up: watch disp0 writes at a swap and map the layer address registers to `present`.
+- Page: "Draw display test pattern" / "Clear screen" buttons under the screen (work before booting). Screenshots in project files ui-redesign/display-test/.
+- `node tools/disp_test.cjs` checks the model without booting.
