@@ -4,7 +4,7 @@
 const fs = require('fs'), v8 = require('v8'), zlib = require('zlib');
 const E = require('./emu.js'), B = require('./boot.js'), D = require('./devices.js');
 const KC = process.env.KC || __dirname + '/../kernelcache/kernelcache.raw';
-const FRAMEBUFFER = B.FRAMEBUFFER_N104;
+const FRAMEBUFFER = process.env.FB_GRAPHICS === '1' ? { ...B.FRAMEBUFFER_N104, display: 1 } : B.FRAMEBUFFER_N104;   // FB_GRAPHICS=1: v_display 1, the kernel leaves iBoot's picture on screen
 // BOOTARGS overrides the boot command line (e.g. without serial=3 so the console goes to the framebuffer).
 const PACK = process.env.BOOTARGS ? { ...B.BUILTIN_PACK, bootArgs: { ...B.BUILTIN_PACK.bootArgs, commandLine: process.env.BOOTARGS } } : B.BUILTIN_PACK;
 function machine(onUart) {
@@ -14,6 +14,7 @@ function machine(onUart) {
   const SEPFW = process.env.SEPFW ?? (__dirname + '/../rootfs/sep/sep-firmware.n104.RELEASE.im4p');   // local only, never committed
   B.bootKernel(m, fs.readFileSync(KC), () => {}, PACK, { sepFirmware: SEPFW && fs.existsSync(SEPFW) ? fs.readFileSync(SEPFW) : null, extraTrustCache: process.env.EXTRA_TC ? new Uint8Array(fs.readFileSync(process.env.EXTRA_TC)) : null, framebuffer: process.env.FB === '0' ? null : FRAMEBUFFER });
   m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK, process.env.DEVLOG ? (s => console.log('[dev] ' + s)) : () => {}, { overlay: process.env.OVERLAY || (__dirname + '/../rootfs/volumes.overlay') });
+  if (process.env.BOOT_LOGO && m.dev && m.dev.display) m.dev.display.putFrame(require('./ibootim.js').renderBootLogo(fs.readFileSync(process.env.BOOT_LOGO), m.dev.display.fb));   // iBoot's boot logo (local asset, see build/ibootim.js)
   if (process.env.JIT) m.setJit(true);
   return m;
 }

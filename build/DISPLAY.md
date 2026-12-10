@@ -31,3 +31,12 @@ Findings:
   Next step once backboardd stays up: watch disp0 writes at a swap and map the layer address registers to `present`.
 - Page: "Draw display test pattern" / "Clear screen" buttons under the screen (work before booting). Screenshots in project files ui-redesign/display-test/.
 - `node tools/disp_test.cjs` checks the model without booting.
+
+## Boot logo (build/ibootim.js, 2026-12-10)
+- The real logo is Apple's own asset from the IPSW: `Firmware/all_flash/applelogo@1792~iphone.im4p` (11,571 B via tools/ipsw_entry.py), IM4P-unwrapped
+  (pyimg4) to `runs/applelogo.ibootim` (11,525 B, iBootIm, lzss, gray+alpha, 162x198). Never committed.
+- iBoot draws it into the framebuffer before the kernel runs; the emulator starts at the kernel, so this is the host-side iBoot role:
+  `BOOT_LOGO=runs/applelogo.ibootim FB_GRAPHICS=1` (snap.cjs, opt-in) draws it centred and sets boot_args.Video display=1 (graphics mode),
+  in which the kernel leaves iBoot's picture alone. Default boots (text console, v_display 0) are unchanged.
+- `tools/fb_png.cjs <snap|-> <ic> <out.png>` writes the framebuffer as PNG. Screenshot: project files ui-redesign/display-test/boot-logo.png.
+- Page integration (reading the logo from the visitor's IPSW) is not done.
