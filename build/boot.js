@@ -317,6 +317,11 @@ function buildADT(pack = BUILTIN_PACK, tcAddr = 0n, tcSize = 0n, sepfw = null) {
     // research/engineering flags stay absent, as on production
     // units. Values come from the pack's chosenEnv list.
     ...(pack.chosenEnv || []).map(p => adtProp(p.name, p.string !== undefined ? adtStr(p.string) : p.hex !== undefined ? Uint8Array.from(p.hex.match(/../g), h => parseInt(h, 16)) : adtU32(p.value))),
+    // iBoot publishes the panel's scale and rotation here. libMobileGestalt reads IODeviceTree:/chosen display-scale
+    // (default 0) and display-rotation for "main-screen-scale"; BackBoard's BKMainDisplayScaleFromMobileGestalt raises
+    // NSInternalInconsistencyException ("MainScreenScale is not valid: 0.000000") and aborts backboardd when it is 0.
+    // iPhone 11 (N104): 828x1792 pixels at 2x.
+    ...(pack.chosenEnv && pack.chosenEnv.some(p => p.name === "display-scale") ? [] : [adtProp("display-scale", adtU32(2)), adtProp("display-rotation", adtU32(0))]),
     // /chosen/root-matching: real iBoot writes the root-volume
     // matching dictionary here (an XML plist dict) before handoff.
     // IOFindBSDRoot unserializes it and waits on it directly —
@@ -401,6 +406,11 @@ function buildADT(pack = BUILTIN_PACK, tcAddr = 0n, tcSize = 0n, sepfw = null) {
   const root = adtNode(pack.deviceTree.rootName, [
     adtProp("compatible", adtStr(pack.deviceTree.rootCompatible)),
     adtProp("model", adtStr(pack.deviceTree.model)),
+    // Identity strings iBoot fills in from the device's manufacturing data (32-byte NUL-padded, as on a real ADT). The kernel
+    // publishes serial-number as IOPlatformSerialNumber; libMobileGestalt's SerialNumber answer (cloudd asserts on it) and
+    // the model/region keys come from these. Values are made up: this machine has no real serial.
+    ...[["serial-number", "FAKEDEV00001"], ["mlb-serial-number", "FAKEDEV00001MLB01"], ["region-info", "LL/A"], ["model-number", "MWLT2"], ["regulatory-model-number", "A2111"]]
+      .map(([k, v]) => { const b = new Uint8Array(32); for (let i = 0; i < v.length; i++) b[i] = v.charCodeAt(i); return adtProp(k, b); }),
     adtProp("#address-cells", adtU32(pack.deviceTree.rootAddressCells)),
     adtProp("#size-cells", adtU32(pack.deviceTree.rootSizeCells)),
   ], [chosen, memory, cpus, armIo, defaults, options, ...(pack.filesystemsMirror ? [mirror(pack.filesystemsMirror)] : []), ...(pack.rootMirror || []).map(n => mirror(n)), ...buttonsNode(pack)]);
