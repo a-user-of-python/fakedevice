@@ -803,7 +803,7 @@ impl Machine {
             let eb = es / 8;
             let lanes = (if q != 0 { 128 } else { 64 }) / es;
             let em = mask(es);
-            if size == 3 && q == 0 && nregs > 1 { undef!(); }
+            if size == 3 && q == 0 && nstruct > 1 { undef!(); }   // LD2/3/4 and ST2/3/4 reserve 1D; LD1/ST1 with 2-4 registers allow it
             let addr = self.get(rn as u32, true);
             let total = (nregs * lanes * eb) as u64;
             let elem = |j: u32, i: u32| addr.wrapping_add(((if nstruct == 1 { i * lanes + j } else { j * nstruct + i }) * eb) as u64);
