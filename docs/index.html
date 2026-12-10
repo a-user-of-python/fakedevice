@@ -4840,7 +4840,7 @@ function sepOS(cfg, lg, m, pack) {
     }
   };
   fn.onEnable = advertise; fn.st = st; fn.state = state;
-  const v8c = (typeof require === 'function') ? require('v8') : null;   // structured clone (BigInt, typed arrays)
+  const v8c = (() => { try { return typeof require === 'function' ? require('v8') : null; } catch (e) { return null; } })();   // the page's require shim throws for 'v8'; fall back to structuredClone   // structured clone (BigInt, typed arrays)
   const clone = o => v8c ? v8c.deserialize(v8c.serialize(o)) : structuredClone(o);
   fn.snapshot = () => clone({ st, state, rkCounter });
   fn.restore = s => { const c = clone(s); for (const k of Object.keys(st)) delete st[k]; Object.assign(st, c.st); Object.assign(state, c.state); rkCounter = c.rkCounter; };
@@ -6581,8 +6581,9 @@ function startKernel(bytes) {
 }
 document.getElementById('boot').addEventListener('click', function () {
   var f = document.getElementById('kfile').files[0];
-  if (f) { handleKernelFile(f); return; }
-  if (currentKernel) { startKernel(currentKernel); return; }
+  if (f) { handleKernelFile(f).then(function () { if (currentKernel) { var bb = document.getElementById('bootbtn'); if (bb) bb.disabled = true; startKernel(currentKernel); } }); return; }
+  if (currentKernel) { var bb2 = document.getElementById('bootbtn'); if (bb2) bb2.disabled = true; startKernel(currentKernel); return; }
+  document.getElementById('kstatus').innerHTML = "<span class='warn'>no kernel yet — drop the IPSW or a kernelcache file in Setup first</span>"; setupLog("Boot pressed but no kernel is loaded yet — drop the IPSW (or a kernelcache file) in Setup.");
   bd("No kernel yet — drop the IPSW (or a kernelcache file) on the page first; the page extracts the kernel itself.");
 });
 document.getElementById('kfile').addEventListener('change', function () {
