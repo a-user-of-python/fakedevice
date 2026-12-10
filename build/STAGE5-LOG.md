@@ -1519,3 +1519,5 @@ Metal call prints. Likely cause: dlopen from a binary linked with -nostdlib/no l
 libSystem initializers never ran in our freestanding process), so dlopen of libobjc/Metal asserts. Fix to try next:
 link gputest as a normal libSystem client (crt + _main via libSystem initialisers), e.g. a separate binary in place of
 an unused file, or make ksh exec a launchd-job binary; or call dyld's dlopen only after libSystem_initializer.
+r107: gputest now runs in the shell process (shell_builtins), not a fork()ed child, to test whether the dyld
+assertion is the fork-without-exec. Boot g11 on the re-patched volumes-kbgpu.overlay.
