@@ -601,7 +601,7 @@ function sepOS(cfg, lg, m, pack) {
     }
   };
   fn.onEnable = advertise; fn.st = st; fn.state = state;
-  const v8c = (typeof require === 'function') ? require('v8') : null;   // structured clone (BigInt, typed arrays)
+  const v8c = (() => { try { return typeof require === 'function' ? require('v8') : null; } catch (e) { return null; } })();   // the page's require shim throws for 'v8'; fall back to structuredClone   // structured clone (BigInt, typed arrays)
   const clone = o => v8c ? v8c.deserialize(v8c.serialize(o)) : structuredClone(o);
   fn.snapshot = () => clone({ st, state, rkCounter });
   fn.restore = s => { const c = clone(s); for (const k of Object.keys(st)) delete st[k]; Object.assign(st, c.st); Object.assign(state, c.state); rkCounter = c.rkCounter; };
