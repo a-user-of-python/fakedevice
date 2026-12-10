@@ -139,14 +139,26 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     return st;
   };
   // Time slicing: wrap run() (outermost, after attachDevices' tick wrapper).
-  const apRun = m.run.bind(m), BURST = Number(cfg.burst || 5e6);
+  const apRun = m.run.bind(m), BURST = Number(cfg.burst || 5e6), IDLE_CAP = Number(cfg.idleCap || 5e7);
   m.run = max => {
     if (!g.running) return apRun(max);
     // A busy GPU core runs ahead until it idles (WFI) or a burst cap, before the AP slice: the AP's WFI/idle-loop skip
     // jumps guest time to its next timer deadline in one instruction, so a core paced only by AP instructions starved
     // while the AP slept on a firmware deadline (r93: RTBuddy's 20 s HELLO wait expired before the HELLO was sent).
     for (let burst = 0; g.running && g.status === 'ready' && burst < BURST; burst += 100000) g.step(100000);
+    // While the GPU core is busy, an AP WFI/idle loop must not jump guest time to its next deadline in one
+    // instruction (r96: the whole system idled waiting on the GPU, and the skip went straight to the 20 s
+    // AGXArmFirmwareMapper timeout with the firmware never stepped). no_skip (core state 17) makes it stop with
+    // wfi instead; the GPU then runs until it idles (or IDLE_CAP), and only then may the AP skip.
+    const busy = () => g.running && g.status === 'ready';
+    m.exports.krnl_set_state(17, busy() ? 1n : 0n);
     const before = m.icount; let st = apRun(max);
+    if (st === 'wfi' && busy()) {
+      for (let burst = 0; busy() && burst < IDLE_CAP; burst += 100000) g.step(100000);
+      m.exports.krnl_set_state(17, busy() ? 1n : 0n);
+      m.resume(); st = m.status;                                       // re-executes the WFI: skips only if the GPU is idle now
+    }
+    m.exports.krnl_set_state(17, 0n);
     const kicked = g.kick;
     if (kicked) { g.kick = false; if (m.__hostStopped) { m.__hostStopped = false; m.resume(); st = m.status; } g.step(100000); }
     const ran = Math.max(m.icount - before, 1000);                    // an AP in WFI still lets the GPU run

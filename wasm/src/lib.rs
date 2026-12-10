@@ -121,6 +121,9 @@ pub struct Machine {
     /// All MMIO (UART included) goes to the host, which models devices exactly as emu.js does.
     pub host_mmio: bool,
     pub idle_loop_skips: u64,
+    /// Host request: a WFI/idle loop that would skip guest time to a timer deadline stops the run with Wfi instead
+    /// (the host lets a busy coprocessor run first; build/coproc.js). State 17.
+    pub no_skip: bool,
     pub zva_size: u32,
     pub(crate) pending: Option<sys::Fault>,
     pub(crate) in_step: bool,
@@ -239,7 +242,7 @@ impl Machine {
             sp_alt: 0, spsel: 1, cur_el: 1, daif: 0x3C0, irq_pin: false, idle_skip: 0,
             fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, tpd: 1, mmu_on: false, in_gl: false,
             gxf_bank: HashMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
-            idle_loop_skips: 0, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
+            idle_loop_skips: 0, no_skip: false, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
             tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
@@ -584,6 +587,7 @@ impl Machine {
             }
             if let Some(ip) = self.idle_pc {
                 if self.pc == ip && !self.irq_pin && self.fire_at_vt != f64::INFINITY && self.vt() < self.fire_at_vt {
+                    if self.no_skip { self.status = Status::Wfi; break; }
                     self.idle_skip = (self.fire_at_vt - self.icount as f64) as u64;
                     self.idle_loop_skips += 1;
                 }

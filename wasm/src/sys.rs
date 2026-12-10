@@ -392,7 +392,7 @@ impl Machine {
         if insn & 0xFFFF_F000 == 0xD503_2000 {                                                  // HINT space
             if (insn >> 5) & 0x7F == 3 {                                                       // WFI
                 if self.irq_pin || self.vt() >= self.fire_at_vt { self.pc = next; return Ok(Some(true)); }
-                if self.fire_at_vt != f64::INFINITY {
+                if self.fire_at_vt != f64::INFINITY && !self.no_skip {
                     self.idle_skip = (self.fire_at_vt - self.icount as f64) as u64;
                     self.pc = next; return Ok(Some(true));
                 }

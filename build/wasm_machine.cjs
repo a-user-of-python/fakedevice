@@ -18,7 +18,7 @@ const WASM = process.env.KRNL_WASM || path.join(__dirname, "../wasm/target/wasm3
 let module_ = null;
 
 function createMachine(onUart = () => {}, onLog = () => {}) {
-  if (!module_) module_ = new WebAssembly.Module(fs.readFileSync(WASM));
+  if (!module_) { const bin = fs.readFileSync(WASM); module_ = new WebAssembly.Module(bin); module_.hash = require("crypto").createHash("sha1").update(bin).digest("hex"); }
   const devices = [], mmioLog = new Map(), uartRxQueue = [];
   let irqPin = false;
   // Second CPU context (a coprocessor sharing RAM): while it is live (ctx 1) its MMIO goes to its own
@@ -189,13 +189,14 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
         for (let i = 0; i < c.length; i += 8) if (c[i] | c[i+1] | c[i+2] | c[i+3] | c[i+4] | c[i+5] | c[i+6] | c[i+7]) { nz = true; break; }
         if (nz) chunks.push([o, c.slice()]);
       }
-      return { core: 'wasm', memLen: mem.length, chunks, irqPin, ctx, cpIrq: cp.irqPin, uartRx: uartRxQueue.slice(),
+      return { core: 'wasm', build: module_.hash, memLen: mem.length, chunks, irqPin, ctx, cpIrq: cp.irqPin, uartRx: uartRxQueue.slice(),
         mmioLog: [...mmioLog], devices: devices.map(d => d.snapshot ? d.snapshot() : null),
         cpDevices: cp.devices.map(d => d.snapshot ? d.snapshot() : null),
         extras: (this.snapExtras || []).map(x => [x.name, x.snapshot()]) };
     },
     restore(s) {
       if (s.core !== 'wasm') throw new Error('restore: not a wasm-core snapshot');
+      if (s.build && s.build !== module_.hash) throw new Error('restore: snapshot is from another core build (' + s.build.slice(0, 8) + ' vs ' + module_.hash.slice(0, 8) + '): the memory layout may differ');
       const grow = s.memLen - e.memory.buffer.byteLength; if (grow > 0) e.memory.grow(Math.ceil(grow / 65536));
       const mem = new Uint8Array(e.memory.buffer); mem.fill(0);
       for (const [o, c] of s.chunks) mem.set(c, o);

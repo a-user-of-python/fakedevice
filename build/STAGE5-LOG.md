@@ -1411,3 +1411,13 @@ The r94 run (tools/r94_boot.cjs) did not set CORE=wasm and ran emu.js: no GPU co
 without m.coproc) and no tickDiv. Its krnl11# result says nothing about the GPU path. On the wasm core with GFX_MBOX=1
 TPI=1 TPD=4 (tools/checkpoints.cjs) the mapper times out at ic 9.35e8, so the slower rate does not help: the AP sits in
 WFI during the wait and idle-skip jumps guest time to the next deadline (the 20 s timeout) regardless of tpi/tpd.
+
+## r96: GPU core starved by AP idle-skip
+Measured from the r95 checkpoint (GFX_MBOX=1 TPI=1 TPD=4): 5.2 guest s at ic 5e8. Between 9.2e8 and 9.34e8 the AP wrote
+RUN (gfx-asc+0x44 = 0x10; the coproc shows running, icount 0), then the whole system idled waiting on the GPU, and
+one WFI idle-skip jumped guest time to the earliest deadline, the 20 s AGXArmFirmwareMapper::waitForAccelerator
+timeout (deadline from 0x…93222a0: clock_interval_to_deadline(20, NSEC_PER_SEC)), at 29.7 s. The firmware got no
+instructions during the skip. Fix: core state 17 (no_skip) makes a WFI/idle-loop skip stop with wfi instead;
+coproc.js sets it while the GPU core is busy, runs the GPU until it idles (cap gfxCoproc.idleCap, default 5e7), then
+lets the AP skip. Snapshots now carry the core build hash and refuse a mismatched build.
+Prediction: the firmware runs after RUN, the mapper gets the handle before the deadline, no panic at 9.34e8.
