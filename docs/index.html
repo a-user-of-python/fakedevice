@@ -249,6 +249,19 @@
   .heat.hot { background:var(--bad); }
   .diffcol { display:grid; grid-template-columns:1fr 1fr; gap:10px; } @media (max-width:700px) { .diffcol { grid-template-columns:1fr; } }
   .changed { color:var(--warn); font-weight:600; }
+
+  .bpsplit { display:flex; gap:0; align-items:flex-start; }
+  .bpphone { display:flex; align-items:center; gap:8px; }
+  .bphw { display:flex; flex-direction:column; gap:10px; }
+  .hwbtn { writing-mode:horizontal-tb; font-size:11px; padding:10px 6px; min-width:46px; border-radius:8px; background:var(--fill); color:var(--muted); cursor:not-allowed; opacity:.75; }
+  .bpdebughost { display:none; }
+  #bpsplit:fullscreen { background:var(--bg); color:var(--text); display:flex; align-items:stretch; padding:8px; gap:12px; overflow:hidden; }
+  #bpsplit:fullscreen .bpphone { flex:none; align-items:center; height:100%; }
+  #bpsplit:fullscreen .bpwrap canvas { height:calc(100vh - 16px); width:auto; max-width:none; }
+  #bpsplit:fullscreen .bpdebughost { display:block; flex:1; min-width:0; overflow:auto; }
+  #bpsplit:fullscreen .bpdebughost .debugcard { margin:0; }
+  #bpsplit:fullscreen .bpctl { display:flex; }
+  @media (max-aspect-ratio:1/1) { #bpsplit:fullscreen { flex-direction:column; } #bpsplit:fullscreen .bpphone { height:56vh; } #bpsplit:fullscreen .bpwrap canvas { height:54vh; } #bpsplit:fullscreen .bpdebughost { flex:1; } }
   /* compact density + hidden sections */
   :root[data-density=compact] body { font-size:13px; } :root[data-density=compact] main { padding-top:10px; }
   :root[data-density=compact] h2 { margin:16px 0 6px; } :root[data-density=compact] .card { padding:8px 10px; }
@@ -401,9 +414,10 @@
     </div>
   </div>
   <div id="scr_large" hidden>
-    <div class="bigphone"><div class="bpwrap" id="bpwrap"><canvas id="bigcanvas" width="828" height="1792"></canvas>
+    <div class="bigphone"><div class="bpsplit" id="bpsplit"><div class="bpphone"><div class="bphw" id="hwl"><button class="hwbtn" id="hw_mute" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Mute</button><button class="hwbtn" id="hw_volup" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Vol +</button><button class="hwbtn" id="hw_voldn" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Vol −</button></div><div class="bpwrap" id="bpwrap"><canvas id="bigcanvas" width="828" height="1792"></canvas>
         <div class="bpdbg" id="bpdbg" hidden><pre id="bpdbgtxt"></pre></div>
         <div class="bpctl"><button id="bp_dbgbtn" class="secondary small">Debug</button><button id="bp_fs2" class="secondary small">Exit full screen</button></div></div>
+      <div class="bphw" id="hwr"><button class="hwbtn" id="hw_power" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Power</button><button class="hwbtn" id="hw_home" disabled aria-disabled="true" title="Not supported yet: the emulator has no button, GPIO, HID or SMC-event model, so there is nothing for this press to reach.">Home</button></div></div><div class="bpdebughost" id="bpdebughost"></div></div>
       <div class="bigside">
         <div><div class="k">State</div><div class="v" id="bp_state">—</div></div>
         <div><div class="k">Instructions</div><div class="v" id="bp_ic">—</div></div>
@@ -411,6 +425,9 @@
         <div><div class="k">Pixels drawn</div><div class="v" id="bp_lit">—</div></div>
         <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:14px"><input type="checkbox" id="bp_dbgchk"> Debug overlay</label>
         <button id="bp_fs" class="secondary">Full screen</button>
+        <button id="bp_fs_split" class="secondary">Full screen with debug</button>
+        <div class="small" id="bp_scale" style="margin-top:10px">—</div>
+        <div class="small" style="margin-top:10px;max-width:230px">Hardware buttons are shown but disabled: the emulator has no button, GPIO, HID or SMC-event model yet, so presses have nowhere to go.</div>
       </div></div>
   </div>
 </div>
@@ -7599,6 +7616,21 @@ autoAcquire();
   setInterval(function () { sample(); render(); }, 700);
   // overlay line
   var base = $('bpdbgtxt'); setInterval(function () { if (!$('bpdbg').hidden && base.textContent.indexOf('GPU mbox') < 0) base.textContent += '\n' + window.__gpuSummary(); }, 800);
+})();
+
+/* UI v8: split full-screen mode (phone left at native aspect, the whole Debug card on the right) + hardware button rails (disabled: no input model exists). */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var split = $('bpsplit'), host = $('bpdebughost'), card = document.querySelector('.debugcard'), ph = null;
+  $('bp_fs_split').addEventListener('click', function () { (split.requestFullscreen || split.webkitRequestFullscreen || function () {}).call(split); });
+  function scale() { var c = $('bigcanvas'), r = c.getBoundingClientRect(); var pct = r.height ? Math.round(100 * r.height / 1792 * (window.devicePixelRatio || 1)) : 0; $('bp_scale').textContent = 'Display: 828 × 1792 px, drawn at ' + Math.round(r.width) + ' × ' + Math.round(r.height) + ' CSS px (' + pct + '% of device pixels, aspect ratio kept)'; }
+  document.addEventListener('fullscreenchange', function () {
+    var fs = document.fullscreenElement === split;
+    if (fs && card && !ph) { ph = document.createComment('debug-card'); card.parentNode.insertBefore(ph, card); host.appendChild(card); }
+    else if (!fs && ph) { ph.parentNode.insertBefore(card, ph); ph.parentNode.removeChild(ph); ph = null; }
+    setTimeout(scale, 100);
+  });
+  window.addEventListener('resize', scale); setInterval(scale, 1500); scale();
 })();
 </script>
 </body>
