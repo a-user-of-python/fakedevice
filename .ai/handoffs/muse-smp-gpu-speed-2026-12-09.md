@@ -4,6 +4,23 @@ Repo `a-user-of-python/fakedevice`, branch `claude/happy-cori-8bd9d7`. Every com
 HEAD is `702f408` (as of 2026-12-09; re-verify with `git fetch && git log --oneline -3 origin/main`).
 Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware and fix the environment, never patch kernel or firmware state.
 
+## CURRENT STATE (updated 2026-12-10, keep this section current)
+- HEAD: see `git log --oneline -3 origin/main`. Latest milestone commit 59ff7c0 (r100).
+- r100: with pack timing ticksPerInsn 1, tickDiv 16 (384M insn per guest second) and GFX_MBOX=1, the boot reaches
+  krnl11# (ic 4.05e9) with the REAL GPU firmware running on the emulated gfx coprocessor. The 20 s
+  waitForAccelerator panic is gone. Snapshot: runs/ckpt/g8.shell.snap (git-ignored; regenerate with
+  `GFX_MBOX=1 node tools/checkpoints.cjs runs/ckpt/g8 2e8 6e9` plus OVERLAY/EXTRA_TC env, ~1 h).
+- r98/r99 "handoff clobbered" was a script bug (see STAGE5-LOG r99 CORRECTION). Ignore it.
+- Owner's ordered TODO (items 1-5), status:
+  1. GPU command queue, completing each job straight away so nothing hangs: NOT STARTED. First check from the g8 shell:
+     `ioreg -l | grep -E "AGXAccelerator|IOSurfaceRoot"` (type with m.queueUartRx, see build/wasm_machine.cjs:210).
+  2. Tiler: NOT STARTED (build/AGX-HW.md S4).
+  3. Shader ISA interpreter: NOT STARTED (S5).
+  4. Per-tile output / first triangle: NOT STARTED (S6-S7).
+  5. backboardd + SpringBoard: NOT STARTED (workstream 4 below).
+- Quick tools: tools/checkpoints.cjs (save .snap every N insns), tools/rbp.cjs (restore + breakpoint, one pc at a time),
+  tools/snaptest.cjs. Restore costs 0.4 s; never re-boot from zero for a probe.
+
 ## Hard rules (owner's, standing)
 - Never commit Apple binaries. `runs/` is git-ignored, including the GPU firmware `runs/agx/armfw_g12p.*`. Check `git ls-files` before committing.
 - Device-tree data is mirrored verbatim through `mkmirror.py`. Values iBoot would fill in are added as CHOSEN, each with a note. Never invent ADT data.
