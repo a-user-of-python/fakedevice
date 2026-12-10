@@ -1430,3 +1430,10 @@ the firmware takes a data abort writing it (ESR 0x96000045, FAR 0xffffffa0033400
 0x80c450003) into gfx-shared-region-base 0x912004000, a table the firmware never walks. Both are CHOSEN; on hardware
 they must be one table. Fix: gfx-shared-region-base and its GUAT pmap-io-ranges entry = 0x910100000 (PTPB).
 Prediction: the crashlog write succeeds, RTBuddy gets its response, the boot goes past 9.75e8.
+
+## r98: the shared L1 outside the firmware region
+r97 (shared base = PTPB 0x910100000, inside iop-gfx-nub region-base 0x910000000/0x2000000): AGX start runs at ic 7.6e8 but
+the handoff page stays empty and the mapper times out at 8.5e8 (no IOUAT hit by then). Reverse it: keep the shared
+L1 at 0x912004000 (outside the firmware region, as in r96, where the PPL init worked) and set the firmware's PTPB to it
+(pool 0x912004000..0x912104000); ttbat moves to 0x912104000 and handoff to 0x912108000; GUAT entries to match.
+Prediction: the PPL init writes the handoff magic, and the firmware's crashlog write maps through the AP's L1[2] entry.
