@@ -1736,3 +1736,12 @@ signed 50,896-byte binary.
 - Not found yet: which lock/condition the cmd-10 thread sleeps on. Next step if this matters: stop the failing boot at ~1.49e9, list
   kernel threads' wait events (thread->wait_event) and find the one blocked in ApplePMGR/ApplePMP. The page (no GPU coproc) is unaffected,
   and GFX_MBOX=1 with the buttons model off is stable at the shell, so the buttons stay opt-in until this is resolved.
+
+## r121: backboardd is started by launchd and aborts inside Metal (same wall as gputest clear)
+- Earlier probes stopped at 8.8e9; launchd starts backboardd at ic 2.85e10 (c3 shell snapshot lineage, GPU on, 5e7 slices) and respawns it
+  every ~4e9 (KeepAlive): 2.85e10, 3.25e10, 3.64e10, 4.04e10, 4.44e10 (tools/spawn_argv.cjs lists every posix_spawn with argv).
+- It dies by pthread_kill(SIGABRT) at ic 2.99e10 (tools/proc_stub.cjs, stub 0x1c0b1e32c, needle backboardd), user bt: libsystem_c pthread_kill <-
+  Metal 0x982e0 <- AGXMetalA13 0x2c582c/0x2c5d14/0x2c5944 <- Metal 0x7d4d0/0x4b2d4/0x4af28/0x4bb78 <- libdispatch. i.e. the same Metal compiler
+  failure as gputest clear (r119). Fixing MTLCompilerService is therefore the critical path to SpringBoard. locationd, calaccessd and
+  MTLCompilerService also respawn repeatedly (crash loops to be checked).
+- IOMFB_FDR_Loader exit(1) is likely benign (display thread's static analysis: --launchd_boot, no dependency edge to backboardd).
