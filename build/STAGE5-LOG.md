@@ -1405,3 +1405,9 @@ side: the IRQ lines, UART rx, every device's snapshot(), the coproc g/mailbox an
 cp.devices), and the ASC IOP app state (sepOS st/state, pmpApp). tools/snaptest.cjs 2e8 3e8 (kb overlay): MATCH
 (icount, pc, x0..x30, UART identical). Save 1.4 s / 43 MB, restore 0.4 s. KJIT must be off (JIT table not saved).
 Not yet tested across an active GPU coprocessor.
+
+## r94 correction
+The r94 run (tools/r94_boot.cjs) did not set CORE=wasm and ran emu.js: no GPU coprocessor (attachGfxCoproc returns null
+without m.coproc) and no tickDiv. Its krnl11# result says nothing about the GPU path. On the wasm core with GFX_MBOX=1
+TPI=1 TPD=4 (tools/checkpoints.cjs) the mapper times out at ic 9.35e8, so the slower rate does not help: the AP sits in
+WFI during the wait and idle-skip jumps guest time to the next deadline (the 20 s timeout) regardless of tpi/tpd.
