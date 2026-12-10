@@ -48,7 +48,7 @@ The kernel's own video console draws into a real framebuffer (828 × 1792, 32 bi
 - **Large phone view** tab: the display at full size beside live state, instructions, speed and pixels drawn.
 - **Full screen**: phone only, with an optional translucent debug overlay (state, instructions, speed, PC, last UART lines, panic, GPU summary).
 - **Full screen with debug**: phone on the far left at its true aspect ratio, sized to the screen height, with the whole Debug card on the right. On a portrait phone the two stack. Press Esc or *Exit full screen* to return.
-- **Hardware buttons** (Mute, Vol +, Vol −, Power, Home) are drawn beside the phone but disabled: the emulator has no button, GPIO, HID or SMC-event model yet, so a press has nowhere to go. Hover a button for the reason.
+- **Hardware buttons** (Mute, Vol +, Vol −, Power) sit beside the phone and work: press and hold with the mouse or a finger. They reach the emulated kernel as GPIO button interrupts (the kernel's own AppleM68Buttons driver handles them; the page switches the model on when it boots, add `?buttons=0` to the address to leave it off). Mute is a switch and flips on each press. Home is disabled because the iPhone 11 has no Home button. What a press does on screen depends on SpringBoard, which does not run yet; today you can see the kernel take the interrupt in the Debug tab's device log. Power is wired as a GPIO button here; on a real phone it arrives through the SMC power chip, which the emulator does not model.
 
 ## 5. Debug reference
 

@@ -5561,5 +5561,43 @@
     "wayTarget": "0x1c00",
     "wayStatus": "0x1c04",
     "planeStride": "0x40000"
+  },
+  "buttonsModel": {
+    "note": "CHOSEN (no real N104AP 'buttons' node is mirrored). OFF by default: with enabled=false the ADT and device set are byte-identical to before. When enabled, buildADT adds the root node 'buttons' (phandle 0xf2, the target of smc-pmu's function-pmu_button) so AppleM68Buttons matches, and attachDevices models the gpio controller (Asahi/AppleS5L8960XGPIOIC layout: CFG at 4*pin, DATA bit0, MODE bits3:1 (2 hi,3 lo,4 up,5 dn,6 any,7 off), GRP bits18:16, per-group IRQ status at 0x800+0x40*grp+4*word, write-1-to-clear; group irq = gpio node interrupts[grp]). Buttons are active-low. 'hold' (Power) is a GPIO button here; on silicon it arrives through smc-pmu (SMC notification, not modelled). machine.dev.buttons.press(name, down) drives them; latch buttons (ringer switch) flip on each down.",
+    "enabled": false,
+    "phandle": "0xf2",
+    "gpioPhandle": "0x23",
+    "gpioIrqs": [
+      131,
+      132,
+      133,
+      134,
+      135,
+      136,
+      137
+    ],
+    "buttons": [
+      {
+        "name": "hold",
+        "pin": 19,
+        "label": "Power"
+      },
+      {
+        "name": "volup",
+        "pin": 16,
+        "label": "Vol+"
+      },
+      {
+        "name": "voldown",
+        "pin": 17,
+        "label": "Vol-"
+      },
+      {
+        "name": "ringerab",
+        "pin": 18,
+        "label": "Mute",
+        "latch": true
+      }
+    ]
   }
 }

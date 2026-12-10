@@ -8,11 +8,12 @@ const FRAMEBUFFER = B.FRAMEBUFFER_N104;
 // BOOTARGS overrides the boot command line (e.g. without serial=3 so the console goes to the framebuffer).
 const PACK = process.env.BOOTARGS ? { ...B.BUILTIN_PACK, bootArgs: { ...B.BUILTIN_PACK.bootArgs, commandLine: process.env.BOOTARGS } } : B.BUILTIN_PACK;
 function machine(onUart) {
+  if (process.env.BUTTONS === '1') B.BUILTIN_PACK.buttonsModel.enabled = true;   // opt-in hardware buttons (gpio model + 'buttons' ADT node)
   // CORE=wasm runs the Rust/WASM core (wasm_machine.cjs) instead of emu.js.
   const m = (process.env.CORE === 'wasm' ? require('./wasm_machine.cjs') : E).createMachine(onUart, () => {});
   const SEPFW = process.env.SEPFW ?? (__dirname + '/../rootfs/sep/sep-firmware.n104.RELEASE.im4p');   // local only, never committed
   B.bootKernel(m, fs.readFileSync(KC), () => {}, PACK, { sepFirmware: SEPFW && fs.existsSync(SEPFW) ? fs.readFileSync(SEPFW) : null, extraTrustCache: process.env.EXTRA_TC ? new Uint8Array(fs.readFileSync(process.env.EXTRA_TC)) : null, framebuffer: process.env.FB === '0' ? null : FRAMEBUFFER });
-  m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK, () => {}, { overlay: process.env.OVERLAY || (__dirname + '/../rootfs/volumes.overlay') });
+  m.dev = process.env.NODEV ? {} : D.attachDevices(m, B.BUILTIN_PACK, process.env.DEVLOG ? (s => console.log('[dev] ' + s)) : () => {}, { overlay: process.env.OVERLAY || (__dirname + '/../rootfs/volumes.overlay') });
   if (process.env.JIT) m.setJit(true);
   return m;
 }
