@@ -77,3 +77,15 @@ Findings:
 - Effect (cold boot, kb overlay, 6e6 slices, vsync from 4.5e9): backboardd is no longer silent after 2e10: at 2.4e10-2.6e10 it starts CAWindowServer / TouchDeliveryPolicy services and talks to RunningBoard
   at 3.6e10. Still NO display swap register writes through 3.7e10 (only the ISR reads, plus one DART TLB flush), framebuffer still 128 lit pixels. So vsync alone does not produce a frame.
 - Not verified: what backboardd is waiting on now. Likely the GPU render of its first frame (see GPU thread); the swap registers can only be mapped once a real swap happens.
+
+## IOMFB swap path without a GPU: `fbtest` (2026-12-11, display thread)
+- `shell/fb.h` adds a krnl11-sh builtin `fbtest`: CoreFoundation + IOSurface + IOMobileFramebuffer via dlopen, fills a 828x1792 BGRA IOSurface (stride 832*4: IOMFB requires 64-byte aligned rows,
+  828*4 fails `verify_surfaces`), then GetMainDisplay -> RequestPowerChange(1) -> SwapBegin -> SwapSetLayer -> SwapEnd. All return 0 (swap id 2). Needs the entitlement classes
+  IOMobileFramebufferUserClient etc. (added to shell/entitlements.plist; without them GetMainDisplay returns 0xe00002e2).
+- Rebuild/boot loop: `/tmp/rebuild_boot.sh` equivalent = shell/build.sh, author_volumes (kb), author_effaceable, author_launchd_cache, long_run to a 4.2e9 snapshot; run
+  `DISP_VSYNC=1 DISP_VSYNC_START=4.3e9 node tools/disp_swap_probe.cjs <snap> fbtest 8e9` (logs display-window MMIO) or `tools/kbp_cmd.cjs <snap> fbtest <budget> <kernel pc>` (kernel breakpoint hits with backtrace).
+- Result: with the vsync model on, the accepted swap produces NO display register writes (only the ISR traffic: status 0x45818/0x45820, acks 0x245818/0x245820, and block-status reads 0x86000-0x86c00 for bit 19),
+  and no framebuffer change. The kernel calls the frame-notify function (0xfffffff009935504, swap ids 1 and 2) synchronously inside the submit path. Display programming therefore does not go through MMIO writes we see:
+  most likely IOMFB builds an "AppleRegisterStream" in memory that the display hardware (or its M3 coprocessor, UPTSQManager) executes; a DART TLB flush (dart-disp0 w 0x34/0x20) appears much later (~1.2e10 insns after submit).
+- Next: find the register-stream kick (the write that hands the stream to hardware) by watching kernel stores to the stream buffer / the swap function 0xfffffff009933ed8 ("Program swap failed") which was NOT reached (0 hits),
+  i.e. the swap is queued but its programming step has not run; check what gates it (power-state change queue, UnifiedPipeline::queue_power_state_change, M3 mode change waiter).
