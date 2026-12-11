@@ -1043,6 +1043,9 @@ impl Machine {
         if insn & 0xFFFF_FC00 == 0x9E67_0000 { self.vr[rd] = self.get(rn as u32, false) as u128; done!(); }
         if insn & 0xFFFF_FC00 == 0x5EF1_B800 { self.vr[rd] = ((v[rn] & M64) + (v[rn] >> 64)) & M64; done!(); }
         if insn & 0xFFFF_FC00 == 0x9E66_0000 { self.set(rd as u32, v[rn] as u64, false); done!(); }
+        if insn & 0xFFFF_FC00 == 0x1EE7_0000 { self.vr[rd] = (self.get(rn as u32, false) & 0xFFFF) as u128; done!(); }
+        if insn & 0xFFFF_FC00 == 0x9EE7_0000 { self.vr[rd] = (self.get(rn as u32, false) & 0xFFFF) as u128; done!(); }
+        if insn & 0xFFFF_FC00 == 0x1EE6_0000 || insn & 0xFFFF_FC00 == 0x9EE6_0000 { self.set(rd as u32, (v[rn] & 0xFFFF) as u64, false); done!(); }
         if insn & 0xFFFF_FC00 == 0x1E27_0000 { self.vr[rd] = (self.get(rn as u32, false) & 0xFFFF_FFFF) as u128; done!(); }
         if insn & 0xFFFF_FC00 == 0x1E26_0000 { self.set(rd as u32, (v[rn] & M32) as u64, false); done!(); }
         if insn & 0xFFFF_FC00 == 0x1E20_4000 { self.vr[rd] = v[rn] & M32; done!(); }
@@ -1050,11 +1053,18 @@ impl Machine {
         // scalar floating point
         if insn & 0x7F00_0000 == 0x1E00_0000 {
             let ty = (insn >> 22) & 3;
-            if ty >= 2 { undef!(); }
+            if ty == 2 { undef!(); }
             let is_d = ty == 1;
             let sf = insn >> 31;
-            let es = if is_d { 64 } else { 32 };
-            let get = |r: usize| fget(es, if is_d { v[r] & M64 } else { v[r] & M32 });
+            let es: u32 = match ty { 0 => 32, 1 => 64, _ => 16 };
+            let em: u128 = mask(es);
+            let sgn: u128 = 1u128 << (es - 1);
+            // half-precision FCVT to/from single/double: ty 3 <-> opcode bits
+            if insn & 0x7FFF_FC00 == 0x1EE2_4000 { self.vr[rd] = b32(f16b(v[rn] & 0xFFFF)); done!(); }
+            if insn & 0x7FFF_FC00 == 0x1EE2_C000 { self.vr[rd] = b64(f16b(v[rn] & 0xFFFF)); done!(); }
+            if insn & 0x7FFF_FC00 == 0x1E23_C000 { self.vr[rd] = b16(f32b(v[rn] & M32)); done!(); }
+            if insn & 0x7FFF_FC00 == 0x1E63_C000 { self.vr[rd] = b16(f64b(v[rn] & M64)); done!(); }
+            let get = |r: usize| fget(es, v[r] & em);
             let put = |x: f64| fput(es, x);
             let low = (insn >> 10) & 3;
             let opc4 = (insn >> 12) & 0xF;
@@ -1071,7 +1081,7 @@ impl Machine {
                 done!();
             }
             if low == 3 {
-                self.vr[rd] = (if self.cond_holds(opc4) { v[rn] } else { v[rm] }) & if is_d { M64 } else { M32 };
+                self.vr[rd] = (if self.cond_holds(opc4) { v[rn] } else { v[rm] }) & em;
                 done!();
             }
             let cmp = |m: &mut Machine| {
@@ -1086,7 +1096,7 @@ impl Machine {
                 done!();
             }
             if opc4 == 2 { cmp(self); done!(); }
-            let base = insn & 0xFFFF_FC00;
+            let base = if ty == 3 { insn & 0xFF3F_FC00 } else { insn & 0xFFFF_FC00 };
             let base_n = base & 0x7FFF_FFFF;
             let cvt = match base_n {
                 0x1E20_0000 | 0x1E60_0000 => Some((0, true)), 0x1E21_0000 | 0x1E61_0000 => Some((0, false)),
@@ -1115,8 +1125,8 @@ impl Machine {
             }
             if base == 0x1E22_C000 { self.vr[rd] = b64(f32b(v[rn] & M32)); done!(); }
             if base == 0x1E62_4000 { self.vr[rd] = b32(f64b(v[rn] & M64)); done!(); }
-            if base == 0x1E20_C000 || base == 0x1E60_C000 { self.vr[rd] = v[rn] & if is_d { 0x7FFF_FFFF_FFFF_FFFF } else { 0x7FFF_FFFF }; done!(); }
-            if base == 0x1E21_4000 || base == 0x1E61_4000 { self.vr[rd] = (v[rn] ^ if is_d { 1u128 << 63 } else { 1u128 << 31 }) & if is_d { M64 } else { M32 }; done!(); }
+            if base == 0x1E20_C000 || base == 0x1E60_C000 { self.vr[rd] = v[rn] & (sgn - 1); done!(); }
+            if base == 0x1E21_4000 || base == 0x1E61_4000 { self.vr[rd] = (v[rn] ^ sgn) & em; done!(); }
             if base == 0x1E21_C000 || base == 0x1E61_C000 { self.vr[rd] = put(fsqrt(get(rn))); done!(); }
             let frint = match base {
                 0x1E24_4000 | 0x1E64_4000 => Some(0), 0x1E24_C000 | 0x1E64_C000 => Some(1), 0x1E25_4000 | 0x1E65_4000 => Some(2),
@@ -1129,13 +1139,13 @@ impl Machine {
         // FP 3-source
         if insn & 0x7F00_0000 == 0x1F00_0000 {
             let ty = (insn >> 22) & 3;
-            if ty >= 2 { undef!(); }
-            let is_d = ty == 1;
+            if ty == 2 { undef!(); }
+            let es3: u32 = match ty { 0 => 32, 1 => 64, _ => 16 };
             let ra = ((insn >> 10) & 31) as usize;
-            let get = |r: usize| if is_d { f64b(v[r] & M64) } else { f32b(v[r] & M32) };
+            let get = |r: usize| fget(es3, v[r] & mask(es3));
             let mut r = fadd(fmul(get(rn), get(rm)), if (insn >> 15) & 1 == 1 { -get(ra) } else { get(ra) });
             if (insn >> 21) & 1 == 1 { r = -r; }
-            self.vr[rd] = if is_d { b64(r) } else { b32(r) };
+            self.vr[rd] = fput(es3, r);
             done!();
         }
         // AES

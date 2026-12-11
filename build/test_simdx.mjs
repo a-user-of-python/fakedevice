@@ -6,6 +6,7 @@ const { createMachine } = require('./emu.js');
 const cases = JSON.parse(readFileSync(new URL('./simdx_cases.json', import.meta.url)));
 let pass = 0, fail = 0;
 for (const c of cases) {
+  if (c.wasmOnly) continue;
   const m = createMachine(() => {}, () => {});
   const b = new Uint8Array(8); const dv = new DataView(b.buffer); dv.setUint32(0, c.word, true); dv.setUint32(4, 0xd4400000, true);
   m.loadBytes(0x800000000n, b);
