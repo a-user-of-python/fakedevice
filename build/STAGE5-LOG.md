@@ -1780,3 +1780,12 @@ signed 50,896-byte binary.
   buffer still ends status 5 'Discarded (IOAF code 5)' at ic 1.358e10: the job itself is not started. Next: find how the firmware picks up the command (ring
   in shared memory, channel index 0x10/0x09/0x08 from the doorbells), which sgx register starts a data-master job, and the completion interrupt.
   Probe: tools/gfx_bt1000.cjs (fw backtrace at each power-state write).
+- r123 addendum 2 (what happens right after the first doorbell, GFX_IRQ=1 GFX_IRQ_MAX=1): the firmware posts a request to the AP: entry type 4, arg
+  0xffffffff00000000 into a ring (x21 = fw va 0xffffffa000023680, PA 0x80cff3680, 56-byte entries, head at channel+0x10), sets obj+0x20 = 1 and bumps obj+0x10
+  (obj = fw va 0xffffffa0000d0000 = PA 0x80cfb4000), sends two 0x42000000000000 messages on ep 0x20, then busy-waits (loop fw va 0x13c14) for the AP to set obj+0x30
+  (the AP's ack; the fw clears it afterwards at 0x13c84). The AP clears obj+0x20 about 1e5 insns later but never sets +0x30: that moment is the kext tearing the
+  accelerator down (stop/recovery path, frames 0x9355188 <- 0x9307eb4 <- 0x9307298 <- 0x92e7164, pc 0xfffffff007b07e90 zeroing the freed object).
+  So with the interrupt model the firmware reports an error-class request at power-up and the driver resets the GPU at once; without it the same 'Discarded'
+  appears 2e9 insns later through the watchdog. Likely cause: a status the firmware checks after its power kick ('GPU is not powered on after power kick!')
+  reads wrong in the model. Candidates: sgx 0x10848/0x10908/0x10ea0/0x10ec8/0x11300/0x15200/0x17030, sgx-id 0x14024..0x1402c/0x14050/0x4200.
+  Probes: runs/p/fwloop.cjs (fw regs/objects in the wait loop), watch20.cjs (AP pc that clears obj+0x20), dumpobj.cjs; copy to tools/gfx_* when needed.
