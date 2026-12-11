@@ -217,6 +217,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     snapshot: () => ({ g: Object.fromEntries(GK.map(k => [k, g[k]])), timer: { ...timer }, lastExc, wfis: m.coproc.wfis || 0, mbox: g.mbox ? g.mbox.snapshot() : null }),
     restore: s => { for (const k of GK) g[k] = s.g[k]; if (s.timer) Object.assign(timer, s.timer, { on: timer.on }); lastExc = s.lastExc; m.coproc.wfis = s.wfis; if (s.mbox && g.mbox) g.mbox.restore(s.mbox); } });
   if (opts.gfxStartNow || ENV.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
+  if (cfg.cp || ENV.GFX_CP === '1') g.cp = require('./agx_cp.js').attachCp(m, g, { log, runJob: opts.runJob });   // r128: command-processor stand-in + runJob hook
   return g;
 }
 

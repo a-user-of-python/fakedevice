@@ -1855,3 +1855,12 @@ signed 50,896-byte binary.
 - Reading: on silicon the GPU hardware command processor takes over from the stamp/slot structures in shared memory, runs the TA/3D, writes the completion stamps and interrupts the firmware. That unit is not modelled. The fastest honest next step is a minimal
   CP model: poll the slot table / stamp objects, "run" the job, write the completion stamp value the barrier expects and raise the (still unidentified) completion interrupt. Needs: layout of the 56-byte slot table (fw 0x1d418, base = adr at 0x1d454) and
   which fw code consumes a completion (read the thread that logs "DAG: Non Sequential Stamp Updates", fw 0x1d650, and its callers). Rendering real pixels additionally needs the S4-S6 pipeline from build/AGX-HW.md.
+
+## r128 — command-processor stub with a runJob hook (build/agx_cp.js, GFX_CP=1) (2026-12-11)
+- `attachCp(m, g, {runJob(job){...}, stampOffs, ringStride, log})`, wired from coproc.js when `GFX_CP=1` (or pack gfxCoproc.cp); `opts.runJob` of attachGfxCoproc is passed through. Per AP slice it polls the 12 pipe channels
+  (S = *(fw va 0xb2660); pair i at S+16*i = state ptr, ring ptr; state +0 = firmware rptr, +0x10 = wptr), builds a job for every ring entry the firmware consumed
+  `{pipe, kind: 'vtx'|'frag'|'comp', index, entryVA, cmdVA, rd(va,n), wr(va,v,n), wptr}` (fw virtual addresses 0xffffffa0_xxxxxxxx; rd/wr translate through the firmware's page tables),
+  calls runJob(job) (return true if it executed), then `complete()` writes the value at cmd+0x48 into the stamp object at *(cmd+0) offsets +0x30/+0x40 (GFX_CP_OFFS overrides) and kicks the firmware.
+- Result on gputest clear (pre_commit.snap, GFX_CP=1 GFX_TIMER=1 GFX_IRQ=1 GFX_IRQ_MAX=1): both jobs detected (vtx + frag), stamps written, firmware stays in WFI, command buffer still ends status 5 at ic 1.3578e10. So the
+  stamp write is NOT the completion the firmware waits for; the completion path (what the real GPU writes/raises) is still unknown. The hook interface is stable: pixel work can plug in via runJob regardless; the completion half needs the next RE step
+  (read what the thread that owns the slot table at fw 0x1d418 polls; tools/gfx_fwbp.cjs breakpoints inside the live run).
