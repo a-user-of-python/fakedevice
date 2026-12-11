@@ -45,5 +45,11 @@ static int gpu_main(int argc, char **argv) {
   puts_("gt: wait\n"); m0(cb, "waitUntilCompleted");
   hex("status ", (unsigned long)m0(cb, "status"));
   id err = m0(cb, "error"); hex("error ", (unsigned long)err);
+  if (err) {
+    hex("err code ", (unsigned long)m0(err, "code"));
+    const char *(*u8)(id, SEL) = (const char *(*)(id, SEL))objc_msgSend;
+    puts_("err domain "); puts_(u8(m0(err, "domain"), sel_registerName("UTF8String"))); puts_("\n");
+    puts_("err desc "); puts_(u8(m0(err, "localizedDescription"), sel_registerName("UTF8String"))); puts_("\n");
+  }
   puts_("gt: done\n"); return 0;
 }

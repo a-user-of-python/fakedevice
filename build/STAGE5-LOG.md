@@ -1756,3 +1756,20 @@ signed 50,896-byte binary.
   no firmware abort, no panic. Status 5 = MTLCommandBufferStatusError with a non-null NSError (plain gputest without clear still returns status 4,
   error 0). No pixels yet: the firmware path runs, but nothing yet executes the render on the GPU side (offline raster model is not wired to the firmware).
   Next: read the NSError (code/domain), and what the firmware reports for the submitted command (its a2i/i2a traffic and any fault/timeout event).
+
+## r123: why gputest clear ends "Discarded (IOAF code 5)", and the GPU interrupt the firmware waits for (opt-in model)
+- gputest now prints the NSError: status 5, MTLCommandBufferErrorDomain code 1, "Discarded (victim of GPU error/recovery) (IOAF code 5)". The AP
+  sends three doorbells at commit on ep 0x21 (a2i 0x83000000000010, ...09, ...08), the firmware answers none within the driver's watchdog, the
+  driver resets the GPU and discards the buffer.
+- What the firmware does after the first doorbell (fw va in brackets): it runs its GPU power-up (request via sgx-id+0x1000 state|0x10, writes
+  low byte of sgx-id+0x1401c = 1 [0x21d60], ~250 register accesses), then sleeps in WFI waiting for a GPU interrupt. It unmasks its local
+  interrupts 0 and 4 (gfx-asc MASK_CLR +0xa80 bits 0 and 4). Interrupt 0 = GPU status interrupt: the handler [0x20e70/0x28840] reads the 64-bit
+  status at sgx+0x10a08; bit 35 (0x800000000) is "power-up complete" (injecting each of bits 2,3,4,5,10,11,17,35 showed only bit 35 moves the
+  firmware on; its handler then clears sgx-id+0x1401c and writes 0x800000000 to sgx+0x10a10, a clear register). Interrupt 4 delivered blindly makes
+  the firmware crash (RTKit crashlog message on ep 1), so it is a different source.
+- Opt-in model (build/agx_hw.js, GFX_IRQ=1 or pack agxHw.irqModel): status bit 35 follows sgx-id+0x1401c bit 0, firmware interrupt 0 is a level
+  source (auto-masked on the event read), IRQ line merged with the mailbox line. With it the firmware finishes the whole GPU init and answers the AP
+  on ep 0x20 (0x42000000000000), but it then keeps cycling power down/up (sgx-id+0x1000 0x10 / 0x11, 0x1401c) about once per 6e6 AP insns and never
+  starts the job, so gputest clear hangs instead of failing. Off by default so main keeps the 'Discarded' failure (backboardd is not wedged).
+- Next: why the firmware powers the GPU down again after init (what it reads at sgx+0x10ea0/0x10ec8/0x11300/0x15200/0x17030 before deciding) and which
+  sgx register starts a data-master job (S3 in build/AGX-HW.md). Tools: runs/p/{fwtrace,census,mmiolog,hwirq,fwpost}.cjs (working copy).
