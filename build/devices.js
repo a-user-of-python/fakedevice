@@ -1067,6 +1067,29 @@ function makeDisplayRegs(m, disp) {
   };
 }
 
+
+// IOMFB vsync model (display thread, 2026-12-11). The kernel's IOMFB interrupt handler (AppleMobileDispH12P, ISR at 0xfffffff0098b2d14) reads the
+// status register at window offset 0x45818 and acks by writing the bits back to its write alias at +0x200000 (0x245818); bit 20 is the vsync/frame-start event (the handler stores a timestamp
+// that user space reads through the IOMobileFramebuffer vsync notification), bit 19 a second event. Without any source of that interrupt CoreAnimation's
+// render loop in backboardd never gets a display tick. This wraps the logged window disp0#0: the status register holds the pending bits, writes clear
+// them (write-1-to-clear), and every `period` instructions bit 20 is set and the AIC line is pulsed (lowered again after `pulse` instructions so a
+// handler that has not enabled itself yet cannot cause an interrupt storm; the bit stays pending until acked). Opt-in (DISP_VSYNC=1 / opts.dispVsync).
+function makeDispVsync(m, aic, win, cfg = {}) {
+  const OFF = cfg.status ?? 0x45818, BIT = 1n << BigInt(cfg.bit ?? 20), IRQ = cfg.irq ?? 317, PERIOD = cfg.period ?? 4e6, START = cfg.start ?? 0, PULSE = cfg.pulse ?? 3e5;
+  const rd = win.read.bind(win), wr = win.write.bind(win), snap = win.snapshot.bind(win), rest = win.restore.bind(win);
+  const s = { st: 0n, next: 0, high: 0, count: 0, acks: 0 };
+  win.read = (o, sz) => Number(o) === OFF ? s.st : rd(o, sz);
+  win.write = (o, v, sz) => { if (Number(o) === OFF + 0x200000) { s.st &= ~BigInt(v); s.acks++; return; } return wr(o, v, sz); };
+  win.snapshot = () => Object.assign(snap(), { vs: { ...s, st: s.st.toString() } });
+  win.restore = x => { rest(x); if (x.vs) { Object.assign(s, x.vs, { st: BigInt(x.vs.st) }); aic.raise(IRQ, s.high ? 1 : 0); } };
+  win.vsync = s;
+  win.slice = ic => {
+    if (s.high && ic - s.high >= PULSE) { s.high = 0; aic.raise(IRQ, 0); }
+    if (ic >= START && ic >= s.next) { s.next = ic + PERIOD; s.st |= BIT; s.count++; if (!s.high) { s.high = ic || 1; aic.raise(IRQ, 1); } }
+  };
+  return win;
+}
+
 function attachDevices(m, pack, log = () => {}, opts = {}) {
   const armIoBase = BigInt(pack.armIo.regAddress);
   const out = {};
@@ -1131,6 +1154,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
       }
     });
   }
+  if (out.aic && out['disp0#0'] && (opts.dispVsync || (typeof process !== 'undefined' && process.env && process.env.DISP_VSYNC === '1'))) { const pe = (typeof process !== 'undefined' && process.env) || {}; out.dispVsync = makeDispVsync(m, out.aic, out['disp0#0'], { period: pe.DISP_VSYNC_PERIOD ? Number(pe.DISP_VSYNC_PERIOD) : undefined, start: pe.DISP_VSYNC_START ? Number(pe.DISP_VSYNC_START) : undefined }); }
   // Display scanout helper (inert unless called); its register block only with opts.displayScanout / DISP_SCANOUT=1.
   out.display = makeDisplay(m, opts.framebuffer);
   if (opts.displayScanout || (typeof process !== 'undefined' && process.env && process.env.DISP_SCANOUT === '1')) { out.displayRegs = makeDisplayRegs(m, out.display); m.addDevice(out.displayRegs); }
@@ -1152,6 +1176,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
         const before = m.icount; st = rawRun(pend ? Math.min(left, 256) : left);
         const ran = Number(m.icount - before); left -= ran;
         if (pend) for (const d of tickers) d.tick(m.icount);
+        if (out.dispVsync) out.dispVsync.slice(Number(m.icount));
         if (st !== 'ready' || ran <= 0) break;
       }
       return st;
