@@ -45,16 +45,20 @@ class Block {
 // Reset: all sources masked (the firmware writes the set side first, so the reset value is not observable yet).
 // +0xc00/+0xc04/+0xc18: timer/IRQ-routing config; plain storage.
 class AscLocal extends Block {
-  constructor(base) { super('gfx-asc', base, 0x4000); this.mask = [0xffffffffn, 0xffffffffn, 0xffffffffn, 0xffffffffn]; }
+  constructor(base) { super('gfx-asc', base, 0x4000); this.mask = [0xffffffffn, 0xffffffffn, 0xffffffffn, 0xffffffffn]; this.hwSrc = []; this.onChange = () => {}; }
+  // Hardware interrupt sources (r123): hwSrc[n]() is the level of source n. The event register (+0x81c) reports an unmasked
+  // pending source as type 1, number n, and masks it as the AP's AIC does; the firmware unmasks it when its handler is done.
+  hwEvent() { for (let n = 0; n < this.hwSrc.length; n++) if (this.hwSrc[n] && this.unmasked(n) && this.hwSrc[n]()) return n; return -1; }
   rd(off) {
+    if (off === 0x81c) { const n = this.hwEvent(); if (n >= 0) { this.mask[n >> 5] |= 1n << BigInt(n & 31); this.onChange(); return (1n << 16n) | BigInt(n); } }
     if (off >= 0xa00 && off < 0xa10) return this.mask[(off - 0xa00) >> 2];
     if (off >= 0xa80 && off < 0xa90) return this.mask[(off - 0xa80) >> 2];
     return this.get(off);
   }
   wr(off, v) {
     v &= 0xffffffffn;
-    if (off >= 0xa00 && off < 0xa10) { const i = (off - 0xa00) >> 2; this.mask[i] |= v; return; }
-    if (off >= 0xa80 && off < 0xa90) { const i = (off - 0xa80) >> 2; this.mask[i] &= ~v; return; }
+    if (off >= 0xa00 && off < 0xa10) { const i = (off - 0xa00) >> 2; this.mask[i] |= v; this.onChange(); return; }
+    if (off >= 0xa80 && off < 0xa90) { const i = (off - 0xa80) >> 2; this.mask[i] &= ~v; this.onChange(); return; }
     this.set(off, v);
   }
   unmasked(irq) { return !((this.mask[irq >> 5] >> BigInt(irq & 31)) & 1n); }
@@ -91,7 +95,13 @@ class SgxId extends Block {
   // bits read back equal to `state`, with a ~1 ms CNTPCT deadline (fw va 0xffffff8000022a64..0x22b18): bit 4 is a
   // request flag that the hardware clears when the transition is done, bits 3:0 hold the current state. Plain
   // storage kept bit 4 set forever. Hardware semantics: the transition completes at once here.
-  wr(off, v) { this.set(off, off === 0x1000 ? BigInt(v) & ~0x10n : v); }
+  wr(off, v) {
+    this.set(off, off === 0x1000 ? BigInt(v) & ~0x10n : v);
+    // +0x1401c bit 0 (r123): power-up/GPU-ready request. The hardware answers with GPU interrupt status bit 35 (sgx +0x10a08) and the
+    // firmware's interrupt 0; the firmware's handler clears the request (writes 0), which drops the status. Without it the firmware waits
+    // in WFI forever after the AP's first command doorbell (found by injecting each status bit, r123).
+    if (off === 0x1401c && this.hw) this.hw.refresh();
+  }
 }
 
 // sgx reg[0]: GPU core control. FAULT_INFO (+0x17030) reads 0 (no fault) until a UAT fault model exists.
@@ -100,6 +110,7 @@ class Sgx extends Block {
   // +0x16870 (r119): command register. The firmware (fw va 0xffffff800000ed84..0xedc4) writes 3 and polls bit 0 until it
   // clears (~250 us CNTPCT deadline): bit 0 is a busy flag the hardware drops when the command is done.
   wr(off, v) { this.set(off, off === 0x16870 ? BigInt(v) & ~1n : v); }
+  rd(off) { return off === 0x10a08 && this.hw && this.hw.irqModel ? this.hw.irqStatus : this.get(off); }   // GPU interrupt status (fw handler at va 0x...20e70)
 }
 
 // GPU-local block 0x206000000. +0x150000: 64-bit control written as read-modify-write (bit 44 observed);
@@ -133,6 +144,19 @@ function attachAgxHw(m, pack, log = () => {}) {
       return out.join('\n');
     },
   };
+  Object.defineProperty(hw, 'irqStatus', { get: () => (blocks[3].get(0x1401c) & 1n) << 35n });   // derived: survives snapshot/restore
+  const asc = blocks[0], sgxIdBlk = blocks[3], sgxBlk = blocks[2];
+  // Opt-in (pack.agxHw.irqModel or GFX_IRQ=1): with it the firmware gets past its power-up wait and then runs without finishing the
+  // submitted job (nothing executes it yet), so a Metal command buffer hangs instead of failing with 'Discarded' (r123).
+  hw.irqModel = !!cfg.irqModel || (typeof process !== 'undefined' && process.env && process.env.GFX_IRQ === '1');
+  if (hw.irqModel) asc.hwSrc[0] = () => hw.irqStatus !== 0n;
+  sgxIdBlk.hw = hw; sgxBlk.hw = hw;
+  // The coprocessor's IRQ line is shared with the mailbox code, which sets it from its own state: keep its value and OR ours in.
+  let mbLine = false; const baseIrq = m.setCoprocIrq.bind(m);
+  hw.pending = () => asc.hwEvent() >= 0;
+  m.setCoprocIrq = v => { mbLine = !!v; baseIrq(mbLine || hw.pending()); };
+  asc.onChange = () => baseIrq(mbLine || hw.pending());
+  hw.refresh = () => asc.onChange();
   log('agx hw: ' + blocks.map(b => b.name + '@' + hex(b.base)).join(' '));
   return hw;
 }
