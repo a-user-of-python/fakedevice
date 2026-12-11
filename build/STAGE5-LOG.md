@@ -1812,3 +1812,14 @@ signed 50,896-byte binary.
 - r124 addendum 2: firmware globals: fw va 0xb2660 holds S (0xffffffa003318000); InitData pointer = *(S+424) = 0xffffffa003322280 (tools/gfx_initd.cjs dumps it at idle).
   InitData holds the sgx register init tables (+0x60..+0x1c0), mapping descriptors (+0x1d0.. PA/VA/size triples: sgx-id 0x204d00000, 0x20e100000, 0x204000000, 0x200000000 ...) and +0x390 = 0x5dc0 (the 1 ms tick).
   AP-written descriptors at commit (candidate job submission): PA 0x80cf919c0 {1, 0x0300028c, 0xffffffa0, 2, 1, 1} and PA 0x80d0059c0 {0, 3, 0xffffffa0, 2, 0, 1}; render state PA 0x80d0e4000. Next: walk InitData's runtime pointers to the pipe channel structs and compare their rptr/wptr with these.
+
+## r125 — the firmware DOES receive and consume the job; the stall is after that (2026-12-11)
+- Channel table: fw global S = *(fw va 0xb2660) = 0xffffffa003318000 (tools/gfx_sdump.cjs). S+0x00..0xb8 are 12 (state ptr, ring ptr) pairs = 4 pipes x {vtx, frag, comp};
+  S+0xc0.. are the device/fw channels (S+0xd0/0xd8 = the power-state request ring, VA 0xffffffa000023500/23680). A state word 0 = rptr, +0x10 = wptr.
+  After the commit the pair at S+0x60 (vtx) and S+0x70 (frag) have wptr=1 AND rptr=1: the firmware has already read both entries. They point at the TA and 3D command
+  structs (VA 0xffffffa003000000 and 0xffffffa0030028c0; +0 pointers to stamp/barrier objects 0xffffffa000008000 / 0xffffffa00000a860, +0x40 = {2, 0xffffffff}, +0x48 = {0x3d, 0xffffffff}).
+  So r124's "queue is empty / no job reaches the firmware" was wrong: the 'empty' queue I looked at (obj VA 0xffffffa0000d0000) is a different object. The job reaches the firmware via the doorbells 0x09/0x08 (bit1/bit0) during its wait loop.
+- Unmapped fw MMIO (cp.mmioLog / m.coproc.onMmio, tools/gfx_unm2.cjs): while consuming the commands the firmware writes PA 0x23bc34000 = 1 (twice), reads 0x23b2ec000 (0), and writes a register sequence at 0x204d71000
+  (+0x70=5, +0x60=0xc0800080, +0x80=0xea0155, +0x84=0x1000071, +0x78=0x180a151f, +0x2c=0x3c00, +0x30=0, each preceded by a read returning 0). These are InitData mapping entries (+0x278, +0x290, +0x2c0), outside every modelled block,
+  so reads return 0 and writes vanish. Candidates for the job start / completion path. No other sgx write follows, and no completion is posted to the AP (event channel untouched), so the next step is to model these three pages
+  (what do 0x23bc34000, 0x23b2ec000, 0x204d71000 do on silicon? check the AP's ADT for nodes at these PAs) and see whether the firmware then starts and finishes the job.
