@@ -142,6 +142,21 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     log('gfx coproc: RUN at AP icount ' + m.icount + ', pc 0x' + fw.entry.toString(16));
   }
   g.start = start;
+  // r126: the firmware's scheduler runs on the physical timer CNTP (fw va 0x30d18..0x30d2c arms it: TVAL 0x5dc0 = 1 ms, CTL = 1; the handler at
+  // 0x30e08 clears CTL and calls the kernel timer callback). The core only has CNTV, so the tick never came and every fw thread that sleeps or
+  // waits on a deadline stayed asleep (the job was consumed, then nothing ran). Model (opt-in GFX_TIMER=1 or pack gfxCoproc.timer): the ASC's
+  // local interrupt controller reports the expiry as event type 7 number 0 (0x70000, the irq id the firmware registers for the handler at
+  // 0x30e08) through +0x81c, as an ordinary level IRQ; firmware time advances while it idles in WFI by the AP time that passed.
+  const timer = g.timer = { on: !!(cfg.timer || ENV.GFX_TIMER === '1'), armed: false, due: 0, pending: false, ctl: 0, tval: 0, vt: 0, fired: 0 };
+  const timerPoll = () => {
+    if (!timer.on) return;
+    if (!(timer.ctl & 1)) { timer.armed = false; return; }
+    const tpi = Number(m.exports.krnl_get_state(11)) || 1, tpd = Number(m.exports.krnl_get_state(16)) || 1;
+    if (!timer.armed) { timer.armed = true; timer.due = timer.vt + Math.max(1, timer.tval) * tpd / tpi; }
+    else if (!timer.pending && timer.vt >= timer.due) { timer.pending = true; timer.fired++; g.hw.refresh(); g.kick = true; }
+  };
+  g.hw.timerEvent = () => { if (!timer.pending) return false; timer.pending = false; timer.armed = false; g.hw.refresh(); return true; };
+  g.hw.timerPending = () => timer.on && timer.pending;
   let lastExc = 0;
   g.step = n => {
     if (!g.running) return 'idle';
@@ -155,7 +170,9 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
       }
       if (trace.firstPcs.length < 2048) for (const p of c.lastPcs(64)) if (trace.firstPcs.length < 2048 && trace.firstPcs[trace.firstPcs.length - 1] !== p) trace.firstPcs.push(p);
       g.mmuOn = c.mmuOn; g.el = c.curEl;
+      if (timer.on) { timer.ctl = Number(c.sysregs.get('3,3,14,2,1') || 0n); timer.tval = Number((c.sysregs.get('3,3,14,2,0') || 0n) & 0x7fffffffn); timer.vt = Number(c.icount) + Number(c.exports.krnl_get_state(7)); }
     });
+    timerPoll();
     g.slices++; g.status = st; trace.wfis = m.coproc.wfis || 0;
     if (st === 'halted' || st === 'trap' || st === 'undefined') { g.running = false; log('gfx coproc: stopped (' + st + ') at pc 0x' + (g.pc || 0n).toString(16)); }
     return st;
@@ -181,6 +198,11 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
       m.resume(); st = m.status;                                       // re-executes the WFI: skips only if the GPU is idle now
     }
     m.exports.krnl_set_state(17, 0n);
+    if (timer.on && g.running && g.status === 'wfi' && (timer.ctl & 1)) {   // idle firmware: its clock keeps running with the AP's
+      const adv = Math.max(m.icount - before, 1000) * ratio;
+      m.runCoproc(0, c => { c.exports.krnl_set_state(7, c.exports.krnl_get_state(7) + BigInt(Math.floor(adv))); timer.vt = Number(c.icount) + Number(c.exports.krnl_get_state(7)); });
+      timerPoll();
+    }
     const kicked = g.kick;
     if (kicked) { g.kick = false; if (m.__hostStopped) { m.__hostStopped = false; m.resume(); st = m.status; } g.step(100000); }
     const ran = Math.max(m.icount - before, 1000);                    // an AP in WFI still lets the GPU run
@@ -192,8 +214,8 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   // Save/restore (wasm_machine snapshot): the coprocessor's CPU state is in the core's memory; this is the JS side.
   const GK = ['running', 'started', 'icount', 'status', 'cpuControl', 'slices', 'kick', 'pc', 'mmuOn', 'el'];
   (m.snapExtras = m.snapExtras || []).push({ name: 'gfxCoproc',
-    snapshot: () => ({ g: Object.fromEntries(GK.map(k => [k, g[k]])), lastExc, wfis: m.coproc.wfis || 0, mbox: g.mbox ? g.mbox.snapshot() : null }),
-    restore: s => { for (const k of GK) g[k] = s.g[k]; lastExc = s.lastExc; m.coproc.wfis = s.wfis; if (s.mbox && g.mbox) g.mbox.restore(s.mbox); } });
+    snapshot: () => ({ g: Object.fromEntries(GK.map(k => [k, g[k]])), timer: { ...timer }, lastExc, wfis: m.coproc.wfis || 0, mbox: g.mbox ? g.mbox.snapshot() : null }),
+    restore: s => { for (const k of GK) g[k] = s.g[k]; if (s.timer) Object.assign(timer, s.timer, { on: timer.on }); lastExc = s.lastExc; m.coproc.wfis = s.wfis; if (s.mbox && g.mbox) g.mbox.restore(s.mbox); } });
   if (opts.gfxStartNow || ENV.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
   return g;
 }

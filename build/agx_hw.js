@@ -50,6 +50,7 @@ class AscLocal extends Block {
   // pending source as type 1, number n, and masks it as the AP's AIC does; the firmware unmasks it when its handler is done.
   hwEvent() { for (let n = 0; n < this.hwSrc.length; n++) if (this.hwSrc[n] && this.unmasked(n) && this.hwSrc[n]()) return n; return -1; }
   rd(off) {
+    if (off === 0x81c && this.timerEvent && this.timerEvent()) return 7n << 16n;   // physical-timer expiry (r126, coproc.js g.timer)
     if (off === 0x81c) { const n = this.hwEvent(); if (n >= 0) { this.mask[n >> 5] |= 1n << BigInt(n & 31); this.onChange(); return (1n << 16n) | BigInt(n); } }
     if (off >= 0xa00 && off < 0xa10) return this.mask[(off - 0xa00) >> 2];
     if (off >= 0xa80 && off < 0xa90) return this.mask[(off - 0xa80) >> 2];
@@ -160,7 +161,8 @@ function attachAgxHw(m, pack, log = () => {}) {
   sgxIdBlk.hw = hw; sgxBlk.hw = hw;
   // The coprocessor's IRQ line is shared with the mailbox code, which sets it from its own state: keep its value and OR ours in.
   let mbLine = false; const baseIrq = m.setCoprocIrq.bind(m);
-  hw.pending = () => asc.hwEvent() >= 0;
+  hw.pending = () => asc.hwEvent() >= 0 || !!(hw.timerPending && hw.timerPending());
+  asc.timerEvent = () => !!(hw.timerEvent && hw.timerEvent());
   m.setCoprocIrq = v => { mbLine = !!v; baseIrq(mbLine || hw.pending()); };
   asc.onChange = () => baseIrq(mbLine || hw.pending());
   hw.refresh = () => asc.onChange();

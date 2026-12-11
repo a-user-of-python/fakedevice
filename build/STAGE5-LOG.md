@@ -1805,3 +1805,53 @@ signed 50,896-byte binary.
   so the tick never clears) and the boot stalls. Reverted. Also tried a slower tick rate; counter tpi/tpd is not per context, so changing it broke the AP's timers.
   Next: read the FIQ dispatcher (fw 0x30eb4, 0x36ce4..0x36d80) to see what source it expects, or find the job doorbell from the AP side
   (kext frames 0x92f50a0 <- 0x92f5458 <- 0x92f6788 send 0x10; 0x93128cc / 0x9312760 send 0x09 / 0x08).
+- r124 addendum (firmware side of doorbells): the fw mailbox handler fn 0x29d70 decodes type=(msg>>48)&0x3f; type 3 (our 0x83.. doorbells) sets bit (n & 3) in a pending word
+  (ldsetal at fw 0x29dfc, n&3==3 is ignored) and wakes the scheduler (0x34608). So 0x10/0x08 -> bit0, 0x09/0x11 -> bit1, 0x0a/0x12 -> bit2; 0x13 is ignored. Injecting each into the
+  idle firmware changes nothing, so the woken worker finds its queues empty. The fw does obtain the host init data (the "Unable to grab init data from host" path at 0x25e5c is not taken);
+  the init-data copy at fw 0x25d40.. runs before the commit window, so the queue ring addresses must be read from the AP side or from an earlier trace (tools/gfx_fwinit pattern: break at pc 0xffffff8000025d50, x8+424).
+- r124 addendum 2: firmware globals: fw va 0xb2660 holds S (0xffffffa003318000); InitData pointer = *(S+424) = 0xffffffa003322280 (tools/gfx_initd.cjs dumps it at idle).
+  InitData holds the sgx register init tables (+0x60..+0x1c0), mapping descriptors (+0x1d0.. PA/VA/size triples: sgx-id 0x204d00000, 0x20e100000, 0x204000000, 0x200000000 ...) and +0x390 = 0x5dc0 (the 1 ms tick).
+  AP-written descriptors at commit (candidate job submission): PA 0x80cf919c0 {1, 0x0300028c, 0xffffffa0, 2, 1, 1} and PA 0x80d0059c0 {0, 3, 0xffffffa0, 2, 0, 1}; render state PA 0x80d0e4000. Next: walk InitData's runtime pointers to the pipe channel structs and compare their rptr/wptr with these.
+
+## r125 — the firmware DOES receive and consume the job; the stall is after that (2026-12-11)
+- Channel table: fw global S = *(fw va 0xb2660) = 0xffffffa003318000 (tools/gfx_sdump.cjs). S+0x00..0xb8 are 12 (state ptr, ring ptr) pairs = 4 pipes x {vtx, frag, comp};
+  S+0xc0.. are the device/fw channels (S+0xd0/0xd8 = the power-state request ring, VA 0xffffffa000023500/23680). A state word 0 = rptr, +0x10 = wptr.
+  After the commit the pair at S+0x60 (vtx) and S+0x70 (frag) have wptr=1 AND rptr=1: the firmware has already read both entries. They point at the TA and 3D command
+  structs (VA 0xffffffa003000000 and 0xffffffa0030028c0; +0 pointers to stamp/barrier objects 0xffffffa000008000 / 0xffffffa00000a860, +0x40 = {2, 0xffffffff}, +0x48 = {0x3d, 0xffffffff}).
+  So r124's "queue is empty / no job reaches the firmware" was wrong: the 'empty' queue I looked at (obj VA 0xffffffa0000d0000) is a different object. The job reaches the firmware via the doorbells 0x09/0x08 (bit1/bit0) during its wait loop.
+- Unmapped fw MMIO (cp.mmioLog / m.coproc.onMmio, tools/gfx_unm2.cjs): while consuming the commands the firmware writes PA 0x23bc34000 = 1 (twice), reads 0x23b2ec000 (0), and writes a register sequence at 0x204d71000
+  (+0x70=5, +0x60=0xc0800080, +0x80=0xea0155, +0x84=0x1000071, +0x78=0x180a151f, +0x2c=0x3c00, +0x30=0, each preceded by a read returning 0). These are InitData mapping entries (+0x278, +0x290, +0x2c0), outside every modelled block,
+  so reads return 0 and writes vanish. Candidates for the job start / completion path. No other sgx write follows, and no completion is posted to the AP (event channel untouched), so the next step is to model these three pages
+  (what do 0x23bc34000, 0x23b2ec000, 0x204d71000 do on silicon? check the AP's ADT for nodes at these PAs) and see whether the firmware then starts and finishes the job.
+
+## r126 — AP side of the job path, and the fw's timer tick (2026-12-11, thread "Find GPU job doorbell from kernel side")
+- AP side (verified on a cold boot of this build, pre-commit snapshot from tools/gfx_precommit.cjs): the three AP->fw doorbells are all sent by one kext function (kernelcache 0xfffffff0097fbff0:
+  `ringDoorbell(value, flag)` -> [this+0xb0]->vtbl+0xe8, mailbox value 0x83<<48|n, ep 0x21). 0x10 = power-up kick (frames 0x92f50a0 <- 0x92f5458 <- 0x92f6788); 0x09 and 0x08 are the TA and 3D submissions
+  (callers 0x93128cc <- 0x93125f4 <- 0x930264c, and 0x9312760 <- 0x93125f4 <- 0x935ee0c; both under 0x92e59f0). Before each, the AP writes a job struct in shared memory (TA at fw VA 0xffffffa003000000 = PA 0x87b9f4000,
+  3D at 0xffffffa0030028c0 = PA 0x87b9f68c0, work descriptors at 0xffffffa00000a8c0, {cmdbuf VA, job VA}) and a ring entry (20 bytes, flag 1) in the per-pipe ring pages. Matches r125: the fw does read both.
+  The object at fw VA 0xffffffa0000d0000 (hdr +0x80, 20-byte entries +0xc0, consumer fn 0x25e78) is NOT the job queue: it stays empty by design (r124's "empty queue" was this object).
+- fw VA map helpers: tools/gfx_vamap.cjs (list the fw's mapped VA runs, REV=<pa> reverse lookup), tools/gfx_findptr.cjs (who points at a PA through fw VAs), tools/gfx_dumppa.cjs, tools/gfx_dbdiff2.cjs
+  (shared-memory diff at each AP doorbell), tools/gfx_pollpa.cjs, tools/gfx_fwmem.cjs + .py (single-step the fw, list its loads/stores with decoded effective addresses), tools/gfx_inject.cjs (inject a doorbell into the idle fw),
+  tools/gfx_injbits.cjs (inject each GPU status bit, sgx+0x10a08, into the idle fw after it consumed the job), tools/gfx_afterstart.cjs, tools/gfx_tick.cjs, tools/gfx_irqreg.cjs.
+- Injecting each of the 64 status bits (with the job consumed): only bits 2,3,4,5,10,11,17,33 are acknowledged (the fw writes 1 to +0x10a10 and a few zero clears at +0x10a40..0x10ad0, no shared-memory change, also not with
+  timer ticks and 3e7 more AP instructions); bit 35 = power-up (r123); every other bit is never cleared by the fw (the interrupt storms). So job completion is not a plain status-bit interrupt.
+- The firmware's irq ids (registrations via fw fn 0x3c980, firmware alone): timer = 0x70000 (type 7, num 0; handler fw 0x30e08), mailbox events 0x4000n (type 4), hw 0x10065..0x10068 (type 1, sources 101..104, unmasked via
+  +0xa8c bits 5..8). The ASC local event register +0x81c returns (type<<16)|num; dispatcher fw 0x36ce4 (FIQ path with +0xc0c nonzero panics, so the FIQ is not the timer path).
+- Found: while idle the fw has CNTP_CTL=1, TVAL=24000 (1 ms) armed permanently, i.e. its scheduler tick. Our core never fires CNTP (r124 tried aliasing it to CNTV as a FIQ: storm). Now modelled the way the fw expects it:
+  event type 7 through +0x81c as an ordinary IRQ, one tick per 24000 ticks of guest time, and the fw's clock keeps running while it sits in WFI (build/coproc.js g.timer, build/agx_hw.js AscLocal). Opt-in:
+  GFX_TIMER=1 (or pack gfxCoproc.timer). Verified: ticks arrive (465 in 2e9 AP insns), each tick costs ~400 fw insns and touches no shared memory, nothing crashes, default behaviour unchanged.
+  NOT sufficient: with ticks the job still never starts/completes (status 5 'Discarded' at 13.36e9). So the missing piece is elsewhere: what the fw waits for after its 0x204d71xxx register sequence (r125).
+- Open: (1) which register/event ends the job (look at what the fw polls after 0x204d71030=0: nothing is read, it just idles); (2) a completion needs stamp writes (cmd +0x00/+0x08 stamp objects, +0x40/+0x48 values {2,..}/{0x3d,..}) and an
+  event/completion message to the AP. An offline executor (tiler + USC interpreter, build/agx_raster.js, agx_usc.js) still has no front end for these command structs.
+
+## r127 — the firmware dispatches the job internally; nothing it does needs hardware, so the missing piece is the GPU command processor itself (2026-12-11)
+- Unmodelled pages are NOT the job kick: PA 0x23bc34000 = 1 / read 0x23b2ec000 / the 0x204d71000 register sequence (+0x70=5, +0x60=0xc0800080, +0x80=0xea0155, +0x84=0x1000071, +0x78=0x180a151f, +0x2c=0x3c00)
+  is the power-up block at fw 0xe538..0xe650 (config), repeated once per power-up (tools/gfx_kick.cjs). Nothing else outside the modelled blocks is touched, also with GFX_TIMER=1 (only a new gfx-asc 0xc18 timer write).
+- Job path in the firmware (tools/gfx_fwbp.cjs = one-breakpoint stepping inside the live run, tools/gfx_fwafterjob.cjs = single-step trace from the job add to WFI, 8,918 steps):
+  the two commands are added to the scheduler's pending masks (fw 0x1d8bc, struct 0x70928 +0x10/+0x18), the priority selector at fw 0x17914..0x17a9c picks them (prio 0: enable 1 & avail 1; prio 1: 2 & 3),
+  they are moved into the 56-byte slot table (fw 0x1d418.. entries `base + idx*56`) and the stamp objects get the job pointers (+0x60/+0x68). After that all threads sleep: no register read, no MMIO write, no event to the AP.
+  The 4 interrupt sources the firmware leaves unmasked (0, 4, 101-104): 101..104 run a stub handler (log only, 425 steps, no register access); irq 0 only reads sgx+0x10a08 and clears the 0x10a10/0x10a40..0x10ad0 banks.
+  Setting the stamp words to 0x3d (barrier value from the commands, +0x48) plus irq 101..104 changes nothing.
+- Reading: on silicon the GPU hardware command processor takes over from the stamp/slot structures in shared memory, runs the TA/3D, writes the completion stamps and interrupts the firmware. That unit is not modelled. The fastest honest next step is a minimal
+  CP model: poll the slot table / stamp objects, "run" the job, write the completion stamp value the barrier expects and raise the (still unidentified) completion interrupt. Needs: layout of the 56-byte slot table (fw 0x1d418, base = adr at 0x1d454) and
+  which fw code consumes a completion (read the thread that logs "DAG: Non Sequential Stamp Updates", fw 0x1d650, and its callers). Rendering real pixels additionally needs the S4-S6 pipeline from build/AGX-HW.md.
