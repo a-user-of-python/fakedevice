@@ -1805,3 +1805,7 @@ signed 50,896-byte binary.
   so the tick never clears) and the boot stalls. Reverted. Also tried a slower tick rate; counter tpi/tpd is not per context, so changing it broke the AP's timers.
   Next: read the FIQ dispatcher (fw 0x30eb4, 0x36ce4..0x36d80) to see what source it expects, or find the job doorbell from the AP side
   (kext frames 0x92f50a0 <- 0x92f5458 <- 0x92f6788 send 0x10; 0x93128cc / 0x9312760 send 0x09 / 0x08).
+- r124 addendum (firmware side of doorbells): the fw mailbox handler fn 0x29d70 decodes type=(msg>>48)&0x3f; type 3 (our 0x83.. doorbells) sets bit (n & 3) in a pending word
+  (ldsetal at fw 0x29dfc, n&3==3 is ignored) and wakes the scheduler (0x34608). So 0x10/0x08 -> bit0, 0x09/0x11 -> bit1, 0x0a/0x12 -> bit2; 0x13 is ignored. Injecting each into the
+  idle firmware changes nothing, so the woken worker finds its queues empty. The fw does obtain the host init data (the "Unable to grab init data from host" path at 0x25e5c is not taken);
+  the init-data copy at fw 0x25d40.. runs before the commit window, so the queue ring addresses must be read from the AP side or from an earlier trace (tools/gfx_fwinit pattern: break at pc 0xffffff8000025d50, x8+424).
