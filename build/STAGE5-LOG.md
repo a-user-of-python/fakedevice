@@ -1789,3 +1789,19 @@ signed 50,896-byte binary.
   appears 2e9 insns later through the watchdog. Likely cause: a status the firmware checks after its power kick ('GPU is not powered on after power kick!')
   reads wrong in the model. Candidates: sgx 0x10848/0x10908/0x10ea0/0x10ec8/0x11300/0x15200/0x17030, sgx-id 0x14024..0x1402c/0x14050/0x4200.
   Probes: runs/p/fwloop.cjs (fw regs/objects in the wait loop), watch20.cjs (AP pc that clears obj+0x20), dumpobj.cjs; copy to tools/gfx_* when needed.
+
+## r124 — correction: the type-4 request is a normal power-state report; the firmware never gets a job (2026-12-11)
+- With `GFX_IRQ=1 GFX_IRQ_MAX=1` from `pre_commit.snap` (probes tools/gfx_mmiouniq.cjs, gfx_fwfirst.cjs, gfx_q2.cjs, gfx_rering.cjs, gfx_a2ibt.cjs):
+  AP doorbell 0x10 (ic 11,644,738,505) -> firmware power-up (about 7,000 distinct instructions: sgx init writes 0x10ec0..0x1b330, 0x18030/0x18038 handshake,
+  0x10a10 ack) -> ring entry type 4 (a power-state report, fw fn 0x13880-0x13c14, not an error) -> 2 x 0x42 to the AP -> AP sends doorbells 0x09, 0x08
+  and acks (obj+0x20 cleared, ack seen) -> firmware leaves its wait loop (0x13c14, polling fn 0x25e78) and idles in WFI at 0x30b50. The earlier note
+  "the AP never writes the ack" in r123 addendum 2 was wrong: the ack arrives (about 1.2e7 AP insns after the request); my sampling missed it.
+- No job-start register is ever written (all sgx writes are init-style; the full register log is in runs/mmiouniq.out). Re-sending doorbells 0x08/0x09/0x10/0x11
+  into the idle firmware costs about 2,100 steps and writes nothing. The fw queue it polls (struct at VA 0xffffffa0000d0000: hdr +0x80, entries +0xc0)
+  stays empty. The AP did write a job structure to shared memory at commit (render state around PA 0x80d0e4000, floats 1024.0), so the open question is how
+  the firmware is told about it (which ring or doorbell number carries a job).
+- The firmware programs the physical timer CNTP (TVAL 0x5dc0 = 1 ms, CTL=1, handler at fw 0x30e08 disables it); our core never fires CNTP (only CNTV exists).
+  Tried: alias CNTP to CNTV for the coprocessor context. Result: FIQ storm (the FIQ dispatcher at fw 0x30eb4 -> 0x36ce4 returns without touching the timer,
+  so the tick never clears) and the boot stalls. Reverted. Also tried a slower tick rate; counter tpi/tpd is not per context, so changing it broke the AP's timers.
+  Next: read the FIQ dispatcher (fw 0x30eb4, 0x36ce4..0x36d80) to see what source it expects, or find the job doorbell from the AP side
+  (kext frames 0x92f50a0 <- 0x92f5458 <- 0x92f6788 send 0x10; 0x93128cc / 0x9312760 send 0x09 / 0x08).
