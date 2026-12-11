@@ -1,5 +1,5 @@
 process.env.CORE='wasm';process.env.GFX_MBOX='1';
-const S=require('../../build/snap.cjs');
+const S=require('../build/snap.cjs');
 let u='';const m=S.machine(c=>u+=String.fromCharCode(c));const s=S.load(process.argv[2]);m.restore(s.snap);u=s.uart;
 const g=m.dev.gfxCpu,hw=g.hw,mb=g.mbox;const hex=v=>'0x'+BigInt(v).toString(16);
 const asc=hw.blocks.find(b=>b.name==='gfx-asc');const which=(process.env.IRQS||'').split(',').filter(x=>x!=='').map(Number);const seenk=new Set();
