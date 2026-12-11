@@ -68,3 +68,12 @@ Findings:
   Metal shaders through MTLCompilerService until ~1.2e10; loads ProgressUI apple-logo@2x at 1.56e10 and AccessibilityBundles at 1.9e10; silent (idle) 2.0e10-3.5e10.
 - Inference (not yet verified): the display controller has no interrupt/vsync or swap-complete model (grep: nothing in build/devices.js; disp0 is a logged window), and the AGX
   path executes no render, so backboardd's render loop never gets a display tick or a completed frame and SpringBoard stays blocked on it.
+
+## IOMFB vsync model (2026-12-11, display thread; opt-in DISP_VSYNC=1, DISP_VSYNC_START=<ic>, DISP_VSYNC_PERIOD=<insns, default 4e6>)
+- Found by raising each disp0 AIC line (tools/disp_irq_probe.cjs) and logging the registers the kernel reads (tools/disp_mmio.cjs): the IOMFB ISR (kernel 0xfffffff0098b2d14)
+  reads status at disp0#0 +0x45818, acks by writing the bits to +0x245818 (write alias, NOT +0x45818), bit 20 = vsync (stores a timestamp, calls two virtual methods),
+  bit 19 = another event. build/devices.js makeDispVsync sets bit 20 every period and pulses AIC irq 317 (lowered after 3e5 insns).
+- Starting it at power-on stalls IOMFB init (console stops at "updateFrequencies"); from ic 4.5e9 (after the shell) it is fine: ISR runs once per period and acks.
+- Effect (cold boot, kb overlay, 6e6 slices, vsync from 4.5e9): backboardd is no longer silent after 2e10: at 2.4e10-2.6e10 it starts CAWindowServer / TouchDeliveryPolicy services and talks to RunningBoard
+  at 3.6e10. Still NO display swap register writes through 3.7e10 (only the ISR reads, plus one DART TLB flush), framebuffer still 128 lit pixels. So vsync alone does not produce a frame.
+- Not verified: what backboardd is waiting on now. Likely the GPU render of its first frame (see GPU thread); the swap registers can only be mapped once a real swap happens.
