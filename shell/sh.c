@@ -96,11 +96,12 @@ static char *lookup(const char *cmd) {                    /* PATH search; NULL w
 /* ---------------- built-ins ---------------- */
 static const char *const shell_builtins[] = { "cd", "exit", "export", "unset", "type", "pwd", "help",
 #ifdef KSH_DARWIN
-  "gputest",   /* in-process: dlopen in a fork()ed child asserted in dyld (r106) */
+  "fbtest", "gputest",   /* in-process: dlopen in a fork()ed child asserted in dyld (r106) */
 #endif
   0 };
 #ifdef KSH_DARWIN
 #include "gpu.h"
+#include "fb.h"
 static const char *const fallback_builtins[] = { "echo", "cat", "ls", 0 };
 #else
 static const char *const fallback_builtins[] = { "echo", "cat", "ls", 0 };
@@ -137,6 +138,7 @@ static int run_builtin(char **av, int *handled) {
       else { char *p = lookup(av[i]); if (p) { out(" is "); out(p); out(" (external binary)\n"); } else if (in(fallback_builtins, av[i])) out(" is a krnl11-sh fallback builtin (no binary on PATH)\n"); else { out(": not found\n"); rc = 1; } } }
     return rc; }
 #ifdef KSH_DARWIN
+  if (seq(c, "fbtest")) { int n = 0; while (av[n]) n++; return fb_main(n, av); }
   if (seq(c, "gputest")) { int n = 0; while (av[n]) n++; return gpu_main(n, av); }
 #endif
   if (seq(c, "help")) { out("krnl11-sh: real binaries via PATH; | < > >> 2> 2>&1 ; && || '' \"\" $VAR $?\nshell builtins: cd pwd exit export unset type help\nfallbacks (only if no binary on PATH): echo cat ls\n"); return 0; }
