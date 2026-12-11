@@ -7193,7 +7193,7 @@ function runChunks() {
   var tick = function () {
     if (!running) { flushUart(); updateStatus(); return; }
     var icBefore = machine.icount, t0 = performance.now();
-    do { machine.run(5000000); } while (machine.status === "ready" && performance.now() - t0 < 40);
+    do { machine.run(6000000); } while (machine.status === "ready" && performance.now() - t0 < 40);
     var t1 = performance.now(); runMs += t1 - t0;
     if (t1 - lastUartT > 150 || machine.status !== "ready") { lastUartT = t1; flushUart(); }
     var cap = parseCap();
