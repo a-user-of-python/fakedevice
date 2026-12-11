@@ -6,5 +6,5 @@
 <string>IOSurfaceAcceleratorClient</string><string>IOAccelSharedUserClient2</string><string>IOAccelDevice2</string>
 <string>IOAccelContext2</string><string>IOAccelSubmitter2</string><string>IOAccelCommandQueue2</string>
 <string>IOAccelSharedUserClient</string><string>IOGPUDeviceUserClient</string><string>IOGPUDevice</string>
-<string>AGXCommandQueue</string><string>AGXDevice</string>
+<string>AGXCommandQueue</string><string>AGXDevice</string><string>IOMobileFramebufferUserClient</string><string>IOMobileFramebufferAP</string><string>AppleMobileDispH12PUserClient</string>
 </array></dict></plist>

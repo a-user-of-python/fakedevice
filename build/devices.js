@@ -1075,7 +1075,7 @@ function makeDisplayRegs(m, disp) {
 // them (write-1-to-clear), and every `period` instructions bit 20 is set and the AIC line is pulsed (lowered again after `pulse` instructions so a
 // handler that has not enabled itself yet cannot cause an interrupt storm; the bit stays pending until acked). Opt-in (DISP_VSYNC=1 / opts.dispVsync).
 function makeDispVsync(m, aic, win, cfg = {}) {
-  const OFF = cfg.status ?? 0x45818, BIT = 1n << BigInt(cfg.bit ?? 20), IRQ = cfg.irq ?? 317, PERIOD = cfg.period ?? 4e6, START = cfg.start ?? 0, PULSE = cfg.pulse ?? 3e5;
+  const OFF = cfg.status ?? 0x45818, BIT = cfg.mask !== undefined ? BigInt(cfg.mask) : (1n << BigInt(cfg.bit ?? 20)), IRQ = cfg.irq ?? 317, PERIOD = cfg.period ?? 4e6, START = cfg.start ?? 0, PULSE = cfg.pulse ?? 3e5;
   const rd = win.read.bind(win), wr = win.write.bind(win), snap = win.snapshot.bind(win), rest = win.restore.bind(win);
   const s = { st: 0n, next: 0, high: 0, count: 0, acks: 0 };
   win.read = (o, sz) => Number(o) === OFF ? s.st : rd(o, sz);
@@ -1154,7 +1154,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
       }
     });
   }
-  if (out.aic && out['disp0#0'] && (opts.dispVsync || (typeof process !== 'undefined' && process.env && process.env.DISP_VSYNC === '1'))) { const pe = (typeof process !== 'undefined' && process.env) || {}; out.dispVsync = makeDispVsync(m, out.aic, out['disp0#0'], { period: pe.DISP_VSYNC_PERIOD ? Number(pe.DISP_VSYNC_PERIOD) : undefined, start: pe.DISP_VSYNC_START ? Number(pe.DISP_VSYNC_START) : undefined }); }
+  if (out.aic && out['disp0#0'] && (opts.dispVsync || (typeof process !== 'undefined' && process.env && process.env.DISP_VSYNC === '1'))) { const pe = (typeof process !== 'undefined' && process.env) || {}; out.dispVsync = makeDispVsync(m, out.aic, out['disp0#0'], { period: pe.DISP_VSYNC_PERIOD ? Number(pe.DISP_VSYNC_PERIOD) : undefined, start: pe.DISP_VSYNC_START ? Number(pe.DISP_VSYNC_START) : undefined, mask: pe.DISP_VSYNC_MASK ? Number(pe.DISP_VSYNC_MASK) : undefined }); }
   // Display scanout helper (inert unless called); its register block only with opts.displayScanout / DISP_SCANOUT=1.
   out.display = makeDisplay(m, opts.framebuffer);
   if (opts.displayScanout || (typeof process !== 'undefined' && process.env && process.env.DISP_SCANOUT === '1')) { out.displayRegs = makeDisplayRegs(m, out.display); m.addDevice(out.displayRegs); }
