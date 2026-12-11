@@ -1843,3 +1843,15 @@ signed 50,896-byte binary.
   NOT sufficient: with ticks the job still never starts/completes (status 5 'Discarded' at 13.36e9). So the missing piece is elsewhere: what the fw waits for after its 0x204d71xxx register sequence (r125).
 - Open: (1) which register/event ends the job (look at what the fw polls after 0x204d71030=0: nothing is read, it just idles); (2) a completion needs stamp writes (cmd +0x00/+0x08 stamp objects, +0x40/+0x48 values {2,..}/{0x3d,..}) and an
   event/completion message to the AP. An offline executor (tiler + USC interpreter, build/agx_raster.js, agx_usc.js) still has no front end for these command structs.
+- r126 addendum (completion path, what was ruled out, all on the pre-commit snapshot with GFX_IRQ=1 GFX_TIMER=1):
+  * fw GPU status ISR: top half fw 0x28840 tests only status bit 35 (bits 34|35 in mode [0xb2d38]==2) and sets an event flag; the worker 0x20e70 reads bits 17,10,11,2,3,4,5 as utilization/power counters
+    (accumulating sgx+0x10a08+0xc0/0x90/0xa0/0x30/0x40/0x50/0x60). None of them is job completion.
+  * fw event-flag thread (fw 0x29ed0/0x2f500 loop, table at fw va 0x48088, 0x18-byte entries {mask, fn, arg}): flags 0x1/0x2/0x4 -> fn 0x2cedc (pipe doorbell 0x08/0x09/0x0a: calls 0x118f0 state check, 0x28894,
+    0x87f8 = the code that consumes the command), 0x1000000/0x2000000 -> 0x2a708 (power-state request state machine), 0x4000000..0x20000000 -> 0x2a89c, 0x40000000 -> 0x2ac18, 0x80000000 -> 0x2d4e0, 0x8000000 -> 0x2d730.
+  * hw irq sources 101..104 (type 1) are a second mailbox pair (handlers 0x37ca8/0x37cb4), source 4 is the fault/crashlog source (sends ep 1). Raising each of 0..4,101..104 after the job was consumed changes nothing.
+  * Hand-writing stamps (0x3d into obj +0x30/+0x40 of both stamp objects) plus an extra 0x42 message to the AP does not complete the command buffer: the AP only acts on firmware ring entries.
+  * Stamp objects (fw VA 0xffffffa000008000 TA, 0xffffffa00000a860 3D) after consumption: +0x30=2, +0x40=2, +0x50=0x500, +0x60/+0x68 = fw VAs of job structs.
+  * AP side: the mailbox IRQ goes through the kernel IOInterruptController dispatcher (0xfffffff0092d9620) to the endpoint callback; the completion has to arrive as a firmware ring entry + 0x42 message.
+  * The idle firmware reads no GPU register at all (census delta over 2e8 AP insns: only asc +0x81c/+0xc18). So the next event must be pushed to it; the only unmodelled hardware action in the job path is the kick
+    (write 1 to PA 0x23bc34000, once per command) plus the 0x204d71xxx register sequence. A model of "GPU runs the command and signals" has to know which interrupt/flag the firmware expects: not found yet.
+  New probes: tools/gfx_injirq.cjs (raise each hw irq source), gfx_i2abt.cjs (AP bt at mailbox pop).
