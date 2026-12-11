@@ -1823,3 +1823,23 @@ signed 50,896-byte binary.
   (+0x70=5, +0x60=0xc0800080, +0x80=0xea0155, +0x84=0x1000071, +0x78=0x180a151f, +0x2c=0x3c00, +0x30=0, each preceded by a read returning 0). These are InitData mapping entries (+0x278, +0x290, +0x2c0), outside every modelled block,
   so reads return 0 and writes vanish. Candidates for the job start / completion path. No other sgx write follows, and no completion is posted to the AP (event channel untouched), so the next step is to model these three pages
   (what do 0x23bc34000, 0x23b2ec000, 0x204d71000 do on silicon? check the AP's ADT for nodes at these PAs) and see whether the firmware then starts and finishes the job.
+
+## r126 — AP side of the job path, and the fw's timer tick (2026-12-11, thread "Find GPU job doorbell from kernel side")
+- AP side (verified on a cold boot of this build, pre-commit snapshot from tools/gfx_precommit.cjs): the three AP->fw doorbells are all sent by one kext function (kernelcache 0xfffffff0097fbff0:
+  `ringDoorbell(value, flag)` -> [this+0xb0]->vtbl+0xe8, mailbox value 0x83<<48|n, ep 0x21). 0x10 = power-up kick (frames 0x92f50a0 <- 0x92f5458 <- 0x92f6788); 0x09 and 0x08 are the TA and 3D submissions
+  (callers 0x93128cc <- 0x93125f4 <- 0x930264c, and 0x9312760 <- 0x93125f4 <- 0x935ee0c; both under 0x92e59f0). Before each, the AP writes a job struct in shared memory (TA at fw VA 0xffffffa003000000 = PA 0x87b9f4000,
+  3D at 0xffffffa0030028c0 = PA 0x87b9f68c0, work descriptors at 0xffffffa00000a8c0, {cmdbuf VA, job VA}) and a ring entry (20 bytes, flag 1) in the per-pipe ring pages. Matches r125: the fw does read both.
+  The object at fw VA 0xffffffa0000d0000 (hdr +0x80, 20-byte entries +0xc0, consumer fn 0x25e78) is NOT the job queue: it stays empty by design (r124's "empty queue" was this object).
+- fw VA map helpers: tools/gfx_vamap.cjs (list the fw's mapped VA runs, REV=<pa> reverse lookup), tools/gfx_findptr.cjs (who points at a PA through fw VAs), tools/gfx_dumppa.cjs, tools/gfx_dbdiff2.cjs
+  (shared-memory diff at each AP doorbell), tools/gfx_pollpa.cjs, tools/gfx_fwmem.cjs + .py (single-step the fw, list its loads/stores with decoded effective addresses), tools/gfx_inject.cjs (inject a doorbell into the idle fw),
+  tools/gfx_injbits.cjs (inject each GPU status bit, sgx+0x10a08, into the idle fw after it consumed the job), tools/gfx_afterstart.cjs, tools/gfx_tick.cjs, tools/gfx_irqreg.cjs.
+- Injecting each of the 64 status bits (with the job consumed): only bits 2,3,4,5,10,11,17,33 are acknowledged (the fw writes 1 to +0x10a10 and a few zero clears at +0x10a40..0x10ad0, no shared-memory change, also not with
+  timer ticks and 3e7 more AP instructions); bit 35 = power-up (r123); every other bit is never cleared by the fw (the interrupt storms). So job completion is not a plain status-bit interrupt.
+- The firmware's irq ids (registrations via fw fn 0x3c980, firmware alone): timer = 0x70000 (type 7, num 0; handler fw 0x30e08), mailbox events 0x4000n (type 4), hw 0x10065..0x10068 (type 1, sources 101..104, unmasked via
+  +0xa8c bits 5..8). The ASC local event register +0x81c returns (type<<16)|num; dispatcher fw 0x36ce4 (FIQ path with +0xc0c nonzero panics, so the FIQ is not the timer path).
+- Found: while idle the fw has CNTP_CTL=1, TVAL=24000 (1 ms) armed permanently, i.e. its scheduler tick. Our core never fires CNTP (r124 tried aliasing it to CNTV as a FIQ: storm). Now modelled the way the fw expects it:
+  event type 7 through +0x81c as an ordinary IRQ, one tick per 24000 ticks of guest time, and the fw's clock keeps running while it sits in WFI (build/coproc.js g.timer, build/agx_hw.js AscLocal). Opt-in:
+  GFX_TIMER=1 (or pack gfxCoproc.timer). Verified: ticks arrive (465 in 2e9 AP insns), each tick costs ~400 fw insns and touches no shared memory, nothing crashes, default behaviour unchanged.
+  NOT sufficient: with ticks the job still never starts/completes (status 5 'Discarded' at 13.36e9). So the missing piece is elsewhere: what the fw waits for after its 0x204d71xxx register sequence (r125).
+- Open: (1) which register/event ends the job (look at what the fw polls after 0x204d71030=0: nothing is read, it just idles); (2) a completion needs stamp writes (cmd +0x00/+0x08 stamp objects, +0x40/+0x48 values {2,..}/{0x3d,..}) and an
+  event/completion message to the AP. An offline executor (tiler + USC interpreter, build/agx_raster.js, agx_usc.js) still has no front end for these command structs.
