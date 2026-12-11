@@ -1843,3 +1843,15 @@ signed 50,896-byte binary.
   NOT sufficient: with ticks the job still never starts/completes (status 5 'Discarded' at 13.36e9). So the missing piece is elsewhere: what the fw waits for after its 0x204d71xxx register sequence (r125).
 - Open: (1) which register/event ends the job (look at what the fw polls after 0x204d71030=0: nothing is read, it just idles); (2) a completion needs stamp writes (cmd +0x00/+0x08 stamp objects, +0x40/+0x48 values {2,..}/{0x3d,..}) and an
   event/completion message to the AP. An offline executor (tiler + USC interpreter, build/agx_raster.js, agx_usc.js) still has no front end for these command structs.
+
+## r127 — the firmware dispatches the job internally; nothing it does needs hardware, so the missing piece is the GPU command processor itself (2026-12-11)
+- Unmodelled pages are NOT the job kick: PA 0x23bc34000 = 1 / read 0x23b2ec000 / the 0x204d71000 register sequence (+0x70=5, +0x60=0xc0800080, +0x80=0xea0155, +0x84=0x1000071, +0x78=0x180a151f, +0x2c=0x3c00)
+  is the power-up block at fw 0xe538..0xe650 (config), repeated once per power-up (tools/gfx_kick.cjs). Nothing else outside the modelled blocks is touched, also with GFX_TIMER=1 (only a new gfx-asc 0xc18 timer write).
+- Job path in the firmware (tools/gfx_fwbp.cjs = one-breakpoint stepping inside the live run, tools/gfx_fwafterjob.cjs = single-step trace from the job add to WFI, 8,918 steps):
+  the two commands are added to the scheduler's pending masks (fw 0x1d8bc, struct 0x70928 +0x10/+0x18), the priority selector at fw 0x17914..0x17a9c picks them (prio 0: enable 1 & avail 1; prio 1: 2 & 3),
+  they are moved into the 56-byte slot table (fw 0x1d418.. entries `base + idx*56`) and the stamp objects get the job pointers (+0x60/+0x68). After that all threads sleep: no register read, no MMIO write, no event to the AP.
+  The 4 interrupt sources the firmware leaves unmasked (0, 4, 101-104): 101..104 run a stub handler (log only, 425 steps, no register access); irq 0 only reads sgx+0x10a08 and clears the 0x10a10/0x10a40..0x10ad0 banks.
+  Setting the stamp words to 0x3d (barrier value from the commands, +0x48) plus irq 101..104 changes nothing.
+- Reading: on silicon the GPU hardware command processor takes over from the stamp/slot structures in shared memory, runs the TA/3D, writes the completion stamps and interrupts the firmware. That unit is not modelled. The fastest honest next step is a minimal
+  CP model: poll the slot table / stamp objects, "run" the job, write the completion stamp value the barrier expects and raise the (still unidentified) completion interrupt. Needs: layout of the 56-byte slot table (fw 0x1d418, base = adr at 0x1d454) and
+  which fw code consumes a completion (read the thread that logs "DAG: Non Sequential Stamp Updates", fw 0x1d650, and its callers). Rendering real pixels additionally needs the S4-S6 pipeline from build/AGX-HW.md.
