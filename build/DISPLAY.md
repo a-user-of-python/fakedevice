@@ -59,3 +59,12 @@ Findings:
   diverged into a SEP ROM timeout panic; a cold boot snapshot at 3.0e9 (long_run every=3e9) restored fine.
 - Remaining wall to a frame (from STAGE5-LOG r122, not re-verified here): gputest clear commits and returns status 5 and draws nothing, because no GPU
   model executes the submitted render yet (the offline AGX raster model is not wired to the firmware path), and disp0 swap registers are not mapped.
+
+## What SpringBoard and backboardd wait on (traced 2026-12-11, cold boot kb overlay, SLICE=6e6; tools/proc_events.cjs with MSG=1)
+- SpringBoard (asid 24 in that boot): runs from 3.24e9, reads prefs/cfprefsd, RunningBoard handshake at 5.44e9, looks up
+  com.apple.backboard.system-app-server at 5.60e9 and sends its registration (idleInterval, bundlePath SpringBoard.app) at 5.70e9. After that it only blocks in
+  mach_msg receive (one wake-up per ~7e8 insns at 3.0e10). It is waiting on backboardd, not failing.
+- backboardd (asid 51; exec at 3.50e9, first runs 5.0e9): opens the HID event system, IOMobileFramebuffer, matches AGXAccelerator/IOAcceleratorES, and compiles
+  Metal shaders through MTLCompilerService until ~1.2e10; loads ProgressUI apple-logo@2x at 1.56e10 and AccessibilityBundles at 1.9e10; silent (idle) 2.0e10-3.5e10.
+- Inference (not yet verified): the display controller has no interrupt/vsync or swap-complete model (grep: nothing in build/devices.js; disp0 is a logged window), and the AGX
+  path executes no render, so backboardd's render loop never gets a display tick or a completed frame and SpringBoard stays blocked on it.
