@@ -1809,3 +1809,6 @@ signed 50,896-byte binary.
   (ldsetal at fw 0x29dfc, n&3==3 is ignored) and wakes the scheduler (0x34608). So 0x10/0x08 -> bit0, 0x09/0x11 -> bit1, 0x0a/0x12 -> bit2; 0x13 is ignored. Injecting each into the
   idle firmware changes nothing, so the woken worker finds its queues empty. The fw does obtain the host init data (the "Unable to grab init data from host" path at 0x25e5c is not taken);
   the init-data copy at fw 0x25d40.. runs before the commit window, so the queue ring addresses must be read from the AP side or from an earlier trace (tools/gfx_fwinit pattern: break at pc 0xffffff8000025d50, x8+424).
+- r124 addendum 2: firmware globals: fw va 0xb2660 holds S (0xffffffa003318000); InitData pointer = *(S+424) = 0xffffffa003322280 (tools/gfx_initd.cjs dumps it at idle).
+  InitData holds the sgx register init tables (+0x60..+0x1c0), mapping descriptors (+0x1d0.. PA/VA/size triples: sgx-id 0x204d00000, 0x20e100000, 0x204000000, 0x200000000 ...) and +0x390 = 0x5dc0 (the 1 ms tick).
+  AP-written descriptors at commit (candidate job submission): PA 0x80cf919c0 {1, 0x0300028c, 0xffffffa0, 2, 1, 1} and PA 0x80d0059c0 {0, 3, 0xffffffa0, 2, 0, 1}; render state PA 0x80d0e4000. Next: walk InitData's runtime pointers to the pipe channel structs and compare their rptr/wptr with these.
