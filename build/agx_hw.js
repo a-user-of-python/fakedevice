@@ -100,7 +100,14 @@ class SgxId extends Block {
     // +0x1401c bit 0 (r123): power-up/GPU-ready request. The hardware answers with GPU interrupt status bit 35 (sgx +0x10a08) and the
     // firmware's interrupt 0; the firmware's handler clears the request (writes 0), which drops the status. Without it the firmware waits
     // in WFI forever after the AP's first command doorbell (found by injecting each status bit, r123).
-    if (off === 0x1401c && this.hw) this.hw.refresh();
+    if (off === 0x1401c && this.hw) {
+      // one-shot budget (GFX_IRQ_MAX, default 1): the firmware's own handler power-cycles the GPU and writes 1401c = 1 again, which would
+      // otherwise re-raise the interrupt forever; state lives in regs (0x1fff0 pending, 0x1fff8 count) so snapshots keep it.
+      const max = BigInt((typeof process !== 'undefined' && process.env && process.env.GFX_IRQ_MAX) || 1);
+      if ((BigInt(v) & 1n) && this.get(0x1fff8) < max) { this.set(0x1fff0, 1n); this.set(0x1fff8, this.get(0x1fff8) + 1n); }
+      if (!(BigInt(v) & 1n)) this.set(0x1fff0, 0n);
+      this.hw.refresh();
+    }
   }
 }
 
@@ -144,7 +151,7 @@ function attachAgxHw(m, pack, log = () => {}) {
       return out.join('\n');
     },
   };
-  Object.defineProperty(hw, 'irqStatus', { get: () => (blocks[3].get(0x1401c) & 1n) << 35n });   // derived: survives snapshot/restore
+  Object.defineProperty(hw, 'irqStatus', { get: () => blocks[3].get(0x1fff0) << 35n });   // derived: survives snapshot/restore
   const asc = blocks[0], sgxIdBlk = blocks[3], sgxBlk = blocks[2];
   // Opt-in (pack.agxHw.irqModel or GFX_IRQ=1): with it the firmware gets past its power-up wait and then runs without finishing the
   // submitted job (nothing executes it yet), so a Metal command buffer hangs instead of failing with 'Discarded' (r123).
