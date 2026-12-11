@@ -47,3 +47,15 @@ Findings:
   another way (signal from an EL0 fault, kernel kill, or the needle misses): next step is the kernel side (proc exit reason / EXC_BAD_ACCESS).
 - disp0, dart-disp0, dapf-disp0 logged windows are byte-identical between the 3e10 and 4e10 snapshots (tools/disp_regs.cjs): nothing has touched
   the display after boot-time init, framebuffer has 128 lit pixels (the kernel text cursor). No swap registers to map yet.
+
+## SpringBoard DOES launch (2026-12-11, cold boot, kb overlay, SLICE=6e6)
+- launchd (asid 4) posix_spawns `/System/Library/CoreServices/SpringBoard.app/SpringBoard` directly (no xpcproxy, so label-based logs and
+  the old 3.5e10+ windows missed it) at ic 3.2389e9; backboardd goes through xpcproxy at 3.333e9. SpringBoard's first instance (asid 24 in that boot)
+  runs without exit, abort or odd exceptions through at least 1.6e10 (touches /var/mobile/Library/Caches/MappedImageCache, WallpaperColorBoxesCache at 5.35e9).
+- The LimitLoadFromHardware osenvironment=[diagnostics] guess is wrong: launchd reads sysctl hw.<key>; the kernel fills hw.osenvironment only from
+  /chosen osenvironment, which our ADT does not have, so SpringBoard is not excluded (verified by the spawn itself).
+- Tools: `tools/proc_events.cjs <snap> <from> <end> <pathNeedle>` follows the spawned process (QUIET=1, ASID=<hex> to follow a known asid);
+  `SYS=244 tools/bbd_kill.cjs` now prints argv. Probing early boot from a snapshot is slice-sensitive: a 2e9 snapshot restored with 2e5 slices
+  diverged into a SEP ROM timeout panic; a cold boot snapshot at 3.0e9 (long_run every=3e9) restored fine.
+- Remaining wall to a frame (from STAGE5-LOG r122, not re-verified here): gputest clear commits and returns status 5 and draws nothing, because no GPU
+  model executes the submitted render yet (the offline AGX raster model is not wired to the firmware path), and disp0 swap registers are not mapped.
