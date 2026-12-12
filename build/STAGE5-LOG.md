@@ -1876,3 +1876,35 @@ signed 50,896-byte binary.
 - Result on gputest clear (pre_commit.snap, GFX_CP=1 GFX_TIMER=1 GFX_IRQ=1 GFX_IRQ_MAX=1): both jobs detected (vtx + frag), stamps written, firmware stays in WFI, command buffer still ends status 5 at ic 1.3578e10. So the
   stamp write is NOT the completion the firmware waits for; the completion path (what the real GPU writes/raises) is still unknown. The hook interface is stable: pixel work can plug in via runJob regardless; the completion half needs the next RE step
   (read what the thread that owns the slot table at fw 0x1d418 polls; tools/gfx_fwbp.cjs breakpoints inside the live run).
+
+## r129 — how a GPU completion reaches the firmware's scheduler (static), status-bank model + probe (2026-12-12)
+- Configuration: no boot. Static disassembly of armfw_g12p.bin (776,480 B, from the user's attached armfw_g12p.im4p via tools/place_assets.py) and the
+  kernelcache (sha256 2bf684f4…f246, exact). The rootfs DMG (018-61920-016.dmg) and the SEP im4p were not available, so nothing here was run in a boot.
+- Hypothesis (one): job completion is a GPU interrupt-status event with a non-zero sub-status mask. r126's injection (tools/gfx_injbits.cjs) set the main
+  status bit only, so the scheduler had no finished slot to act on.
+- Facts (fw VAs, each read from the disassembly):
+  * Interrupt 0 of the firmware (ASC event (1<<16)|0, irq id 0x10000) is registered at fw 0x2857c (irq controller object 0x54660, vtbl+0x38) with handler
+    **fw 0x28808**, not 0x28840. 0x28808 sets bit 31 of event word 0xb2770, wakes, masks irq 0x10000, then falls into the bit-34/35 power check (0x28840).
+    r126's "top half tests only status bit 35" missed the first part.
+  * Event word 0xb2770 is served by the loop at fw 0x2d45c (table fw 0x48178, 8 entries): bit 31 -> 0x2d4e0, bits 26/27 -> 0x2d730 (post-recovery),
+    28..30 -> 0x2dd6c, bits 0 and 3 -> 0x2ddb4 -> 0xb934 -> scheduler. The doorbell path (0x2cedc -> 0x87f8) sets bit 0 (fw 0xa69c); many places set bit 3.
+  * fw 0x2d4e0 calls 0x20e70: status = sgx+0x10a08 & mask(0xb3358) (the same mask goes to sgx+0x10a00 at fw 0x28b00: 0xa_0002_0c3c, 0xe_… in mode 2);
+    for status bits 17/10/11/2/3/4/5 it ORs the 32-bit sub-status registers sgx+0x10ac8/0x10a98/0x10aa8/0x10a38/0x10a48/0x10a58/0x10a68 into the
+    pending block at 0xb2798 (+8..+0x20). Unless bit 35 (34|35 in mode 2) is set, it writes every value back to its acknowledge register (main +0x10a10,
+    each sub at its status +8), re-enables irq 0x10000 and, if pending & 0x20c04 (bits 2/10/11/17), runs the scheduler fw 0x174b0 (skipped while
+    [0x68360] != 0); pending & 0x38 (bits 3/4/5) -> 0xb934. So r126's "bits 17,10,11,2..5 are utilization/power counters" is wrong: they are the event
+    banks that feed the scheduler.
+  * The scheduler turns a sub-status into a slot index (fw 0x177dc..0x17808: mask & enabled, rbit/clz). It also posts software events into the same block
+    itself (bit 10 +0xc at 0x1a490/0x1a72c/0x1a7a0, bit 2 +0x14 at 0x1a53c).
+  * fw 0x174b0 interprets a micro-sequence: op = word & 0x3f (1..0x29), jump table at fw 0x454e4 (16-bit, base 0x17cc8). Op 0x17 -> 0x1acdc = stamp
+    retire (calls 0x1b008 kind 0); ops 7/8/9 read an 8/32/64-bit GPU register at [0x68010] + (word >> 12) into one of two scratch slots (bit 11);
+    op 0xe stores a 64-bit value; op 0x18 takes a timestamp. Retire 0x1b008 writes the stamp via 0x1df3c and counts at fw 0xb3390 (32-bit).
+  * AP message type 4 (0x84<<48) sets bit 31 of the other event word 0xb2740 (fw 0x29d94); the kext sends it from the AGXSecureGart unmap path
+    (kernel 0xfffffff00933608c, string "AGXSecureGart::unmap Timed out waiting for FW…"). Not the completion path.
+- Change: build/agx_hw.js models the status banks as hardware registers (opt-in with GFX_IRQ=1 as before): `hw.postStatus(bit, subMask)` sets the main
+  bit and the sub-status, writes to +0x10a10 and to each sub-status+8 are write-1-to-clear, bit 35 is unchanged. Default behaviour with nothing posted is
+  identical. Test: tools/agx_status_test.cjs (11 checks, all pass, no Apple files needed).
+- Not verified (needs the rootfs and runs/pre_commit.snap): which bit/mask a finished TA or 3D job raises. Next: `node tools/gfx_injsub.cjs
+  runs/pre_commit.snap <ic after the job is consumed>`; it posts bits 2/10/11/17/3/4/5 × masks 1/2/4/8 and reports the retire counter (fw 0xb3390), the
+  r126 stamp objects, fw MMIO writes, fw->AP messages and new UART. A case that moves the retire counter and ends the command buffer without 'Discarded'
+  identifies the completion event; agx_cp.js complete() should then call hw.postStatus with it instead of writing stamps by hand (r128).
