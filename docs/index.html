@@ -5861,8 +5861,9 @@ if (typeof module !== "undefined") module.exports = { makeUdifDisk };
 // chars of it; MMIO writes are summarised by address against the first baseline; the baseline runs again at the end (repeatability).
 // A case whose UART shows "panic(" is labelled PANIC and stopped early (r131: the run-1 panic "element modified after free" came
 // with bit 4 mask 4, an injected event, and the probe's restore had already put the machine back).
-// Default cases: bit 4 x masks 1,2,4,8 (bit 4 mask 4 was the one case that changed anything in run 1) and the scheduler bits
-// 2,10,11,17 x masks 0x10..0x80 (run 1 covered 1..8).
+// r132 (v3, after run 2): mailbox entries show endpoint and payload (v2 printed only the endpoint word); each case also prints the
+// interrupt status before/after the post, the ASC interrupt masks and an ordered trace of the firmware's sgx / ASC-interrupt register
+// accesses (is the posted event delivered and read?). Default cases: bit 17 mask 1, bit 2 mask 1, bit 4 mask 4.
 // o: { uart(): string, log(line), pause(): Promise (yield to the host), atDelta, apRun, bits, masks, cmd, commitMax, header }
 async function gpuProbe(m, o) {
   o = o || {};
@@ -5870,7 +5871,7 @@ async function gpuProbe(m, o) {
   var pause = o.pause || function () { return Promise.resolve(); };
   var hx = function (v) { return v === null || v === undefined ? '-' : '0x' + BigInt(v).toString(16); };
   var atDelta = Number(o.atDelta || 3e8), apRun = Number(o.apRun || 2e8), SLICE = 6e6;
-  var plan = o.cases || [[4, [1, 2, 4, 8]], [2, [0x10, 0x20, 0x40, 0x80]], [10, [0x10, 0x20, 0x40, 0x80]], [11, [0x10, 0x20, 0x40, 0x80]], [17, [0x10, 0x20, 0x40, 0x80]]];
+  var plan = o.cases || [[17, [1]], [2, [1]], [4, [4]]];
   if (o.bits) plan = o.bits.map(function (b) { return [b, o.masks || [1, 2, 4, 8]]; });
   (o.header || []).forEach(log);
   var alive = function () { return m.status === 'ready' || m.status === 'wfi' || m.__hostStopped; };
@@ -5892,13 +5893,13 @@ async function gpuProbe(m, o) {
   }
   var u = function () { return o.uart ? o.uart() : ''; };
   log('boot: icount ' + m.icount + ', gpu firmware ' + (g.fw ? 'loaded' : 'missing') + ', mailbox ' + (g.mbox ? 'real' : 'scripted'));
-  // real-mailbox messages since mark n0: 'a2i' = AP -> firmware, 'i2a' = firmware -> AP (values are the 64-bit high words; type in bits 63:48)
+  // real-mailbox messages since mark n0: 'a2i' = AP -> firmware, 'i2a' = firmware -> AP, shown as ep<endpoint>:<payload> (type in payload bits 63:48)
   var mbN = function () { return g.mbox && g.mbox.nPushed !== undefined ? g.mbox.nPushed : null; };
   var mbSince = function (n0) {
     if (n0 === null || mbN() === null) return 'n/a';
     var k = mbN() - n0, l = k > 0 ? g.mbox.pushed.slice(-Math.min(k, g.mbox.pushed.length)) : [];
     var c = { a2i: 0, i2a: 0 }; l.forEach(function (e) { c[e[0]]++; });
-    return 'AP->fw ' + c.a2i + ', fw->AP ' + c.i2a + (l.length ? ' [' + l.slice(-12).map(function (e) { return (e[0] === 'a2i' ? '>' : '<') + hx(e[1]); }).join(' ') + ']' : '');
+    return 'AP->fw ' + c.a2i + ', fw->AP ' + c.i2a + (l.length ? ' [' + l.slice(-12).map(function (e) { return (e[0] === 'a2i' ? '>' : '<') + 'ep' + hx(e[1]) + ':' + hx(e[2]); }).join(' ') + ']' : '');
   };
   var fwrd = function (va, n) { return m.readPhys(g.fw.base + (BigInt(va) - g.fw.vbase), n || 8); };
   var sched = function () {
@@ -5923,6 +5924,7 @@ async function gpuProbe(m, o) {
   log('scheduler at base: ' + sched());
   // deep copies both ways (as tools/ save/load do through v8.serialize): restore() can reuse or clear the objects it is given
   var snap = structuredClone(m.snapshot()), timer0 = g.timer ? g.timer.on : undefined;
+  var SUBS = { 17: 0x10ac8, 10: 0x10a98, 11: 0x10aa8, 2: 0x10a38, 3: 0x10a48, 4: 0x10a58, 5: 0x10a68 };   // agx_hw.js SUB_STATUS
   var cases = [[null, 0n]]; plan.forEach(function (pm) { pm[1].forEach(function (k) { cases.push([pm[0], BigInt(k)]); }); }); cases.push([null, 0n]);
   log('cases: baseline + ' + (cases.length - 2) + ' (' + plan.map(function (pm) { return 'bit ' + pm[0] + ' x ' + pm[1].map(hx).join(','); }).join('; ') + ') + baseline again, ' + apRun + ' instructions each');
   var base = null;
@@ -5942,10 +5944,17 @@ async function gpuProbe(m, o) {
     };
     var r0 = fwrd(0xffffff80000b3390n, 4), s0 = stamps();
     var n0 = mbN();
-    var w = [], wa = {}, old = m.coproc.onMmio;
-    m.coproc.onMmio = function (rw, a, sz, v, d) { if (rw === 'w' || rw === 1) { w.push(hx(a) + '=' + hx(v)); var ka = hx(a); wa[ka] = (wa[ka] || 0) + 1; } if (old) old(rw, a, sz, v, d); };
+    var w = [], wa = {}, tr = [], old = m.coproc.onMmio;
+    // r132: ordered trace of the firmware's accesses to the GPU status/control block (sgx 0x204000000..) and the ASC interrupt
+    // registers (0x206400000..0x206403fff, without the timer register +0xc18), to see whether a posted event is delivered and read
+    var traced = function (a) { a = BigInt(a); return (a >= 0x204000000n && a < 0x204100000n) || (a >= 0x206400000n && a < 0x206404000n && a !== 0x206400c18n); };
+    m.coproc.onMmio = function (rw, a, sz, v, d) { var isW = rw === 'w' || rw === 1; if (isW) { w.push(hx(a) + '=' + hx(v)); var ka = hx(a); wa[ka] = (wa[ka] || 0) + 1; }
+      if (traced(a) && tr.length < 400) tr.push((isW ? 'w' : 'r') + hx(BigInt(a) - (BigInt(a) >= 0x206400000n ? 0x206400000n : 0x204000000n)).slice(2) + (BigInt(a) >= 0x206400000n ? '@asc' : '@sgx') + '=' + hx(v).slice(2));
+      if (old) old(rw, a, sz, v, d); };
     var uc = u().length;
+    var st0 = hx(hw.irqStatus);
     if (bit !== null) hw.postStatus(bit, mask);
+    var st1 = hx(hw.irqStatus), sub1 = bit !== null && SUBS[bit] !== undefined ? hx(hw.blocks[2].get(SUBS[bit])) : '-', ascMask = hw.blocks[0].mask ? hw.blocks[0].mask.map(hx).join(',') : '-';
     // stop the case early once the kernel panics (the probe restores the base before the next case anyway)
     try { await runFor(apRun, function () { var t = u().slice(uc), k = t.indexOf('panic('); return k >= 0 && t.length > k + 2000; }); } finally { m.coproc.onMmio = old; }
     var nu = u().slice(uc), diff = '', pk = nu.indexOf('panic(');
@@ -5955,7 +5964,8 @@ async function gpuProbe(m, o) {
     else base = wa;
     log((bit === null ? (ci ? 'baseline again' : 'baseline (nothing posted)') : 'bit ' + bit) + ' mask ' + hx(mask) + ' | retire count ' + hx(r0) + ' -> ' + hx(fwrd(0xffffff80000b3390n, 4)) +
       ' | stamps ' + s0 + ' -> ' + stamps() + ' | status left ' + hx(hw.irqStatus) + ' | fw mmio writes ' + w.length + diff +
-      ' | mailbox ' + mbSince(n0) + ' | ap status ' + m.status + (m.status === 'trap' && m.trapInfo ? ' (' + m.trapInfo + ')' : '') + ' | ' + sched() + ' | new uart ' + (nu.length ? nu.length + ' chars ' + JSON.stringify(pk > 1500 ? nu.slice(0, 1000) + ' [...] ' + nu.slice(pk - 200, pk + 1800) : nu.slice(0, 3000)) : '""'));
+      ' | mailbox ' + mbSince(n0) + ' | ap status ' + m.status + (m.status === 'trap' && m.trapInfo ? ' (' + m.trapInfo + ')' : '') + ' | ' + sched() + ' | status before/after post ' + st0 + '/' + st1 + ' sub ' + sub1 + ' asc irq masks ' + ascMask + ' | new uart ' + (nu.length ? nu.length + ' chars ' + JSON.stringify(pk > 1500 ? nu.slice(0, 1000) + ' [...] ' + nu.slice(pk - 200, pk + 1800) : nu.slice(0, 3000)) : '""'));
+    log('  trace (' + tr.length + (tr.length >= 400 ? '+' : '') + ' accesses, first 120): ' + tr.slice(0, 120).join(' '));
     await pause();
   }
   m.restore(structuredClone(snap)); g = m.dev.gfxCpu; g.hw.setIrqModel(false); if (g.timer) g.timer.on = timer0;
@@ -6232,9 +6242,9 @@ function wireMailbox(m, asc, pack, g, aic, log) {
       return (4n << 16n) | BigInt(n);
     };
   } else log('gfx coproc: no gfx-asc local block; the firmware gets no mailbox interrupts');
-  // st.pushed: every message either side put into its FIFO, in order (build/gpu_probe.js counts the firmware's sends from here; not part of the snapshot)
+  // st.pushed: every message either side put into its FIFO, in order ([who, high word = endpoint, low word = payload]) (build/gpu_probe.js counts the firmware's sends from here; not part of the snapshot)
   st.pushed = []; st.nPushed = 0;
-  const push = (f, hi, who) => { if (f.q.length >= DEPTH) { f.ovf = true; L(who, 'overflow'); return; } f.q.push([f.lo, hi]); L(who, f.lo.toString(16), hi.toString(16)); st.pushed.push([who, hi]); st.nPushed++; if (st.pushed.length > 4096) st.pushed.splice(0, 2048); update(); };
+  const push = (f, hi, who) => { if (f.q.length >= DEPTH) { f.ovf = true; L(who, 'overflow'); return; } f.q.push([f.lo, hi]); L(who, f.lo.toString(16), hi.toString(16)); st.pushed.push([who, hi, f.lo]); st.nPushed++; if (st.pushed.length > 4096) st.pushed.splice(0, 2048); update(); };
   const pop = (f, rec) => { const e = f.q[0]; if (!e) return [0n, 0n]; if (rec) { f.q.shift(); update(); } return e; };
   // AP side (replaces the scripted model's registers on these offsets; the rest of the window stays as it was).
   aic && irq !== undefined && aic.raise(irq, 0);

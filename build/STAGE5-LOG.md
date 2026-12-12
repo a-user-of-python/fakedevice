@@ -1972,3 +1972,21 @@ because this host has no rootfs DMG or SEP image.
   UART shows "panic(" (PANIC line, panic text kept in the case's UART excerpt) and ends that case early; the page clears a panic that first
   appeared during gpuprobe and says so in the backdoor. Checked with an injected fake panic line on runs/k1e9.snap. Run 2 will show which
   case panics, with the firmware's mailbox traffic in that case.
+
+## r132: browser run 2 (probe v2) and probe v3 (Claude, 2026-12-12)
+- Configuration: live site at r131 (ec11513), Firefox 162 / Windows, Wasm engine, IPSW disk + GPU firmware + SEP from the user's IPSW, real
+  mailbox; irq model and ASC timer on for the cases only. gt: commit at ic 12,131,322,516, probe base 12,431,924,156, "gt: wait"; 22 cases
+  x 2e8, 737 s. No panic in any case (bit 4 mask 4 included: run 1's panic did not reproduce from this later base).
+- Mailbox (v2 printed the high word, which is the endpoint): AP->fw 1 message on ep 0x21 during gputest and 2 more on ep 0x21 after the
+  commit (r126: power-up 0x10, TA 0x09, 3D 0x08 are all sent on ep 0x21), so the submission did reach the firmware. Every case, baseline
+  included, has 2 fw->AP messages on ep 0x20: background traffic, not caused by the posted events. Payloads not recorded (fixed in v3).
+- Scheduler words at the base: pending block 0xb2798 all 0, skip 0, status mask 0xa00020c3c (= the enable mask r129 read at fw 0x28b00),
+  retire 0. Pending 0 only says no event is waiting; it does not say the job was not queued (r127: jobs go to the slot table).
+- In every case: retire 0, stamps 2/2, status left 0, and the fw MMIO writes differ from the baseline only in the ASC timer register
+  (+0xc18). The first baseline wrote it 99 times, every later case 42-43, the repeated baseline included, so the first case after the
+  snapshot is not comparable (the timer phase differs); later cases repeat. Unexplained: the posted bits are cleared (status left 0)
+  but no extra writes to the acknowledge registers show against the repeated baseline.
+- v3 (this change): mailbox entries print endpoint and payload; each case prints the interrupt status before/after the post, the ASC
+  interrupt masks and an ordered trace of the firmware's sgx and ASC interrupt-register accesses (to see whether irq 0 is delivered, what
+  the handler reads and what it acknowledges). Default cases cut to bit 17 mask 1, bit 2 mask 1, bit 4 mask 4 (shorter run).
+  Checked on runs/k1e9.snap (status before/after post 0x0/0x20000 for bit 17 mask 0x10, masks printed; no fw activity there) and verify_site.
