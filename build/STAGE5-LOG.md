@@ -1908,3 +1908,16 @@ signed 50,896-byte binary.
   runs/pre_commit.snap <ic after the job is consumed>`; it posts bits 2/10/11/17/3/4/5 × masks 1/2/4/8 and reports the retire counter (fw 0xb3390), the
   r126 stamp objects, fw MMIO writes, fw->AP messages and new UART. A case that moves the retire counter and ends the command buffer without 'Discarded'
   identifies the completion event; agx_cp.js complete() should then call hw.postStatus with it instead of writing stamps by hand (r128).
+- r129 addendum (live check without the rootfs, GFX_MBOX=1 GFX_IRQ=1 GFX_TIMER=1, wasm core, no SEP im4p, no rootfs image): the kernel boots, RTBuddy(GFX)
+  resumes and the firmware idles in WFI (fw 0x30b50) from ic ~1.55e9; the kernel then sits at "Still waiting for root device" and AGXAccelerator never
+  starts (one uninterrupted run to 2.5e9 instead hit the 20 s waitForAccelerator panic). In that state the firmware still has its interrupt 0 masked
+  (gfx-asc mask word 0 = 0xffffffff; it unmasks only in the power-up after the first command doorbell, r123), so hw.postStatus(17, 1) wakes nothing
+  (0 GPU steps, no MMIO). So no part of the completion path can be exercised live without the rootfs; tools/gfx_injsub.cjs on pre_commit.snap stays the test.
+
+r129 addendum 2 (local run kit). `tools/local_gpu_run.sh <IPSW>` runs Appendix A end to end on a machine that has the IPSW
+(place assets, Wasm build, SEP img4, ksh/kb overlays, keybag, trust cache, boot to krnl11#, `gputest clear` to gt: commit,
+then `tools/gfx_injsub.cjs`) and writes runs/local/REPORT.txt (text only, home path redacted). gfx_injsub.cjs now takes
+`+N` (N instructions past the snapshot) and runs a baseline case with nothing posted before the bit x mask cases.
+Verified here: script syntax; environment, venv and missing-asset stages; gfx_injsub `+5e7` baseline + bit 17 mask 1 on
+runs/k1e9.snap (no rootfs, so no GPU activity, as in addendum 1). Not verified here: every stage from asset placement on,
+because this host has no rootfs DMG or SEP image.
