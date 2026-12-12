@@ -265,7 +265,9 @@ function wireMailbox(m, asc, pack, g, aic, log) {
       return (4n << 16n) | BigInt(n);
     };
   } else log('gfx coproc: no gfx-asc local block; the firmware gets no mailbox interrupts');
-  const push = (f, hi, who) => { if (f.q.length >= DEPTH) { f.ovf = true; L(who, 'overflow'); return; } f.q.push([f.lo, hi]); L(who, f.lo.toString(16), hi.toString(16)); update(); };
+  // st.pushed: every message either side put into its FIFO, in order (build/gpu_probe.js counts the firmware's sends from here; not part of the snapshot)
+  st.pushed = []; st.nPushed = 0;
+  const push = (f, hi, who) => { if (f.q.length >= DEPTH) { f.ovf = true; L(who, 'overflow'); return; } f.q.push([f.lo, hi]); L(who, f.lo.toString(16), hi.toString(16)); st.pushed.push([who, hi]); st.nPushed++; if (st.pushed.length > 4096) st.pushed.splice(0, 2048); update(); };
   const pop = (f, rec) => { const e = f.q[0]; if (!e) return [0n, 0n]; if (rec) { f.q.shift(); update(); } return e; };
   // AP side (replaces the scripted model's registers on these offsets; the rest of the window stays as it was).
   aic && irq !== undefined && aic.raise(irq, 0);

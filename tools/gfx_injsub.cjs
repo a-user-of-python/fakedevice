@@ -1,7 +1,7 @@
 // gfx_injsub.cjs <snap> [+delta] [bits] [masks]: the r129 GPU-completion probe (build/gpu_probe.js, shared with the web page's
 // backdoor command `gpuprobe`) on a boot snapshot, e.g. runs/pre_commit.snap from tools/gfx_precommit.cjs (its UART already shows
 // "gt: commit"), or a krnl11# shell snapshot (the probe then types `gputest clear` itself). Runs +delta (default 3e8) past the
-// snapshot, then a baseline and each status bit (default 2,10,11,17,3,4,5) x sub-status mask (default 1,2,4,8), APRUN (default
+// snapshot, then a baseline, the default cases of build/gpu_probe.js (or each given status bit x sub-status mask, default masks 1,2,4,8), APRUN (default
 // 2e8) instructions each. The irq model and ASC timer are switched on for the probe only.
 // r129 fix: GPU-side VA reads now run inside runCoproc; reading them from the AP context disturbed the AP (it trapped at 0 after
 // the first case), so rows from the earlier version of this tool are not evidence.

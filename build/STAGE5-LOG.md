@@ -1943,3 +1943,23 @@ because this host has no rootfs DMG or SEP image.
   page with the new patch (APFS accepting the edited nodes, krnl11# with gputest), since this host has no IPSW.
   Note: verify_site.mjs's kernelcache-only boot section already fails on main (the page no longer boots a bare
   kernelcache from the Boot button in the headless stub: icount stays 0); unchanged by r130.
+
+## r131: first browser run of the GPU probe (user's machine) and probe v2 (Claude, 2026-12-12)
+- Configuration (from the report header): live site after r130, Firefox 162 on Windows, fast (Wasm) engine, IPSW disk + GPU firmware + SEP
+  from the user's own IPSW, real ASC mailbox, irq model and ASC timer on for the probe cases only. Shell reached; `gputest clear` printed
+  gt: dev / queue / cmdbuf / texture / rpd / ca / tex set / clr done / encoder / commit at ic 11,317,652,717, then "gt: wait" within +3e8
+  (probe base ic 11,623,422,488, AP ready). Probe wall time 444 s. 29 cases of 2e8 AP instructions.
+- Result: in every case the retire counter (fw 0xb3390) stayed 0, both stamp objects stayed +0x30/+0x40 = 2/2, the posted status was
+  acknowledged (status left 0) and the AP stayed ready. So none of bits 2,10,11,17,3,4,5 x sub-status masks 1,2,4,8 completes the
+  gputest job by itself (hypothesis of r129, for these masks: not supported).
+- fw MMIO writes: baseline 344, 27 cases 285, bit 4 mask 2 286, bit 4 mask 4 691; the first six writes are the same in every case.
+  Only bit 4 mask 4 printed AP UART text (tail: an 8-byte-per-line memory dump whose bytes spell "com.apple.ResourceFork"); the head was
+  cut by the v1 log (last 200 chars). bits 3/4/5 go to fw 0xb934 (r129), a state machine on mode w0 = 0..3 (power path, not the scheduler).
+  Not understood yet: why the first baseline wrote 344 and later cases 285 (repeatability), and what the AP printed.
+- Probe bug found: v1's "fw->AP msgs" counted the stand-in mailbox block, which the real mailbox (coproc.js wireMailbox) shadows in the
+  firmware's address map, so the 0s in that column carry no information.
+- v2 (build/gpu_probe.js, coproc.js st.pushed/nPushed): counts both directions on the real mailbox (messages during gputest, after the
+  commit, per case, with values), prints the scheduler state (pending block fw 0xb2798 +0..+0x20, skip flag 0x68360, status mask 0xb3358,
+  retire) at the base and after each case, gives up to 3000 chars of new UART, summarises MMIO writes per address against the first baseline,
+  and runs the baseline again at the end. Default cases: bit 4 x 1,2,4,8 and bits 2,10,11,17 x 0x10,0x20,0x40,0x80 (masks above 8 are
+  untested). Checked: runs on runs/k1e9.snap (no rootfs, so no GPU activity), verify_site 20/20, agx_status_test all passed.
