@@ -1963,3 +1963,12 @@ because this host has no rootfs DMG or SEP image.
   retire) at the base and after each case, gives up to 3000 chars of new UART, summarises MMIO writes per address against the first baseline,
   and runs the baseline again at the end. Default cases: bit 4 x 1,2,4,8 and bits 2,10,11,17 x 0x10,0x20,0x40,0x80 (masks above 8 are
   untested). Checked: runs on runs/k1e9.snap (no rootfs, so no GPU activity), verify_site 20/20, agx_status_test all passed.
+- r131 addendum (panic in run 1): the user's page showed "Kernel panic: panic(cpu 0 caller 0xfffffff0081c5ea0): [data.kalloc.4096]: element
+  modified after free (off:0, val:0xf3235bdc2ffde37b, sz:4096, ptr:0xffffffe4cd38b000, …)". Reading (not yet proven): it came from the
+  bit 4 mask 4 case, the only case with any AP UART output (its 8-byte-per-line dump fits the zone panic's element dump), right after the
+  firmware's extra writes on the fw 0xb934 power path. Before the probe the UART showed only gputest output and "gt: wait". So an injected
+  event made the firmware write into a 4 KB kernel buffer the AP had already freed. The probe restores the base before each case and at the
+  end, so the running system had not panicked; the page's panic banner is sticky and kept the text. Changes: gpu_probe.js labels a case whose
+  UART shows "panic(" (PANIC line, panic text kept in the case's UART excerpt) and ends that case early; the page clears a panic that first
+  appeared during gpuprobe and says so in the backdoor. Checked with an injected fake panic line on runs/k1e9.snap. Run 2 will show which
+  case panics, with the firmware's mailbox traffic in that case.

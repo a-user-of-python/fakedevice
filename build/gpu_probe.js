@@ -9,6 +9,8 @@
 // stand-in block, which the real mailbox shadows, so its 'fw->AP msgs 0' meant nothing); the scheduler state (pending block fw 0xb2798,
 // skip flag 0x68360, status mask 0xb3358) is printed at the base and after each case; a case that prints UART text gets up to 3000
 // chars of it; MMIO writes are summarised by address against the first baseline; the baseline runs again at the end (repeatability).
+// A case whose UART shows "panic(" is labelled PANIC and stopped early (r131: the run-1 panic "element modified after free" came
+// with bit 4 mask 4, an injected event, and the probe's restore had already put the machine back).
 // Default cases: bit 4 x masks 1,2,4,8 (bit 4 mask 4 was the one case that changed anything in run 1) and the scheduler bits
 // 2,10,11,17 x masks 0x10..0x80 (run 1 covered 1..8).
 // o: { uart(): string, log(line), pause(): Promise (yield to the host), atDelta, apRun, bits, masks, cmd, commitMax, header }
@@ -94,14 +96,16 @@ async function gpuProbe(m, o) {
     m.coproc.onMmio = function (rw, a, sz, v, d) { if (rw === 'w' || rw === 1) { w.push(hx(a) + '=' + hx(v)); var ka = hx(a); wa[ka] = (wa[ka] || 0) + 1; } if (old) old(rw, a, sz, v, d); };
     var uc = u().length;
     if (bit !== null) hw.postStatus(bit, mask);
-    try { await runFor(apRun); } finally { m.coproc.onMmio = old; }
-    var nu = u().slice(uc), diff = '';
+    // stop the case early once the kernel panics (the probe restores the base before the next case anyway)
+    try { await runFor(apRun, function () { var t = u().slice(uc), k = t.indexOf('panic('); return k >= 0 && t.length > k + 2000; }); } finally { m.coproc.onMmio = old; }
+    var nu = u().slice(uc), diff = '', pk = nu.indexOf('panic(');
+    if (pk >= 0) log('PANIC in this case (the next case starts again from the probe base): ' + nu.slice(pk, pk + 300).split('\n')[0]);
     if (base) { var ks = {}; Object.keys(wa).concat(Object.keys(base)).forEach(function (k) { if ((wa[k] || 0) !== (base[k] || 0)) ks[k] = (base[k] || 0) + '->' + (wa[k] || 0); });
       var kk = Object.keys(ks); diff = kk.length ? ' (vs baseline: ' + kk.slice(0, 16).map(function (k) { return k + ' ' + ks[k]; }).join(', ') + (kk.length > 16 ? ', +' + (kk.length - 16) + ' more' : '') + ')' : ' (same addresses as baseline)'; }
     else base = wa;
     log((bit === null ? (ci ? 'baseline again' : 'baseline (nothing posted)') : 'bit ' + bit) + ' mask ' + hx(mask) + ' | retire count ' + hx(r0) + ' -> ' + hx(fwrd(0xffffff80000b3390n, 4)) +
       ' | stamps ' + s0 + ' -> ' + stamps() + ' | status left ' + hx(hw.irqStatus) + ' | fw mmio writes ' + w.length + diff +
-      ' | mailbox ' + mbSince(n0) + ' | ap status ' + m.status + (m.status === 'trap' && m.trapInfo ? ' (' + m.trapInfo + ')' : '') + ' | ' + sched() + ' | new uart ' + (nu.length ? nu.length + ' chars ' + JSON.stringify(nu.slice(0, 3000)) : '""'));
+      ' | mailbox ' + mbSince(n0) + ' | ap status ' + m.status + (m.status === 'trap' && m.trapInfo ? ' (' + m.trapInfo + ')' : '') + ' | ' + sched() + ' | new uart ' + (nu.length ? nu.length + ' chars ' + JSON.stringify(pk > 1500 ? nu.slice(0, 1000) + ' [...] ' + nu.slice(pk - 200, pk + 1800) : nu.slice(0, 3000)) : '""'));
     await pause();
   }
   m.restore(structuredClone(snap)); g = m.dev.gfxCpu; g.hw.setIrqModel(false); if (g.timer) g.timer.on = timer0;
