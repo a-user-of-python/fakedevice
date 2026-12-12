@@ -1921,3 +1921,25 @@ then `tools/gfx_injsub.cjs`) and writes runs/local/REPORT.txt (text only, home p
 Verified here: script syntax; environment, venv and missing-asset stages; gfx_injsub `+5e7` baseline + bit 17 mask 1 on
 runs/k1e9.snap (no rootfs, so no GPU activity, as in addendum 1). Not verified here: every stage from asset placement on,
 because this host has no rootfs DMG or SEP image.
+
+## r130: the GPU completion probe on the website; the site's shell gets gputest; probe fix
+- Bug (found while porting): tools/gfx_injsub.cjs read GPU-side virtual addresses through the coprocessor's va2pa
+  export from the AP context. That disturbed the AP: from the first case on, the AP trapped at 0xfffffff008800490
+  (insn 0). Reads now happen inside m.runCoproc. Rows printed by the r129 version are not evidence.
+- build/gpu_probe.js: the probe as one async routine, used by tools/gfx_injsub.cjs (Node) and by the page's backdoor
+  command `gpuprobe [+delta] [aprun]` (embedded by build_site.mjs). From the krnl11# shell it types `gputest clear`,
+  runs to "gt: commit", +delta (3e8), snapshots (structuredClone both ways: restore() reuses the objects it is given),
+  then a baseline and bits 2,10,11,17,3,4,5 x masks 1,2,4,8, 2e8 instructions each. agx_hw.js gained
+  hw.setIrqModel(on): the page has no GFX_IRQ env, so the probe switches the irq model (and the ASC timer) on for
+  its own cases only and off again at the end. `gpureport` saves the text as fakedevice-gpu-report.txt.
+- The page's volumes patch (build/volumes.fdop, 2026-12-09) carried the pre-gputest shell (50320 B, cdhash ae99d7e8).
+  tools/fdop_swap_ksh.py puts the current shell (51040 B, cdhash 5a4bb087) into it without the IPSW image: both copies
+  (System 0x40be, Data 0x40cc; 13 blocks allocated = 53248 B) become literal blocks, and both inode dstreams (in
+  nodes 0x48b2 and 0x1c6c3, edited in place by the authoring tools, so the patch holds only their changed bytes) get
+  size 51040 with the node checksum updated from the stored one by the changed words alone (Fletcher-64 sums are
+  linear per word; self-tested on 8 patch blocks whose checksum verifies). fdop_ksh_cdhash.py: both copies OK.
+- Verified here: verify_site.mjs 20/20 on the page (incl. `gpuprobe` listed and stopping with its reason without an
+  IPSW boot); the probe on runs/k1e9.snap (baseline + 2 cases, AP stays ready). NOT verified here: an IPSW boot in the
+  page with the new patch (APFS accepting the edited nodes, krnl11# with gputest), since this host has no IPSW.
+  Note: verify_site.mjs's kernelcache-only boot section already fails on main (the page no longer boots a bare
+  kernelcache from the Boot button in the headless stub: icount stays 0); unchanged by r130.

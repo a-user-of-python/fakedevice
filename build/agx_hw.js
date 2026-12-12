@@ -181,6 +181,8 @@ function attachAgxHw(m, pack, log = () => {}) {
   if (hw.irqModel) asc.hwSrc[0] = () => hw.irqStatus !== 0n;
   sgxIdBlk.hw = hw; sgxBlk.hw = hw;
   hw.postStatus = (bit, subMask) => sgxBlk.post(bit, subMask);   // r129: completion-event injection point (needs irqModel)
+  // Switch the irq model on or off after attach (the page has no GFX_IRQ env; build/gpu_probe.js turns it on for its probe only).
+  hw.setIrqModel = on => { hw.irqModel = !!on; asc.hwSrc[0] = on ? () => hw.irqStatus !== 0n : undefined; hw.refresh && hw.refresh(); };
   // The coprocessor's IRQ line is shared with the mailbox code, which sets it from its own state: keep its value and OR ours in.
   let mbLine = false; const baseIrq = m.setCoprocIrq.bind(m);
   hw.pending = () => asc.hwEvent() >= 0 || !!(hw.timerPending && hw.timerPending());
