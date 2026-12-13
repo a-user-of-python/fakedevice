@@ -71,19 +71,21 @@ async function gpuCapture(m, o) {
 
   log('boot: icount ' + m.icount + ', gpu firmware ' + (g.fw ? 'loaded' : 'missing') + ', mailbox ' + (g.mbox ? 'real' : 'scripted') +
       ', GPU shortcut ' + (g.shortcut && g.shortcut.on ? 'on' : 'off'));
+  // the r133 GPU shortcut edits the firmware's completion records; keep it out of the capture and put it back afterwards
+  var scWas = g.shortcut ? g.shortcut.on : undefined;
+  if (g.shortcut && g.shortcut.on) { g.shortcut.on = false; log('GPU shortcut switched off for the capture'); }
   var c0 = channels();
   log('channels before: S ' + hx(c0.S) + ' ' + chLine(c0));
   if (!o.skipGputest && u().indexOf('gt: commit') < 0) {
-    if (u().indexOf('krnl11#') < 0) { log('STOP: no krnl11# shell prompt yet. Let the boot reach the shell first.'); return lines.join('\n'); }
+    if (u().indexOf('krnl11#') < 0) { log('STOP: no krnl11# shell prompt yet. Let the boot reach the shell first.'); if (scWas !== undefined) g.shortcut.on = scWas; return lines.join('\n'); }
     var cmd = o.cmd || 'gputest clear', u0 = u().length;
     log('typing `' + cmd + '` and running to "gt: commit"');
     m.queueUartRx(cmd + '\n');
     await runFor(Number(o.commitMax || 2e10), function () { var t = u().slice(u0); return t.indexOf('gt: commit') >= 0 || t.indexOf('panic(') >= 0; });
     log('gputest output: ' + JSON.stringify(u().slice(u0).slice(-600)));
-    if (u().slice(u0).indexOf('gt: commit') < 0) { log('STOP: gputest did not reach "gt: commit" (icount ' + m.icount + ', status ' + m.status + ')'); return lines.join('\n'); }
-    c0 = channels();
+    if (u().slice(u0).indexOf('gt: commit') < 0) { log('STOP: gputest did not reach "gt: commit" (icount ' + m.icount + ', status ' + m.status + ')'); if (scWas !== undefined) g.shortcut.on = scWas; return lines.join('\n'); }
   }
-  log('at gt: commit, icount ' + m.icount + '; channels ' + chLine(c0));
+  log('at gt: commit, icount ' + m.icount + '; channels ' + chLine(channels()));
   // watch for the firmware to consume ring entries (rptr moving) on any channel
   var seen = {}, consumed = [];
   var startR = {}; c0.ch.forEach(function (x) { startR[x.i] = x.rptr; });
@@ -162,7 +164,17 @@ async function gpuCapture(m, o) {
     if (x.st) dumpFw('fw.ch' + x.i + '.state', x.st, 0x40);
     if (x.ring) dumpFw('fw.ch' + x.i + '.ring', x.ring, 24 * 8);
   });
-  consumed.forEach(function (j) { if (j.cmdVA) dumpFw('cmd.' + j.ch.kind + j.ch.pipe, j.cmdVA, 0x1000); });
+  var cmdSeen = {};
+  consumed.forEach(function (j) { if (j.cmdVA && !cmdSeen[j.cmdVA]) { cmdSeen[j.cmdVA] = 1; dumpFw('cmd.' + j.ch.kind + j.ch.pipe, j.cmdVA, 0x1000); } });
+  c1.ch.forEach(function (x) {   // every filled entry of every ring (entry: +0 type, +4 command VA, +12 sequence, +20 valid)
+    if (!x.ring) return;
+    for (var k = 0; k < 8; k++) {
+      var e = x.ring + BigInt(24 * k), lo = rdv(e + 4n, 4), hi = rdv(e + 8n, 4);
+      if (lo === null || hi === null || (lo === 0n && hi === 0n)) continue;
+      var cv = (hi << 32n) | lo; if (cmdSeen[cv]) continue; cmdSeen[cv] = 1;
+      log('ring entry: pipe ' + x.pipe + ' ' + x.kind + ' entry ' + k + ' cmd ' + hx(cv)); dumpFw('cmd.' + x.kind + x.pipe + '.e' + k, cv, 0x1000);
+    }
+  });
   [['job.ta', 0xffffffa003000000n, 0x2000], ['job.3d', 0xffffffa0030028c0n, 0x2000], ['work', 0xffffffa00000a8c0n, 0x400],
    ['stamp.ta', 0xffffffa000008000n, 0x200], ['stamp.3d', 0xffffffa00000a860n, 0x200]].forEach(function (b) { dumpFw(b[0], b[1], b[2]); });
   (o.extra || []).forEach(function (b) { dumpFw(b[0], b[1], b[2]); });
@@ -176,8 +188,8 @@ async function gpuCapture(m, o) {
     vs.forEach(function (v, i) {
       if (isFwVa(v)) { if (!fwSeen[v]) { fwSeen[v] = 1; found.push(v); } }
       else if (isGpuVa(v)) gpuVas[v] = (gpuVas[v] || '') ? gpuVas[v] : bl.tag + '+0x' + (i * 8).toString(16);
-      var r = v & 0x0000fffffffff000n;
-      if (isDramPa(r) && (r & 0x3fffn) === 0n) rootCands[r] = (rootCands[r] || 0) + 1;
+      var r = v & 0x0000ffffffffc000n;
+      if (isDramPa(r) && (v & 0x3ffen) === 0n) rootCands[r] = (rootCands[r] || 0) + 1;
     });
     return found;
   };
@@ -190,6 +202,23 @@ async function gpuCapture(m, o) {
   }
   level.forEach(harvest);
   [regs.TTBR0, regs.TTBR1].forEach(function (t) { if (t) { var r = t & 0x0000fffffffff000n; if (isDramPa(r)) rootCands[r] = (rootCands[r] || 0) + 1; } });
+  // the GPU's context table (TTBAT): each context holds {TTBR0, TTBR1}; the firmware's context carries the firmware's TTBR1. Find
+  // every DRAM word that points at the firmware's root table and offer the 16-byte-aligned words around it as user roots.
+  if (regs.TTBR1 && !o.noTtbatScan) {
+    var tb = regs.TTBR1 & 0x0000ffffffffc000n, tLo = Number(tb & 0xffffc000n), tHi = Number(tb >> 32n), hits = [], CH = 1 << 20;
+    var scanEnd = BigInt(o.scanEnd || 0x940000000), t0s = Date.now();
+    for (var a = 0x800000000n; a < scanEnd && hits.length < 64; a += BigInt(CH)) {
+      var blk = bytesAt(a, CH), w = new Uint32Array(blk.buffer, blk.byteOffset, CH >> 2);
+      for (var q = 0; q < w.length; q += 2) if (w[q + 1] === tHi && ((w[q] & 0xffffc000) >>> 0) === tLo) hits.push(a + BigInt(q * 4));
+      if (((a - 0x800000000n) / BigInt(CH)) % 256n === 0n) await pause();
+    }
+    log('context-table search: ' + hits.length + ' word(s) point at the firmware root ' + hx(tb) + ' (' + Math.round((Date.now() - t0s) / 1000) + ' s): ' + hits.slice(0, 16).map(hx).join(' '));
+    hits.slice(0, 8).forEach(function (h) {
+      var pg = h & ~0x3fffn; if (dumpedPa[pg.toString(16)]) return; dumpedPa[pg.toString(16)] = 1;
+      var buf = bytesAt(pg, 0x4000); emit('ttbat? (hit pa ' + hx(h) + ')', 0n, pg, buf);
+      u64s(buf).forEach(function (v) { var r = v & 0x0000ffffffffc000n; if (isDramPa(r)) rootCands[r] = (rootCands[r] || 0) + 1; });
+    });
+  }
   // the firmware's own tables (TTBR1 tree) are not GPU user-context roots: an L3 table of pages reads like a root full of tables
   var fwTables = {};
   if (regs.TTBR1) {
@@ -226,6 +255,7 @@ async function gpuCapture(m, o) {
   });
   if (!ranked.length) log('no GPU page-table root resolved any candidate; the GPU-side buffers are not in this capture');
   log('capture: ' + blocks.length + ' blocks, ' + total + ' bytes' + (total >= maxBytes ? ' (hit the size cap)' : ''));
+  if (scWas !== undefined) g.shortcut.on = scWas;
   log('new uart since start: ' + JSON.stringify(u().slice(-400)));
   return lines.join('\n');
 }

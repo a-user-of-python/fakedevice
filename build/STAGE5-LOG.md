@@ -2018,3 +2018,21 @@ because this host has no rootfs DMG or SEP image.
   core's own walk of the firmware tables (TTBR1 0x912004000, TCR 0x40198080 = 39-bit, 16 KB) at 4/4 addresses; without the TTBR1-tree
   exclusion an L3 table of the firmware posed as a root (43/50 false hits), now excluded; block dump/readback round-trips;
   verify_site 20/20. NOT checked: a capture with a real job (needs the owner's IPSW run).
+
+## r135: first gpucapture (owner's browser run) and capture v2 (Claude, 2026-12-13)
+- Configuration: live site at r134 (9b1d123), Firefox 162 / Windows, Wasm engine, IPSW disk + GPU firmware + SEP from the owner's
+  IPSW, GPU shortcut ticked (left on). gputest clear: commit at ic 16,771,292,576; then "status 0x5 ... Discarded (victim of GPU
+  error/recovery) (IOAF code 5)", "gt: done". Capture time 297 s, 60 blocks, 140 KB.
+- Ring entry layout (24 bytes, seen in every channel): +0 u32 kind (0 TA, 1 3D), +4 u64 command VA, +12 u32 sequence, +16 u32 (0..3),
+  +20 u32 valid 1. Pipe 0 rings held TA 0xffffffa003000000 / 3D 0xffffffa0030028c0 (seq 2,3 / 2,4: earlier work); gputest's job
+  went to pipe 2: TA 0xffffffa003005180 (consumed at ic 16,771,295,100) and 3D 0xffffffa003360000 (already consumed when "gt: commit"
+  reached the UART). The 3D command was not dumped: v1 took the channel baseline at "gt: commit" instead of before typing.
+- The TA command is sparse: +0/+8 stamp objects (0xffffffa00000d0c0, 0xffffffa00000d120), +0x18 -> cmd+0xa0, +0x28 = 4, +0x40/+0x48
+  barrier 0x3d, +0x98 -> 0xffffffa003328080. Stamp object +0x60/+0x68 -> job structures 0xffffffa003250040 and 0xffffffa003010c00.
+  Job pages 0xffffffa003010000 (0x600-byte records) and 0xffffffa003070000 (0x900-byte records) hold the real state: GPU virtual
+  addresses 0x15_000f0000, 0x15_00358000, 0x15_006382a0, ... (kernel-allocated GPU buffers), floats (0x3f800000 = 1.0).
+- GPU addresses could not be translated: none of the structures holds the user context's page-table root. v2 (this change):
+  baseline before typing; dumps the command of every filled ring entry; switches the GPU shortcut off during the capture and back on
+  after; searches DRAM 0x800000000-0x940000000 for words pointing at the firmware's root table (the GPU context table holds
+  {TTBR0, TTBR1} per context, the firmware's own entry carrying TTBR1 0x912004000) and offers the words around each hit as roots.
+  Checked on runs/k1e9.snap (+2.5e9): search 2 s, 7 hits (no GPU user contexts exist there), walker self-check 4/4, verify_site 20/20.
