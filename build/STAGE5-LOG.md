@@ -2120,3 +2120,26 @@ Config: the owner's capture 4 (gpucapture v4, live site, gputest clear, shortcut
   background + end-of-tile program built with agx_isa.encode, no captured bytes): the entry is drawn once after the "firmware" takes
   it, all 4096 pixels = bf 80 40 ff for (0.25, 0.5, 0.75, 1), in guest memory at the render target. verify_site 20/20.
   NOT checked: a live gputest clear with GPU drawing on (needs the owner's IPSW boot on the site).
+
+## r139: `gputest tri` and `gpucapture tri` (capture tooling for the first triangle)
+
+Configuration: web page (docs/index.html), fast engine, IPSW boot, GPU shortcut and GPU drawing boxes as the user sets them.
+
+Hypothesis: a capture of one compiled-from-source draw call holds everything the emulated GPU needs to draw a triangle (vertex
+shader, tiler input, fragment shader with varyings), the way capture 4 held everything for the clear.
+
+- shell/gpu.h: `gputest tri` compiles a Metal library from source on the device (MTLCompilerService), builds a pipeline (vertex `v`,
+  fragment `f`, colour attachment BGRA8), and draws 3 vertices (MTLPrimitiveTypeTriangle) over the same 64x64 clear as `gputest clear`.
+  Vertices (-.5,-.5) red, (.5,-.5) green, (0,.5) blue, so interpolation is visible. Errors now print code and description (perr).
+- shell/out rebuilt: krnl11-sh 51040 bytes (same size, fits its blocks), cdhash d5830a82143d4894dae177521ca2f0a0f809a1f4.
+  krnl11.tc rebuilt with 2 entries (new shell + launchd cache f58dffb1c9fb34458172993315c4589c8f097207; build.sh alone made a
+  1-entry tc because runs/launchd-cache.cdhash is not in this checkout, so the tc was rebuilt with build_tc.py --cdhash).
+- build/volumes.fdop: shell swapped in with tools/fdop_swap_ksh.py; both copies' patch cdhash match the build (fdop_ksh_cdhash OK).
+- Page: `gpucapture tri` types `gputest tri` (commit wait raised to 8e10 since compiling comes before commit); plain `gpucapture`
+  unchanged. The capture header gets a `command:` line.
+- build/gpu_capture.js: a "gt: commit" from an earlier gputest run no longer stops it typing the command (only a commit after the
+  latest prompt counts), and the prompt coming back ends the wait (gputest exited early, e.g. compile failure).
+
+Checks: build_site OK, verify_site 20/20, agx_usc/agx_draw/agx_raster/agx_shortcut/agx_status tests pass.
+NOT checked: the new shell running on a booted phone (needs the user's IPSW boot), whether MTLCompilerService compiles tri_src,
+and what `gputest tri` sends the GPU. That is the user's capture 5.
