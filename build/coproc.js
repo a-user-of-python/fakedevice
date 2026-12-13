@@ -222,6 +222,11 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   if (opts.gpuShortcut !== undefined ? opts.gpuShortcut : (cfg.shortcut || ENV.GFX_SHORTCUT === '1')) {
     if (g.mbox) g.shortcut = require('./agx_shortcut.js').attachShortcut(m, g, { log }); else log('gpu shortcut: needs the real mailbox (gfxMbox); off');
   }
+  // r138: GPU drawing: run each fragment job's own clear/load and end-of-tile shader programs (build/agx_draw.js). Page switch
+  // "GPU drawing" (opts.gpuDraw), GFX_DRAW=1 in Node. Needs the real mailbox (the firmware takes jobs only through it).
+  if (opts.gpuDraw !== undefined ? opts.gpuDraw : ENV.GFX_DRAW === '1') {
+    if (g.mbox) g.draw = require('./agx_draw.js').attachGpuDraw(m, g, { log }); else log('gpu draw: needs the real mailbox (gfxMbox); off');
+  }
   if (cfg.cp || ENV.GFX_CP === '1') g.cp = require('./agx_cp.js').attachCp(m, g, { log, runJob: opts.runJob });   // r128: command-processor stand-in + runJob hook
   return g;
 }

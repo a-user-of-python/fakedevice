@@ -2071,3 +2071,52 @@ because this host has no rootfs DMG or SEP image.
   walk run on the firmware's own tree matches the core's translation (3 addresses), 264 device pages skipped unread; register hooks
   count 66 accesses over 1e9 instructions of firmware start-up; verify_site 20/20; agx_shortcut_test and agx_isa_test pass.
   NOT checked: a capture with a real job (needs the owner's run).
+
+## r138 (2026-12-13): capture 4 read; gputest's clear job run offline through the shader runner: every pixel = the clear colour
+
+Config: the owner's capture 4 (gpucapture v4, live site, gputest clear, shortcut off by the capture). Read locally, not committed.
+- Job path: frag command 0xffffffa0030028c0 +0 -> stamp 0xffffffa00000a860, stamp +0x68 -> 3D record 0xffffffa003070000
+  (vtx: 0xffffffa003000000 -> stamp 0xffffffa000008000 -> TA record 0xffffffa003010000). ctx1 TTBR0 root 0x86a1e0000 this boot;
+  206 mapped pages, 8 non-zero, all saved.
+- 3D record: +0x1b0 USC base 0x11_00000000; +0x88 = 0x00050044 -> background pipeline at USC+0x50040; +0x3c4 = 0x00050084 ->
+  end-of-tile pipeline at USC+0x50080; +0x640 = 0x00050004 -> load pipeline USC+0x50000; +0xb0/+0xb4 = 64/64;
+  +0x4c and +0x3e0 = 0x00040004 (read as 4x4 tiles of 16 px: unverified).
+- USC control words (8 bytes, G13 cmdbuf.xml start/size/address bits, G12 tags): 0x03 uniform (start half 8..15, size halves 20..25,
+  address (v>>26)<<2), 0x17 texture, 0x13 sampler, 0x1f shader (offset in bits 32..63, bit 0 a flag), then 0x01 preshader (offset in
+  bits 48..63) or 0x00 none. Background: uniforms halves 4..11 from 0x15_000a8038 = floats (0, 0.5, 1, 1) = gputest's clear colour,
+  shader +0x240, preshader +0x280. End of tile: texture descriptor 0x15_000a8048, uniform halves 4..7 = 0, shader +0x3c0.
+- G12 texture descriptor (G13 'Texture' does not fit: width 15874): word0 width-1 at bits 23..36, height-1 at bits 37..50
+  (64x64), word1 bits 0..35 = address >> 4 -> 0x15_00088000 (render target, one 16 KB page, all zero before the job), word2 ->
+  0x15_0008c000 (a page of 0x80 bytes 0xff: compression metadata? unverified). Format bits (low 0x512) not decoded.
+- Correction to r137: the end-of-program word is 0x0108 (bytes 08 01), not 88 00; Mesa's G13 stop is 0x0088. All 7 heap
+  allocations end in it. build/agx_usc.js now treats it as stop.
+- Fix in build/agx_usc.js: the execution mask was "r0l == 0" on every instruction, so the preshader's `fadd r0l, u4, -0` (r0l is a
+  plain register in a program without control flow) switched the lane off and its uniform stores never ran. The mask is now kept
+  separately and recomputed from r0l only after if/else/while/pop_exec. Also `uniform_store` (AGX2.xml alias of mov) runs as mov,
+  and `imgwblk` calls a block-store hook once per group.
+- New build/agx_job.js (runFragmentJob): record -> pipelines -> uniforms -> preshader once -> background program per pixel
+  (16-lane groups per tile row, st_tile into a tile buffer) -> end-of-tile program per tile (imgwblk writes the tile block into the
+  render target, Morton order inside 64x64, byte order BGRA8 from gputest's source since the G12 format bits are not decoded).
+  New tools/agx_job_run.cjs runs it on a capture file.
+- Result on capture 4: preshader x1, 256 background groups, 16 end-of-tile runs, 16 block stores, 4096 pixels; render target
+  0x15_00088000 = ff 80 00 ff (B G R A) for all 4096 pixels = (R 0, G 0.5, B 1, A 1). The pixels come from the captured job's own
+  shader programs on the emulated shader core; none of the colour is hard-coded. PASS.
+- Not modelled yet: how the firmware starts the hardware on a job (no job registers among the traced GPU blocks; unclaimed MMIO was not
+  traced) and how completion is signalled, so this runs offline only. Checks: agx_usc_test (3 new cases), agx_raster_test,
+  agx_isa_test 555/555, agx_shortcut_test, agx_status_test pass.
+- In the emulator (same change): new build/agx_draw.js, attached by build/coproc.js when opts.gpuDraw (page switch "GPU drawing",
+  on by default) or GFX_DRAW=1. On each m.run slice it polls the 4 frag channels (S pairs 1, 4, 7, 10; state +0 = consumed index,
+  ring entries 24 bytes, command VA at +4/+8 as agx_cp.js); for each entry the firmware takes it follows command +0 -> stamp +0x68 ->
+  3D record, picks the first context in the table at PA 0x913000000 whose TTBR0 tree maps the record's USC base, and runs
+  runFragmentJob with GPU memory read and written through that tree. Firmware VAs are walked in JS from the firmware's TTBR1/SCTLR,
+  not with krnl_debug_va2pa: smoke run on runs/k1e9.snap showed the debug walk on the not-yet-mapped fw global (early start-up)
+  leaves the coprocessor in "trap" (running false); with the JS walk the firmware stays up (wfi) after +1e9, same run time as without
+  (14.4 s), and the JS walk equals the core's for 0xffffff80000b2660 -> 0x9100b2660 once it is mapped. Completion still comes from the
+  shortcut. Jobs over 2^20 pixels are skipped and logged. Backdoor command `gpudraw` saves fakedevice-draw-report.txt (jobs drawn, the
+  last render target's pixel values read back from guest memory, serial log).
+- The page now serves agx_isa.js, agx_usc.js, agx_job.js, agx_draw.js through its require shim and Mesa's AGX2.xml through its fs shim
+  (build_site.mjs __pageFiles). Checked: the page core decodes `mov r1, u7`-style G12 words and loads agx_draw.js in a vm.
+- tools/agx_draw_test.cjs: a made-up machine (firmware tables, pipe ring, command/stamp/record, GPU context and page tables, a
+  background + end-of-tile program built with agx_isa.encode, no captured bytes): the entry is drawn once after the "firmware" takes
+  it, all 4096 pixels = bf 80 40 ff for (0.25, 0.5, 0.75, 1), in guest memory at the render target. verify_site 20/20.
+  NOT checked: a live gputest clear with GPU drawing on (needs the owner's IPSW boot on the site).
