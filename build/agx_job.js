@@ -7,8 +7,10 @@
 // A pipeline is a list of 8-byte USC control words (G13 cmdbuf.xml start/size/address bit layout, G12 tag values):
 //   tag 0x17 texture (start bits 8..15, count bits 20..25, address (v>>26)<<2), tag 0x13 sampler (same),
 //   tag 0x03 uniform (start half bits 8..15, size halves bits 20..25, address (v>>26)<<2),
-//   tag 0x1f shader (code offset from USC base in bits 32..63, bit 0 a flag), then the preshader word:
-//   tag 0x01 with code offset in bits 48..63 (0 = none) or tag 0x00 (none). The list ends after the preshader word.
+//   tag 0x1f shader (fragment) or 0x2f (vertex, capture 5): code offset from USC base in bits 32..63 with the low 6 bits
+//   flags (r139: programs start 64-byte aligned in the heap; capture 5's triangle fragment program is at +0x28240 and its
+//   word says 0x28251), then the preshader word: tag 0x01 with code offset in bits 48..63 (0 = none), or tag 0x00 / 0x02
+//   (none; 0x02 seen after the vertex shader word). The list ends after the preshader word.
 // Run order per job: preshader once (it writes uniforms), background program per pixel into a tile buffer (st_tile),
 // end-of-tile program once per tile (imgwblk copies the tile buffer block into the render target texture).
 // Everything above was read from capture 4 (gputest clear, STAGE5-LOG r138). Unverified: tile size (16 vs 32),
@@ -30,8 +32,8 @@ function parsePipeline(mem, va, max = 16) {
     if (tag === 0x03) p.uniforms.push({ start, size, addr });
     else if (tag === 0x17) p.textures.push({ start, count: size, addr });
     else if (tag === 0x13) p.samplers.push({ start, count: size, addr });
-    else if (tag === 0x1f) p.shader = Number((v >> 32n) & 0xfffffffen);
-    else if (p.shader !== null && (tag === 0x01 || tag === 0x00)) { const c = Number((v >> 48n) & 0xffffn); p.preshader = tag === 1 && c ? c : null; break; }
+    else if (tag === 0x1f || tag === 0x2f) { p.shader = Number((v >> 32n) & 0xffffffc0n); p.shaderTag = tag; p.shaderFlags = Number((v >> 32n) & 0x3fn); }
+    else if (p.shader !== null && (tag === 0x01 || tag === 0x00 || tag === 0x02)) { const c = Number((v >> 48n) & 0xffffn); p.preshader = tag === 1 && c ? (p.shader & ~0xffff) | c : null; break; }   // r139: 16-bit field, same 64 KB window as the shader (capture 5: shader +0x28440, field 0x8480, program at +0x28480)
     else throw new Error('USC word 0x' + v.toString(16) + ' (tag 0x' + tag.toString(16) + ') at 0x' + (va + BigInt(8 * i)).toString(16) + ' not understood');
   }
   if (p.shader === null) throw new Error('pipeline at 0x' + va.toString(16) + ' has no shader word');
@@ -52,7 +54,25 @@ function loadUniforms(mem, p, uni) {
 
 // rtFormat: byte order of the render target ('bgra8' for gputest's MTLPixelFormatBGRA8Unorm; the G12 format bits
 // are not decoded yet, so the caller says it). layout: 'twiddled' (Morton inside 64x64 tiles for 4 bytes/pixel) or 'linear'.
-function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', tileSize, log = () => {} }) {
+// Triangle setup for the fragment stage (r139): edge functions with the top-left rule at pixel centres, and plane
+// equations for each coefficient register: cf0 = 1/w, cf k = vertex output slot 3 + k divided by w (perspective);
+// iter with a W coefficient (srcs[1]) divides by the interpolated 1/w, without it reads the screen-linear plane.
+const edgeF = (a, b, x, y) => (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+const topLeft = (a, b) => (a.y === b.y && b.x < a.x) || b.y > a.y;
+function setupTriangle(t) {
+  let [a, b, c] = t.v; if (edgeF(a, b, c.x, c.y) < 0) [b, c] = [c, b];          // both windings drawn (cull mode not decoded)
+  const det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+  const plane = (f0, f1, f2) => { const A = ((f1 - f0) * (c.y - a.y) - (f2 - f0) * (b.y - a.y)) / det, B = ((f2 - f0) * (b.x - a.x) - (f1 - f0) * (c.x - a.x)) / det; return { a: A, b: B, c: f0 - A * a.x - B * a.y }; };
+  const nOut = Math.max(a.out.length, b.out.length, c.out.length), persp = [plane(1 / a.w, 1 / b.w, 1 / c.w)], lin = [plane(1, 1, 1)];
+  for (let k = 4; k < nOut; k++) { const g = v => v.out[k] || 0; persp.push(plane(g(a) / a.w, g(b) / b.w, g(c) / c.w)); lin.push(plane(g(a), g(b), g(c))); }
+  const covers = (x, y) => { const e0 = edgeF(b, c, x, y), e1 = edgeF(c, a, x, y), e2 = edgeF(a, b, x, y);
+    return (e0 > 0 || (e0 === 0 && topLeft(b, c))) && (e1 > 0 || (e1 === 0 && topLeft(c, a))) && (e2 > 0 || (e2 === 0 && topLeft(a, b))); };
+  return { a, b, c, persp, lin, covers, x0: Math.min(a.x, b.x, c.x), x1: Math.max(a.x, b.x, c.x), y0: Math.min(a.y, b.y, c.y), y1: Math.max(a.y, b.y, c.y) };
+}
+
+// prims: triangles from build/agx_ta.js runVertexJob (same tiler buffer); each is shaded with its own fragment pipeline
+// after the background program and before the end-of-tile program, in submission order, per tile (as a tile-based GPU).
+function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', tileSize, log = () => {}, prims = [] }) {
   const usc = u64({ bytes: (va, n) => record.subarray(Number(va), Number(va) + n) }, 0x1b0n);
   const width = u32(record, 0xb0), height = u32(record, 0xb4);
   const tilesX = u32(record, 0x4c) & 0xffff, tilesY = u32(record, 0x4c) >>> 16;
@@ -71,6 +91,12 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const textures = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => parseTexture(mem, t.addr + BigInt(24 * k))));
   for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)})`);
 
+  const tris = prims.map(t => {
+    const st = setupTriangle(t), fp = t.frag, uni = new Uint16Array(512); loadUniforms(mem, fp, uni);
+    if (fp.preshader) { const g = new SimdGroup({ code: code(fp.preshader), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
+    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni };
+  });
+  stats.fragGroups = 0; stats.fragPixels = 0;
   const TB = 16;                                            // tile buffer bytes per pixel (st_tile offsets are in bytes)
   for (let ty = 0; ty * T < height; ty++) for (let tx = 0; tx * T < width; tx++) {
     const tb = new Uint8Array(T * T * TB);
@@ -92,6 +118,26 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
         sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0 });
       g.run(1e5); stats.bgGroups++;
     }
+    for (const t of tris) {                                  // triangles binned to this tile, in order
+      if (t.x1 < tx * T || t.x0 > (tx + 1) * T || t.y1 < ty * T || t.y0 > (ty + 1) * T) continue;
+      for (let row = 0; row < T; row++) {
+        const py = ty * T + row; if (py >= height) break;
+        let mask = 0; for (let i = 0; i < T && tx * T + i < width; i++) if (t.covers(tx * T + i + 0.5, py + 0.5)) mask |= 1 << i;
+        if (!mask) continue;
+        const g = new SimdGroup({ code: t.code, mem, uniforms: t.uni.slice(), lanesActive: mask >>> 0, tile: tileHook(row),
+          sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0,
+          varyings: (G, l, I) => {
+            const d = I.dests[0], cf = I.srcs[0].value, n = d.count || 1, x = tx * T + l + 0.5, y = py + 0.5;
+            const persp = I.srcs[1] && I.srcs[1].kind === 'cf', P = persp ? t.persp : t.lin;
+            const w = persp ? 1 / (t.persp[I.srcs[1].value].a * x + t.persp[I.srcs[1].value].b * y + t.persp[I.srcs[1].value].c) : 1;
+            for (let k = 0; k < n; k++) {
+              const p = P[cf + k]; if (!p) throw new Error('coefficient register cf' + (cf + k) + ' has no varying');
+              G.writeF(l, { kind: 'reg', value: d.value + k * (d.size32 ? 2 : 1), size32: d.size32 }, (p.a * x + p.b * y + p.c) * w);
+            }
+          } });
+        g.run(1e5); stats.fragGroups++; for (let m = mask; m; m &= m - 1) stats.fragPixels++;
+      }
+    }
     const g = new SimdGroup({ code: code(eot.shader), mem, uniforms: eotUni.slice(), lanesActive: 1,
       block: (G, l, I) => {                                  // imgwblk: srcs[0] = tile buffer byte offset, srcs[2] = texture
         if (I.mods.explicit_coords) throw new Error('imgwblk with explicit coordinates not modelled');
@@ -108,7 +154,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
       } });
     g.run(1e5); stats.eotGroups++;
   }
-  log(`ran preshader x${stats.preshader}, background x${stats.bgGroups} groups, end-of-tile x${stats.eotGroups}, ${stats.blocks} block stores, ${stats.pixels} pixels written`);
+  log(`ran preshader x${stats.preshader}, background x${stats.bgGroups} groups, ${tris.length} triangle(s): fragment x${stats.fragGroups} groups / ${stats.fragPixels} pixels, end-of-tile x${stats.eotGroups}, ${stats.blocks} block stores, ${stats.pixels} pixels written`);
   return { width, height, tile: T, bg, eot, textures, stats };
 }
 

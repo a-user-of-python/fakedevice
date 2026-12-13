@@ -1,0 +1,115 @@
+'use strict';
+// AGX G12 vertex (TA) job front end (r139): the firmware's TA record -> VDM control stream -> vertex shader runs on
+// build/agx_usc.js -> screen-space triangles with their fragment state, for the 3D job (build/agx_job.js) to shade.
+// Read from capture 5 (gputest tri, one Metal draw of 3 vertices; STAGE5-LOG r139):
+//   TA record +0x04 u32 GPU context index (3D record +0x04 the same; the context table entry the job runs in)
+//   TA record +0x40 u64 tiler buffer (TVB) address; the 3D record of the same frame has it at +0x38
+//   TA record +0x88 u64 VDM control stream;  +0xc8 u64 USC base (shader heap)
+// VDM control stream: 32-bit words, block type in bits 29..31 (as G13 cmdbuf.xml):
+//   type 2 VDM state: header bits 1/2/3 = vertex shader word 0 / pipeline word / vertex output counts present, then
+//     one more word (zero in capture 5). Pipeline word: USC offset of the vertex pipeline | flags in the low 6 bits.
+//   type 0 PPP state update: header bits 0..7 = address bits 32..39, bits 8..15 = size in words; next word address bits
+//     0..31. The PPP block itself starts with a presence header; capture 5 shows each piece of state in its own block:
+//       0x00800000 + 4 words: fragment shader (word 1 = fragment pipeline USC offset | flags, word 2 = varying bindings)
+//       0x00000c00 + 9 words: 3 clip words, then viewport translate x, scale x, translate y, scale y, translate z, scale z
+//     other blocks are kept as raw words (cull, depth/stencil, output select: not decoded, not needed for one triangle).
+//   type 3 draw: header bits 8..11 primitive (6 in capture 5 = triangle list, the only one seen), bits 22..24 = index
+//     count / instance count / start present; non-indexed draws only (header bits 0..7 = index buffer, 0 here).
+//   type 6 / 7: end of stream (capture 5 ends with 0xc0000000).
+// Vertex shader: one lane per vertex, vertex id in r5, instance id in r6 (Mesa convention, confirmed by capture 5's
+// program selecting its constants on r5l); st_var writes output slots. Slots 0..3 = clip position (x, y, z, w), the rest
+// varyings in slot order (capture 5: positions and colours come out exactly as the Metal source gives them).
+// Varying binding to fragment coefficient registers (inference, not decoded from the 12-byte binding entries yet):
+//   cf0 = 1/w, cf1.. = vertex output slots 4.. in order. gputest tri's fragment program iterates cf1..cf4 with cf0.
+const { SimdGroup, bitsToF, halfToF } = require('./agx_usc.js');
+const { parsePipeline } = require('./agx_job.js');
+
+const M40 = (1n << 40n) - 1n;
+function u64(mem, va) { const b = mem.bytes(va, 8); let v = 0n; for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[i]); return v; }
+function u32m(mem, va) { const b = mem.bytes(va, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; }
+function u32(buf, off) { return (buf[off] | buf[off + 1] << 8 | buf[off + 2] << 16 | buf[off + 3] << 24) >>> 0; }
+const f32 = w => bitsToF(w);
+
+function parseVdm(mem, va, maxWords = 4096) {
+  const out = { vertex: null, outputs: null, ppp: [], draws: [], words: 0 };
+  let p = va, state = { frag: null, viewport: null, raw: [] };
+  for (let n = 0; n < maxWords; n++) {
+    const h = u32m(mem, p), type = h >>> 29;
+    if (type === 2) {
+      const ws = []; const cnt = [1, 2, 3].filter(b => h & (1 << b)).length + 1;
+      for (let i = 0; i < cnt; i++) ws.push(u32m(mem, p + BigInt(4 * (i + 1))));
+      let i = 0;
+      if (h & 2) out.vertexWord0 = ws[i++];
+      if (h & 4) out.vertex = ws[i++];
+      if (h & 8) out.outputs = ws[i++];
+      p += BigInt(4 * (cnt + 1));
+    } else if (type === 0) {
+      const size = (h >>> 8) & 0xff, addr = (BigInt(h & 0xff) << 32n) | BigInt(u32m(mem, p + 4n));
+      const ws = []; for (let i = 0; i < size; i++) ws.push(u32m(mem, addr + BigInt(4 * i)));
+      const ph = ws[0];
+      if (ph === 0x00800000 && size === 5) state.frag = { word0: ws[1], pipeline: ws[2], bindings: ws[3], word3: ws[4] };
+      else if (ph === 0x00000c00 && size === 10) state.viewport = { clip: ws.slice(1, 4), tx: f32(ws[4]), sx: f32(ws[5]), ty: f32(ws[6]), sy: f32(ws[7]), tz: f32(ws[8]), sz: f32(ws[9]) };
+      else state.raw.push({ addr, words: ws });
+      out.ppp.push({ addr, size, header: ph });
+      p += 8n;
+    } else if (type === 3) {
+      if (h & 0xff) throw new Error('indexed draw (VDM 0x' + h.toString(16) + ') not modelled');
+      const prim = (h >>> 8) & 0xf, flags = (h >>> 22) & 7, ws = [];
+      for (let i = 0; i < 3; i++) if (flags & (1 << i)) ws.push(u32m(mem, p + BigInt(4 * (ws.length + 1))));
+      let i = 0; const count = flags & 1 ? ws[i++] : 0, instances = flags & 2 ? ws[i++] : 1, start = flags & 4 ? ws[i++] : 0;
+      out.draws.push({ prim, count, instances, start, vertex: out.vertex, state: { ...state, raw: state.raw.slice() } });
+      p += BigInt(4 * (ws.length + 1));
+    } else if (type === 6 || type === 7) { out.words = n + 1; return out; }
+    else throw new Error('VDM word 0x' + h.toString(16) + ' (type ' + type + ') at 0x' + p.toString(16) + ' not understood');
+  }
+  throw new Error('VDM stream at 0x' + va.toString(16) + ' did not end');
+}
+
+function loadUniforms(mem, p, uni) {
+  for (const u of p.uniforms) { const b = mem.bytes(u.addr, u.size * 2); for (let i = 0; i < u.size; i++) uni[u.start + i] = b[2 * i] | b[2 * i + 1] << 8; }
+}
+
+// returns { ctx, tvb, usc, prims: [{ v: [{x, y, z, w, out}], frag: pipeline, fragWord }], stats }
+function runVertexJob({ mem, record, log = () => {} }) {
+  const R = { bytes: (va, n) => record.subarray(Number(va), Number(va) + n) };
+  const ctx = u32(record, 4), tvb = u64(R, 0x40n) & M40, vdm = u64(R, 0x88n) & M40, usc = u64(R, 0xc8n) & M40;
+  const s = parseVdm(mem, vdm);
+  log(`TA job: context ${ctx}, VDM stream 0x${vdm.toString(16)} (${s.words} words, ${s.ppp.length} PPP blocks, ${s.draws.length} draw(s)), tiler buffer 0x${tvb.toString(16)}, USC 0x${usc.toString(16)}`);
+  const prims = [], stats = { draws: 0, vertices: 0, prims: 0, culled: 0 };
+  for (const d of s.draws) {
+    if (d.prim !== 6) throw new Error('primitive type ' + d.prim + ' not modelled (6 = triangle list in capture 5)');
+    if (!d.vertex) throw new Error('draw without a vertex pipeline');
+    if (!d.state.frag) throw new Error('draw without fragment state');
+    if (!d.state.viewport) throw new Error('draw without a viewport');
+    const vp = parsePipeline(mem, usc + BigInt(d.vertex & ~0x3f)), fp = parsePipeline(mem, usc + BigInt(d.state.frag.pipeline & ~0x3f));
+    const uni = new Uint16Array(512); loadUniforms(mem, vp, uni);
+    const code = mem.bytes(usc + BigInt(vp.shader), 0x1000), V = d.viewport || d.state.viewport;
+    log(`draw: ${d.count} vertices x${d.instances}, vertex shader +0x${vp.shader.toString(16)}, fragment shader +0x${fp.shader.toString(16)}, viewport scale ${V.sx},${V.sy} translate ${V.tx},${V.ty}`);
+    for (let inst = 0; inst < d.instances; inst++) {
+      const verts = [];
+      for (let b = 0; b < d.count; b += 32) {
+        const n = Math.min(32, d.count - b), outs = Array.from({ length: n }, () => []);
+        const g = new SimdGroup({ code, mem, uniforms: uni.slice(), lanesActive: n >= 32 ? 0xffffffff : (1 << n) - 1,
+          vary: (G, l, I) => { outs[l][I.srcs[1].value] = bitsToF(Number(G.read(l, I.srcs[0], 32))); } });
+        for (let l = 0; l < n; l++) { const id = d.start + b + l; g.regs[l][10] = id & 0xffff; g.regs[l][11] = id >>> 16; g.regs[l][12] = inst & 0xffff; g.regs[l][13] = inst >>> 16; }
+        g.run(1e5); stats.vertices += n;
+        for (const o of outs) {
+          const [cx, cy, cz, cw] = [o[0] || 0, o[1] || 0, o[2] || 0, o[3] === undefined ? 1 : o[3]];
+          if (!(cw > 0)) throw new Error('vertex with w <= 0 needs clipping, not modelled');
+          verts.push({ x: V.tx + V.sx * cx / cw, y: V.ty + V.sy * cy / cw, z: V.tz + V.sz * cz / cw, w: cw, out: o });
+        }
+      }
+      for (let i = 0; i + 2 < verts.length; i += 3) {
+        const v = [verts[i], verts[i + 1], verts[i + 2]];
+        const area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
+        if (area === 0) { stats.culled++; continue; }
+        prims.push({ v, frag: fp, fragWord: d.state.frag }); stats.prims++;
+      }
+    }
+    stats.draws++;
+  }
+  log(`TA job: ${stats.draws} draw(s), ${stats.vertices} vertices shaded, ${stats.prims} triangle(s) to the 3D job (${stats.culled} zero-area dropped)`);
+  return { ctx, tvb, usc, prims, stats, vdm: s };
+}
+
+module.exports = { runVertexJob, parseVdm };
