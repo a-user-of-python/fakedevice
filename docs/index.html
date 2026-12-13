@@ -9093,7 +9093,7 @@ function bdCommand(raw) {
 
 function saveDrawReport() {
   var g = machine && machine.dev && machine.dev.gfxCpu, dr = g && g.draw, sc = g && g.shortcut;
-  var lines = ["FakeDevice GPU drawing report (frame jobs' own clear/load and end-of-tile shader programs run on the emulated GPU; triangles not yet)",
+  var lines = ["FakeDevice GPU drawing report (frame jobs' own clear/load and end-of-tile shader programs run on the emulated GPU, plus vertex jobs and triangles)",
     "page: " + (typeof location !== "undefined" ? location.href.split(/[?#]/)[0] : "-"), "browser: " + (typeof navigator !== "undefined" ? navigator.userAgent : "-"),
     "engine: " + (machine && machine.coproc ? "fast (WebAssembly)" : "JavaScript") + "; IPSW disk " + (ipswDisk ? "yes" : "no") + "; GPU firmware " + (ipswGfxFw ? "yes" : "no"),
     "icount " + (machine ? machine.icount : "-") + "; GPU firmware running " + !!(g && g.running) + " (" + (g && g.status) + "); shortcut " + (sc ? "ON (completion by the emulator)" : "off")];
