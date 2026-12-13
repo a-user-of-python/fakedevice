@@ -2143,3 +2143,36 @@ shader, tiler input, fragment shader with varyings), the way capture 4 held ever
 Checks: build_site OK, verify_site 20/20, agx_usc/agx_draw/agx_raster/agx_shortcut/agx_status tests pass.
 NOT checked: the new shell running on a booted phone (needs the user's IPSW boot), whether MTLCompilerService compiles tri_src,
 and what `gputest tri` sends the GPU. That is the user's capture 5.
+
+## r140: vertex (TA) jobs and triangles drawn by the emulated GPU (from capture 5)
+
+Configuration: web page (docs/index.html), fast engine, IPSW boot, "GPU drawing" box on; offline runs of the user's capture 5
+(`gpucapture tri`, not committed: guest memory) with tools/agx_job_run.cjs.
+
+Hypothesis: the TA record's VDM control stream, its PPP blocks and the vertex / fragment pipelines hold everything needed to shade
+`gputest tri`'s three vertices and draw the triangle in the 3D job, with the job's own compiled shaders.
+
+Found in capture 5 (byte checks, details in build/agx_ta.js header):
+- Record +0x04 is the GPU context index (context table at PA 0x913000000): ctx1 = another app's full-screen 900x1792 frame on
+  pipe 0, ctx2 = gputest tri on pipe 2. TA record +0x40 tiler buffer = 3D record +0x38, which pairs the two jobs.
+- TA record +0x88 = VDM stream (state 0x4000000e with the vertex pipeline, PPP updates, draw 0x61c00600 = triangle list, 3
+  vertices, 1 instance, end), +0xc8 = USC base. PPP blocks hold the fragment pipeline and the viewport (32, 32, 32, -32, 0, 1).
+- Pipeline shader words: tag 0x2f (vertex) as well as 0x1f, low 6 offset bits are flags; terminator tag 0x01 carries the
+  preshader in a 16-bit field inside the shader's 64 KB window (cap 5 clear: +0x28440 / +0x28480).
+- Vertex shader: vertex id r5l, instance r6; st_var writes slot 0..3 clip position, 4..7 colour. Run on 3 lanes it gives exactly
+  the Metal source's vertices and colours.
+
+Changes:
+- build/agx_ta.js (new): parseVdm + runVertexJob (vertex shader per 32-lane batch, viewport, triangles to the 3D job).
+- build/agx_usc.js: st_var through a vary hook. build/agx_job.js: parsePipeline fixes above; setupTriangle (edge functions,
+  top-left rule, perspective-correct planes) and per-tile triangle rasterisation running the fragment shader (iter/iterproj on
+  cf0..), between background and end-of-tile.
+- build/agx_draw.js: polls vertex channels too, runs TA jobs, keeps their triangles by context+tiler buffer, hands them to the
+  matching 3D job; pages chosen by the record's context. build_site loads agx_ta.js.
+- tools/agx_job_run.cjs: picks frag/TA jobs and pages per context. tools/agx_ta_test.cjs: our own VDM stream, vertex and fragment
+  programs (agx_isa.encode) on a made-up machine; checks coverage 512 px and interpolated colours.
+
+Checks: capture 5 offline: TA 1 draw, 3 vertices, 1 triangle; 3D 64x64, fragment 62 groups / 512 pixels, red/green/blue corners
+over the clear. Capture 4 --expect 0,0.5,1,1 PASS. build_site OK, verify_site 20/20, agx_isa/usc/draw/ta/raster/shortcut/status pass.
+NOT checked: the live in-browser run (needs the user's boot: `gputest tri` then `gpudraw`), varying binding decode (cf k = slot
+3+k is inferred), cull mode (both windings drawn), clipping, indexed draws, primitives other than triangle lists.
