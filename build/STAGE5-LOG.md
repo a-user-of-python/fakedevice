@@ -2001,3 +2001,20 @@ because this host has no rootfs DMG or SEP image.
   no rootfs, so k1e9.snap panics with "waitForAccelerator timed out" with the switch on or off (same as the SC=0 run).
 - Still missing for a visible screen: nothing draws pixels (no command processor), and the display's swap registers are not mapped
   to the page screen.
+
+## r134: back to the real GPU path; `gpucapture` saves what gputest sends the GPU (Claude, 2026-12-13)
+- Owner (2026-12-13): SpringBoard must be drawn by the GPU, not the r133 shortcut. The shortcut stays as a page switch; the owner was
+  told to untick it. Plan: (1) capture the TA/3D job of `gputest clear` from a real IPSW boot, (2) write the command-stream front end
+  that turns it into build/agx_raster.js / agx_usc.js calls (S4-S6 of AGX-HW.md), (3) draw the clear colour, (4) the completion the
+  hardware would raise, (5) display swap registers -> page screen.
+- build/gpu_capture.js (page backdoor `gpucapture`, saves fakedevice-gpu-capture.txt; read back with tools/gpu_capture_read.py):
+  from krnl11# types `gputest clear`, runs to "gt: commit", watches the 12 pipe channels until the TA and 3D ring entries are consumed,
+  then dumps read-only: coprocessor TTBR0/TTBR1/TCR/SCTLR/MAIR, S and every channel's state and ring, each consumed command struct,
+  the r126 job structures and stamp objects, two levels of pointers into the shared region (0xffffffa0...; the firmware's own code
+  and data are not followed), and GPU user-context addresses found there, translated through every candidate page-table root
+  (16 KB granule, 39/40/48-bit; the firmware's TTBR1 tree is excluded as a root) and dumped 16 KB per page, up to 3 roots, 6 MB cap.
+  Nothing is written to guest memory.
+- Checked here (runs/k1e9.snap + 2.5e9, no rootfs, so S = 0 and the shared region is unmapped): the page-table walker matches the
+  core's own walk of the firmware tables (TTBR1 0x912004000, TCR 0x40198080 = 39-bit, 16 KB) at 4/4 addresses; without the TTBR1-tree
+  exclusion an L3 table of the firmware posed as a root (43/50 false hits), now excluded; block dump/readback round-trips;
+  verify_site 20/20. NOT checked: a capture with a real job (needs the owner's IPSW run).

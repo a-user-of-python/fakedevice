@@ -2,7 +2,7 @@
 // (one <script>, the page's first). Run after any core change; keeps the site and the repo core identical.
 import { readFileSync, writeFileSync } from 'fs';
 const page = new URL('../docs/index.html', import.meta.url);
-const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js', 'gpu_probe.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
+const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js', 'gpu_probe.js', 'gpu_capture.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
 if (src.some(s => s.includes('</script'))) throw new Error('script body contains </script');
 // Node-style modules the page's require shim can serve (browser_shims.js): the GPU firmware core and its hardware model.
 const mods = ['coproc.js', 'agx_hw.js', 'agx_shortcut.js'].map(f => [f, readFileSync(new URL('./' + f, import.meta.url), 'utf8')]);
