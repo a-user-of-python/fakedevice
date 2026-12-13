@@ -108,12 +108,12 @@ async function gpuCaptureRun(m, o, st) {
     hooked = [];
   };
   log('register trace on ' + hooked.length + ' GPU-side device(s): ' + hooked.map(function (h) { return (h[0].name || '?') + '@' + hx(h[0].base); }).join(' '));
-  if (!o.skipGputest && u().indexOf('gt: commit') < 0) {
+  if (!o.skipGputest && u().lastIndexOf('gt: commit') <= u().lastIndexOf('krnl11#')) {   // r139: a commit from an earlier gputest run (before the latest prompt) doesn't count
     if (u().indexOf('krnl11#') < 0) { log('STOP: no krnl11# shell prompt yet. Let the boot reach the shell first.'); if (scWas !== undefined) g.shortcut.on = scWas; return lines.join('\n'); }
     var cmd = o.cmd || 'gputest clear', u0 = u().length;
     log('typing `' + cmd + '` and running to "gt: commit"');
     m.queueUartRx(cmd + '\n');
-    await runFor(Number(o.commitMax || 2e10), function () { var t = u().slice(u0); return t.indexOf('gt: commit') >= 0 || t.indexOf('panic(') >= 0; });
+    await runFor(Number(o.commitMax || 2e10), function () { var t = u().slice(u0); return t.indexOf('gt: commit') >= 0 || t.indexOf('panic(') >= 0 || t.indexOf('krnl11#') >= 0; });   // r139: the prompt coming back means gputest exited early
     log('gputest output: ' + JSON.stringify(u().slice(u0).slice(-600)));
     if (u().slice(u0).indexOf('gt: commit') < 0) { log('STOP: gputest did not reach "gt: commit" (icount ' + m.icount + ', status ' + m.status + ')'); if (scWas !== undefined) g.shortcut.on = scWas; return lines.join('\n'); }
   }
