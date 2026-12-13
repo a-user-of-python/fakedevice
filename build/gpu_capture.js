@@ -138,7 +138,7 @@ async function gpuCapture(m, o) {
     log('page-table walker self-check on the firmware tables: ' + okW + '/4 match' + (badW.length ? ' (' + badW.join('; ') + ')' : ''));
   }
   // ---- dump ----
-  var maxBytes = Number(o.maxBytes || 6 * 1024 * 1024), total = 0, blocks = [], dumpedPa = {};
+  var maxBytes = Number(o.maxBytes || 12 * 1024 * 1024), total = 0, blocks = [], dumpedPa = {};
   var emit = function (tag, va, p, buf) {
     total += buf.length;
     log('BLOCK ' + tag + ' va=' + hx(va) + ' pa=' + hx(p) + ' len=0x' + buf.length.toString(16));
@@ -213,7 +213,9 @@ async function gpuCapture(m, o) {
       if (((a - 0x800000000n) / BigInt(CH)) % 256n === 0n) await pause();
     }
     log('context-table search: ' + hits.length + ' word(s) point at the firmware root ' + hx(tb) + ' (' + Math.round((Date.now() - t0s) / 1000) + ' s): ' + hits.slice(0, 16).map(hx).join(' '));
-    hits.slice(0, 8).forEach(function (h) {
+    // the firmware's carveout (0x91xxxxxxx, next to its tables) first: capture 2 found the likely table at 0x913000008, hit 12 of 12
+    hits.sort(function (x, y) { var hx2 = x >= 0x910000000n, hy = y >= 0x910000000n; return hx2 === hy ? (x < y ? -1 : 1) : (hx2 ? -1 : 1); });
+    hits.slice(0, 16).forEach(function (h) {
       var pg = h & ~0x3fffn; if (dumpedPa[pg.toString(16)]) return; dumpedPa[pg.toString(16)] = 1;
       var buf = bytesAt(pg, 0x4000); emit('ttbat? (hit pa ' + hx(h) + ')', 0n, pg, buf);
       u64s(buf).forEach(function (v) { var r = v & 0x0000ffffffffc000n; if (isDramPa(r)) rootCands[r] = (rootCands[r] || 0) + 1; });
@@ -251,6 +253,20 @@ async function gpuCapture(m, o) {
       if (dumpedPa[p.toString(16)]) return; dumpedPa[p.toString(16)] = 1;
       emit('gpu root ' + hx(root) + ' (ref ' + gpuVas[v] + ')', pg, p, bytesAt(p, 0x4000)); n++;
     });
+    for (var round = 1; round <= 2 && total < maxBytes; round++) {   // GPU addresses inside the GPU pages (control streams -> shaders, descriptors, targets)
+      var more = {}, m2 = 0;
+      blocks.filter(function (bl) { return bl.tag.indexOf('gpu ') === 0 && !bl.chased; }).forEach(function (bl) {
+        bl.chased = true;
+        u64s(bl.buf).forEach(function (v, i) { if (isGpuVa(v) && !done[v & ~0x3fffn] && !more[v & ~0x3fffn]) more[v & ~0x3fffn] = bl.tag.split(' (')[0] + ' ' + hx(bl.va) + '+0x' + (i * 8).toString(16); });
+      });
+      Object.keys(more).slice(0, 300).forEach(function (k) {
+        if (total >= maxBytes) return;
+        var pg = BigInt(k); done[pg] = 1; var p = walk(root, pg); if (p === null) return;
+        if (dumpedPa[p.toString(16)]) return; dumpedPa[p.toString(16)] = 1;
+        emit('gpu root ' + hx(root) + ' chase' + round + ' (ref ' + more[k] + ')', pg, p, bytesAt(p, 0x4000)); m2++;
+      });
+      log('gpu chase round ' + round + ' through root ' + hx(root) + ': ' + m2 + ' pages');
+    }
     log('gpu pages dumped through root ' + hx(root) + ': ' + n);
   });
   if (!ranked.length) log('no GPU page-table root resolved any candidate; the GPU-side buffers are not in this capture');

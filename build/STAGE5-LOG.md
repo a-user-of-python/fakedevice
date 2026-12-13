@@ -2036,3 +2036,14 @@ because this host has no rootfs DMG or SEP image.
   after; searches DRAM 0x800000000-0x940000000 for words pointing at the firmware's root table (the GPU context table holds
   {TTBR0, TTBR1} per context, the firmware's own entry carrying TTBR1 0x912004000) and offers the words around each hit as roots.
   Checked on runs/k1e9.snap (+2.5e9): search 2 s, 7 hits (no GPU user contexts exist there), walker self-check 4/4, verify_site 20/20.
+
+## r136: second gpucapture (capture v2) and capture v3 (Claude, 2026-12-13)
+- Configuration: live site at r135 (51f1fd4), same browser and IPSW files; shortcut switched off by the capture. gputest clear: commit at
+  ic 18,115,186,836, "gt: wait". Capture 215 s, 66 blocks, 220 KB.
+- This time the 3D command was dumped: pipe 2 frag 0xffffffa003360000, stamps 0xffffffa0000f8000/f8060, stamp +0x60/+0x68 ->
+  0xffffffa003198080 and 0xffffffa003071200 (0x900-byte 3D record). The record names GPU buffers 0x15_00298000, 0x15_000c8000,
+  0x15_001d0000, 0x15_00160000, 0x15_00000500, the values 64/64 (+0x2b0, gputest's 64x64 texture) and 1024.0 floats.
+- Context-table search: 12 DRAM words point at the firmware root 0x912004000; the last, 0x913000008 (in the firmware carveout, next to
+  its page tables, offset 8 = TTBR1 of context 0 in a {TTBR0, TTBR1} table), was not dumped because v2 dumped only the first 8 hits.
+- v3: carveout hits first, up to 16 dumped; two rounds of GPU-side pointer chasing through the chosen root(s) (control streams ->
+  shaders, descriptors, render target); size cap 12 MB. Checked: k1e9 run unchanged, verify_site 20/20.
