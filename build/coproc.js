@@ -160,7 +160,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   let lastExc = 0;
   g.step = n => {
     if (!g.running) return 'idle';
-    const st = m.runCoproc(n, c => {
+    let st = m.runCoproc(n, c => {
       g.icount = c.icount; g.pc = c.pc;
       const ex = c.exceptions;
       if (ex !== lastExc) {
@@ -173,6 +173,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
       if (timer.on) { timer.ctl = Number(c.sysregs.get('3,3,14,2,1') || 0n); timer.tval = Number((c.sysregs.get('3,3,14,2,0') || 0n) & 0x7fffffffn); timer.vt = Number(c.icount) + Number(c.exports.krnl_get_state(7)); }
     });
     timerPoll();
+    if (st === 'halted' && g.onBp && g.onBp()) st = g.status = 'ready';   // a debug breakpoint (build/agx_shortcut.js), not a stop
     g.slices++; g.status = st; trace.wfis = m.coproc.wfis || 0;
     if (st === 'halted' || st === 'trap' || st === 'undefined') { g.running = false; log('gfx coproc: stopped (' + st + ') at pc 0x' + (g.pc || 0n).toString(16)); }
     return st;
@@ -217,6 +218,10 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     snapshot: () => ({ g: Object.fromEntries(GK.map(k => [k, g[k]])), timer: { ...timer }, lastExc, wfis: m.coproc.wfis || 0, mbox: g.mbox ? g.mbox.snapshot() : null }),
     restore: s => { for (const k of GK) g[k] = s.g[k]; if (s.timer) Object.assign(timer, s.timer, { on: timer.on }); lastExc = s.lastExc; m.coproc.wfis = s.wfis; if (s.mbox && g.mbox) g.mbox.restore(s.mbox); } });
   if (opts.gfxStartNow || ENV.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
+  // r133: TEMPORARY shortcut (the emulator finishes GPU jobs, nothing is GPU-drawn). Page switch "GPU shortcut" (opts.gpuShortcut), or GFX_SHORTCUT=1.
+  if (opts.gpuShortcut !== undefined ? opts.gpuShortcut : (cfg.shortcut || ENV.GFX_SHORTCUT === '1')) {
+    if (g.mbox) g.shortcut = require('./agx_shortcut.js').attachShortcut(m, g, { log }); else log('gpu shortcut: needs the real mailbox (gfxMbox); off');
+  }
   if (cfg.cp || ENV.GFX_CP === '1') g.cp = require('./agx_cp.js').attachCp(m, g, { log, runJob: opts.runJob });   // r128: command-processor stand-in + runJob hook
   return g;
 }
@@ -312,7 +317,10 @@ function wireMailbox(m, asc, pack, g, aic, log) {
   log('gfx coproc: real ASC mailbox wired (AP ctrl 0x' + A2I_CTRL.toString(16) + '/0x' + I2A_CTRL.toString(16) + ', IOP at 0x' + base.toString(16) + ')');
   const fifo = f => ({ q: f.q.map(e => e.slice()), lo: f.lo, en: f.en, ovf: f.ovf });
   const unfifo = (f, s) => { f.q = s.q.map(e => e.slice()); f.lo = s.lo; f.en = s.en; f.ovf = s.ovf; };
-  return Object.assign(st, { a2i, i2a, getMask: () => mask,
+  // Firmware-to-AP message from JS (build/agx_shortcut.js): queued whole, so a send the firmware has half written (lo at +0x820) is not touched.
+  const sendToAp = (payload, ep) => { if (i2a.q.length >= DEPTH) return false; i2a.q.push([BigInt(payload), BigInt(ep)]); L('i2a-js', BigInt(payload).toString(16), BigInt(ep).toString(16));
+    st.pushed.push(['i2a', BigInt(ep)]); st.nPushed++; update(); return true; };
+  return Object.assign(st, { a2i, i2a, sendToAp, getMask: () => mask,
     snapshot: () => ({ a2i: fifo(a2i), i2a: fifo(i2a), mask, a2iCount: st.a2iCount, i2aCount: st.i2aCount }),
     restore: s => { unfifo(a2i, s.a2i); unfifo(i2a, s.i2a); mask = s.mask; st.a2iCount = s.a2iCount; st.i2aCount = s.i2aCount; update(); } });
 }

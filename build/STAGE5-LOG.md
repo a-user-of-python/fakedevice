@@ -1972,3 +1972,32 @@ because this host has no rootfs DMG or SEP image.
   UART shows "panic(" (PANIC line, panic text kept in the case's UART excerpt) and ends that case early; the page clears a panic that first
   appeared during gpuprobe and says so in the backdoor. Checked with an injected fake panic line on runs/k1e9.snap. Run 2 will show which
   case panics, with the firmware's mailbox traffic in that case.
+
+## r133: TEMPORARY GPU shortcut, jobs finished by the emulator, NOT GPU-drawn (Claude, 2026-12-13)
+- Why: probe runs 1-2 (r131/r132) found no hardware signal that makes the firmware retire a GPU job. The owner chose (2026-12-12)
+  a temporary, labelled shortcut so backboardd/SpringBoard can get past their GPU waits while the real command processor is missing.
+  Nothing produced by this path is GPU-drawn. With the switch off the emulator behaves exactly as before (real-GPU path intact).
+- Decoded completion path (static, this kernelcache + armfw_g12p):
+  - Kernel: AGXFirmware::drainFirmwareEventRing (0xfffffff009324fe4) reads a firmware-to-AP ring: state at [this+1144] (+0 AP read,
+    +16 fw write, wrap 0xff), 56-byte entries at [this+1176], +0 = type 0..9 (jump table 0xfffffff009325444). Type 1 (Flag) calls
+    0xfffffff009312b88 with a 128-bit mask at entry+4/+12; each set bit signals event slot N (0xfffffff0092ddc20), then 0x92de36c
+    compares each stamp with its expected value.
+  - Firmware: completion F at 0xffffff800000c698 walks a context list (head +0, tail +8, force +16). A context is done when
+    [ctx+12]==[ctx+8], forced, or a counter at +20/+24/+28 reaches +16. Done: unlink (next +148, back +156), clear +144, then for
+    three groups (mask/records at +36/+40, +72/+76, +108/+112, up to 4 records {+0 stamp ptr, +16 value, +20 slot}) write value to
+    the stamp, set the slot bit, clear record and mask; post a type 1 entry (0xcb40) and send 0x42000000000000 on ep 0x20.
+    Contexts are queued by the insert function 0xffffff800000cc88 (list x0, ctx x1; sets +144 = 1). F's callers (0x8100, 0xdd70,
+    0x162d4) are the per-pipe "job done" paths that the missing GPU would trigger.
+- Shortcut (build/agx_shortcut.js; coproc.js hook; page checkbox "GPU shortcut", on by default; GFX_SHORTCUT=1 in node):
+  a debug breakpoint on the firmware's insert function records each queued context. Once the firmware sits in WFI and the AP has run
+  3e6 instructions since the last insert, the emulator does F's work itself for every queued context (stamps, unlink, one type 1
+  event, mailbox 0x42 on ep 0x20) and logs "gpu shortcut: finished N GPU job(s) without running them (NOT GPU-drawn)".
+  No kernel code or kernel data structure is patched; the writes are the ones the firmware itself makes on completion. Not done:
+  the firmware's own per-pipe counters/ring bookkeeping (F's callers), so later jobs may stall; the run report will show it.
+  Backdoor `gpushortcut` saves fakedevice-shortcut-report.txt (counters, history, serial tail).
+- Checked here: tools/agx_shortcut_test.cjs 8/8 (stamps, cleared records/masks, unlink, event mask 0x8/0x100/0/0x2, write index,
+  mailbox 0x42 ep 0x20, counters, idempotent); verify_site.mjs 20 passed; breakpoint step-over on the real firmware from
+  runs/k1e9.snap (12 hits, firmware stays running, wfi). NOT checked here: a real job reaching the insert function. This host has
+  no rootfs, so k1e9.snap panics with "waitForAccelerator timed out" with the switch on or off (same as the SC=0 run).
+- Still missing for a visible screen: nothing draws pixels (no command processor), and the display's swap registers are not mapped
+  to the page screen.

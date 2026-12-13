@@ -575,6 +575,11 @@ every push, check `git ls-files` and scan the tree (§4 rule 2).
    past the inflate stall (Phase I) — the environment answer
    the kernel caller waits on is modelled, or the stall stands
    as a reported blocker.**
+   **Labelled exception (owner, 2026-12-12):** the GPU shortcut
+   (build/agx_shortcut.js, r133) finishes queued GPU jobs in the
+   emulator without running them. It is NOT GPU-drawn, is a page
+   checkbox (on by default), and must be removed once the command
+   processor is real. Never present its output as rendering.
 3. **Never put the user's real name in anything public** —
    repos, docs, file contents, commits. Scan (tree + the file
    you are about to push) before EVERY push. Muse-side commits

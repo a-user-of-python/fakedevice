@@ -342,6 +342,7 @@
     <button id="selftest" class="secondary">CPU self-test</button>
     <label class="small"><input type="checkbox" id="fastbox" checked> Fast engine (WebAssembly)</label>
     <label class="small"><input type="checkbox" id="jitbox" checked> JIT (JavaScript engine only)</label>
+    <label class="small" title="Temporary: the emulator marks GPU jobs as finished without running them, so apps that wait on the GPU can go on. Nothing on screen is drawn by the GPU while this is on. Takes effect at the next boot."><input type="checkbox" id="gpushortcutbox" checked> GPU shortcut (jobs finished by the emulator, not GPU-drawn)</label>
     <span class="small">Self-test runs a tiny built-in ARM64 program — no files needed.</span>
   </div>
   <div class="row">
@@ -6127,7 +6128,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   let lastExc = 0;
   g.step = n => {
     if (!g.running) return 'idle';
-    const st = m.runCoproc(n, c => {
+    let st = m.runCoproc(n, c => {
       g.icount = c.icount; g.pc = c.pc;
       const ex = c.exceptions;
       if (ex !== lastExc) {
@@ -6140,6 +6141,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
       if (timer.on) { timer.ctl = Number(c.sysregs.get('3,3,14,2,1') || 0n); timer.tval = Number((c.sysregs.get('3,3,14,2,0') || 0n) & 0x7fffffffn); timer.vt = Number(c.icount) + Number(c.exports.krnl_get_state(7)); }
     });
     timerPoll();
+    if (st === 'halted' && g.onBp && g.onBp()) st = g.status = 'ready';   // a debug breakpoint (build/agx_shortcut.js), not a stop
     g.slices++; g.status = st; trace.wfis = m.coproc.wfis || 0;
     if (st === 'halted' || st === 'trap' || st === 'undefined') { g.running = false; log('gfx coproc: stopped (' + st + ') at pc 0x' + (g.pc || 0n).toString(16)); }
     return st;
@@ -6184,6 +6186,10 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     snapshot: () => ({ g: Object.fromEntries(GK.map(k => [k, g[k]])), timer: { ...timer }, lastExc, wfis: m.coproc.wfis || 0, mbox: g.mbox ? g.mbox.snapshot() : null }),
     restore: s => { for (const k of GK) g[k] = s.g[k]; if (s.timer) Object.assign(timer, s.timer, { on: timer.on }); lastExc = s.lastExc; m.coproc.wfis = s.wfis; if (s.mbox && g.mbox) g.mbox.restore(s.mbox); } });
   if (opts.gfxStartNow || ENV.GFX_START === '1') start();    // debug: start without waiting for the AP's RUN write
+  // r133: TEMPORARY shortcut (the emulator finishes GPU jobs, nothing is GPU-drawn). Page switch "GPU shortcut" (opts.gpuShortcut), or GFX_SHORTCUT=1.
+  if (opts.gpuShortcut !== undefined ? opts.gpuShortcut : (cfg.shortcut || ENV.GFX_SHORTCUT === '1')) {
+    if (g.mbox) g.shortcut = require('./agx_shortcut.js').attachShortcut(m, g, { log }); else log('gpu shortcut: needs the real mailbox (gfxMbox); off');
+  }
   if (cfg.cp || ENV.GFX_CP === '1') g.cp = require('./agx_cp.js').attachCp(m, g, { log, runJob: opts.runJob });   // r128: command-processor stand-in + runJob hook
   return g;
 }
@@ -6279,7 +6285,10 @@ function wireMailbox(m, asc, pack, g, aic, log) {
   log('gfx coproc: real ASC mailbox wired (AP ctrl 0x' + A2I_CTRL.toString(16) + '/0x' + I2A_CTRL.toString(16) + ', IOP at 0x' + base.toString(16) + ')');
   const fifo = f => ({ q: f.q.map(e => e.slice()), lo: f.lo, en: f.en, ovf: f.ovf });
   const unfifo = (f, s) => { f.q = s.q.map(e => e.slice()); f.lo = s.lo; f.en = s.en; f.ovf = s.ovf; };
-  return Object.assign(st, { a2i, i2a, getMask: () => mask,
+  // Firmware-to-AP message from JS (build/agx_shortcut.js): queued whole, so a send the firmware has half written (lo at +0x820) is not touched.
+  const sendToAp = (payload, ep) => { if (i2a.q.length >= DEPTH) return false; i2a.q.push([BigInt(payload), BigInt(ep)]); L('i2a-js', BigInt(payload).toString(16), BigInt(ep).toString(16));
+    st.pushed.push(['i2a', BigInt(ep)]); st.nPushed++; update(); return true; };
+  return Object.assign(st, { a2i, i2a, sendToAp, getMask: () => mask,
     snapshot: () => ({ a2i: fifo(a2i), i2a: fifo(i2a), mask, a2iCount: st.a2iCount, i2aCount: st.i2aCount }),
     restore: s => { unfifo(a2i, s.a2i); unfifo(i2a, s.i2a); mask = s.mask; st.a2iCount = s.a2iCount; st.i2aCount = s.i2aCount; update(); } });
 }
@@ -6485,6 +6494,115 @@ function attachAgxHw(m, pack, log = () => {}) {
 }
 
 module.exports = { attachAgxHw, Block, AscLocal, MboxEmpty, SgxId, Sgx, SUB_STATUS };
+
+} },
+"./agx_shortcut.js": { fn: function (module, exports) {
+'use strict';
+// TEMPORARY SHORTCUT, NOT GPU-DRAWN (STAGE5-LOG r133). The emulator finishes GPU jobs itself so the kernel's Metal clients
+// (backboardd, SpringBoard) can go on. No GPU work runs: no pixel is drawn by the GPU pipeline. The real-GPU path is untouched;
+// turn this off (page switch "GPU shortcut", or GFX_SHORTCUT=0) to get it back.
+//
+// What the firmware does on a real completion (static reading of armfw_g12p, fw function 0xffffff800000c698):
+//  - every submitted job hangs a "completion context" on a list. fw 0xcc88 (list x0, ctx x1) inserts it (sorted by ctx+0,
+//    ctx+144 = 1 while listed, next ctx+148, back-link ctx+156 = address of the pointer that points at ctx).
+//  - a context holds three groups of up to 4 event records: pending mask at +36/+72/+108, record pointers at +40/+76/+112.
+//    A record is {+0 stamp pointer (fw VA), +16 u32 value, +20 u32 event slot (0..127)}.
+//  - when the GPU finishes, the firmware writes value -> *stamp for every pending record, sets bit `slot` in a 128-bit mask,
+//    clears the record pointers and masks, unlinks the context, then posts a type 1 entry {+0 = 1, +4 = mask words 0-1,
+//    +12 = mask words 2-3} into the event ring (state S+0xd0: +0 AP read index, +16 write index, 256 entries; ring S+0xd8,
+//    56-byte entries; S = *(fw va 0xb2660)) and sends 0x42000000000000 on endpoint 0x20.
+//  - kernel side: AGXFirmware::drainFirmwareEventRing (0xfffffff009324fe4) type 1 -> 0xfffffff009312b88 signals each slot;
+//    the waiter compares its stamp with the value it expects.
+// This module does the same steps from JS: a coprocessor breakpoint on 0xcc88 records the lists; once the firmware has idled
+// for `quietAp` AP instructions with contexts still listed (on silicon the GPU would have finished by then), it completes them.
+const FF = (1n << 64n) - 1n;
+const INSERT_PC = 0xffffff800000cc88n, S_ADDR = 0xffffff80000b2660n;
+const GROUPS = [[36n, 40n], [72n, 76n], [108n, 112n]];
+function attachShortcut(m, g, opts = {}) {
+  const log = opts.log || (() => {});
+  const ENV = (typeof process !== 'undefined' && process.env) || {};
+  const insertPc = BigInt(opts.insertPc || ENV.GFX_SHORTCUT_PC || INSERT_PC);   // override: tests only
+  const quietAp = Number(opts.quietAp || ENV.GFX_SHORTCUT_QUIET || 3e6);
+  const st = { on: true, label: 'GPU shortcut: jobs finished by the emulator, NOT GPU-drawn', inserts: 0, jobs: 0, records: 0, events: 0,
+    lists: [], lastInsert: 0, needArm: true, history: [] };
+  const H = s => { st.history.push(s); if (st.history.length > 200) st.history.shift(); log(s); };
+  const pa = va => { let o = null; m.runCoproc(0, c => { const p = BigInt.asUintN(64, BigInt(c.exports.krnl_debug_va2pa(BigInt.asUintN(64, va)))); if (p !== FF) o = p; }); return o; };
+  const rd = (va, n = 8) => { const p = pa(va); return p === null ? null : BigInt(m.readPhys(p, n)); };
+  const wr = (va, v, n = 8) => { const p = pa(va); if (p === null) return false; m.writePhys(p, BigInt.asUintN(n * 8, BigInt(v)), n); return true; };
+  const hex = v => '0x' + BigInt.asUintN(64, BigInt(v)).toString(16);
+  const arm = () => { m.runCoproc(0, c => c.exports.krnl_set_bp(insertPc)); st.needArm = false; };
+  // Called by coproc.js g.step when the core stops 'halted': true if it was our breakpoint (the step goes on).
+  g.onBp = () => {
+    let hit = false, list = 0n, ctx = 0n;
+    m.runCoproc(0, c => { if (c.exports.krnl_bp_hit()) { hit = true; list = BigInt.asUintN(64, BigInt(c.exports.krnl_get_x(0))); ctx = BigInt.asUintN(64, BigInt(c.exports.krnl_get_x(1))); c.exports.krnl_set_bp(0n); c.exports.krnl_set_status(0); } });
+    if (!hit) return false;
+    st.inserts++; st.lastInsert = m.icount;
+    if (!st.lists.includes(list)) { st.lists.push(list); if (st.lists.length > 16) st.lists.shift(); }
+    if (st.inserts <= 20) H('gpu shortcut: job context ' + hex(ctx) + ' queued on list ' + hex(list) + ' (AP icount ' + m.icount + ')');
+    m.runCoproc(1, () => {});                                   // step over the breakpoint, then re-arm it
+    arm();
+    return true;
+  };
+  function postFlag(mask) {
+    const S = rd(S_ADDR); if (!S) return 'no S';
+    const sp = rd(S + 0xd0n), ring = rd(S + 0xd8n); if (!sp || !ring) return 'no event ring';
+    const w = Number(rd(sp + 16n, 4)), r = Number(rd(sp, 4)), nw = (w + 1) & 0xff;
+    if (nw === r) return 'event ring full';
+    const e = ring + BigInt(w * 56);
+    for (let k = 0n; k < 56n; k += 8n) wr(e + k, 0n);
+    wr(e, 1n, 4); for (let i = 0; i < 4; i++) wr(e + 4n + BigInt(4 * i), mask[i], 4);
+    wr(sp + 16n, BigInt(nw), 4);
+    if (!g.mbox || !g.mbox.sendToAp) return 'no mailbox';
+    if (!g.mbox.sendToAp(0x42000000000000n, 0x20n)) return 'mailbox full';
+    st.events++; return 'ok';
+  }
+  function finish() {
+    const mask = [0n, 0n, 0n, 0n], slots = []; let jobs = 0, recs = 0;
+    for (const list of st.lists) {
+      let ctx = rd(list), n = 0;
+      while (ctx && n++ < 64) {
+        const next = rd(ctx + 148n) || 0n;
+        if (rd(ctx + 144n, 4) === 1n) {
+          for (const [mo, ao] of GROUPS) {
+            let bits = Number(rd(ctx + mo, 4) || 0n);
+            for (let i = 0; bits && i < 4; i++, bits >>= 1) {
+              if (!(bits & 1)) continue;
+              const rec = rd(ctx + ao + BigInt(8 * i)); if (!rec) continue;
+              const stamp = rd(rec), val = rd(rec + 16n, 4), slot = Number(rd(rec + 20n, 4));
+              if (stamp === null || val === null || !(slot >= 0 && slot < 128)) { H('gpu shortcut: odd record ' + hex(rec) + ' in context ' + hex(ctx)); continue; }
+              wr(stamp, val, 4); mask[slot >> 5] |= 1n << BigInt(slot & 31); slots.push(slot);
+              wr(ctx + ao + BigInt(8 * i), 0n); recs++;
+            }
+            wr(ctx + mo, 0n, 4);
+          }
+          const back = rd(ctx + 156n);                           // unlink, as the firmware does (0xc7e8..0xc810)
+          if (next) wr(next + 156n, back || 0n); else wr(list + 8n, back || 0n);
+          if (back) wr(back, next);
+          wr(ctx + 144n, 0n, 4); jobs++;
+        }
+        ctx = next;
+      }
+    }
+    if (!jobs) return;
+    st.jobs += jobs; st.records += recs;
+    const r = recs ? postFlag(mask) : 'no records';
+    H('gpu shortcut: finished ' + jobs + ' GPU job(s) without running them (NOT GPU-drawn): ' + recs + ' completion value(s) written, event slots [' + slots.join(',') + '], signal ' + r);
+  }
+  const run0 = m.run.bind(m);
+  m.run = max => {
+    const s = run0(max);
+    if (st.on && g.running) {
+      if (st.needArm) arm();
+      if (st.lists.length && g.status === 'wfi' && m.icount - st.lastInsert >= quietAp) { st.lastInsert = m.icount; finish(); }
+    }
+    return s;
+  };
+  (m.snapExtras = m.snapExtras || []).push({ name: 'gpuShortcut', snapshot: () => ({ lists: st.lists.map(String), lastInsert: st.lastInsert }),
+    restore: s => { st.lists = (s.lists || []).map(BigInt); st.lastInsert = s.lastInsert || 0; st.needArm = true; } });
+  H('gpu shortcut: ON. ' + st.label + '.');
+  return st;
+}
+module.exports = { attachShortcut, INSERT_PC };
 
 } }
 };
@@ -7505,7 +7623,7 @@ function startKernel(bytes) {
     fbStart();
     // The emulated hardware (interrupt controller, power manager, storage processor, NVMe, AES, SMC, SEP) — the
     // same device models the Node harness attaches. No root filesystem image is hosted, so the disk reads zeros.
-    machine.dev = attachDevices(machine, loadedPack || BUILTIN_PACK, function (s) { logEl.textContent += "[dev] " + s + "\n"; logEvent("dev", s); }, Object.assign(ipswDisk ? { image: null, disk: ipswDisk } : { image: null }, ipswGfxFw ? { gfxFirmware: ipswGfxFw, gfxMbox: true } : {}));
+    machine.dev = attachDevices(machine, loadedPack || BUILTIN_PACK, function (s) { logEl.textContent += "[dev] " + s + "\n"; logEvent("dev", s); }, Object.assign(ipswDisk ? { image: null, disk: ipswDisk } : { image: null }, ipswGfxFw ? { gfxFirmware: ipswGfxFw, gfxMbox: true, gpuShortcut: !!(document.getElementById('gpushortcutbox') || {}).checked } : {}));
     logEvent("stage", "Devices attached (" + (machine.devices || []).length + " models)", true);
     if (useLogo && machine.dev && machine.dev.display) { machine.dev.display.putFrame(IBootIm.renderBootLogo(bootLogo, machine.dev.display.fb)); logEvent("stage", "Boot logo drawn into the framebuffer (iBoot's role), graphics mode", true); }
   } catch (e) { bd("boot failed: " + e.message); logEvent("stop", "Boot failed: " + e.message, true); return; }
@@ -7592,7 +7710,8 @@ function bdCommand(raw) {
          "patch <addr> <word> — overwrite one 4-byte instruction (hex, e.g. d503201f = nop)\n" +
          "uartin <text> — type text into the fake phone's serial port\n" +
          "gpuprobe [+delta] [aprun] — from the krnl11# shell: gputest clear, then the GPU completion probe (IPSW boot, fast engine)\n" +
-         "gpureport — save the last gpuprobe report as a text file");
+         "gpureport — save the last gpuprobe report as a text file\n" +
+         "gpushortcut — what the GPU shortcut did (jobs it finished, not GPU-drawn), saved with the serial log as a text file");
       return;
     }
     if (!needMachine()) return;
@@ -7673,6 +7792,7 @@ function bdCommand(raw) {
     }
     else if (cmd === "gpuprobe") { startGpuProbe(parts[1], parts[2]); }
     else if (cmd === "gpureport") { saveGpuReport(); }
+    else if (cmd === "gpushortcut") { saveShortcutReport(); }
     else if (cmd === "uartin") {
       machine.queueUartRx(line.slice(7) + "\n");
       bd("queued serial input: " + line.slice(7));
@@ -7681,6 +7801,23 @@ function bdCommand(raw) {
   } catch (e) { bd("error: " + e.message); }
 }
 
+function saveShortcutReport() {
+  var g = machine && machine.dev && machine.dev.gfxCpu, sc = g && g.shortcut;
+  var lines = ["FakeDevice GPU shortcut report (TEMPORARY: GPU jobs are finished by the emulator; nothing is GPU-drawn)",
+    "page: " + (typeof location !== "undefined" ? location.href.split(/[?#]/)[0] : "-"), "browser: " + (typeof navigator !== "undefined" ? navigator.userAgent : "-"),
+    "engine: " + (machine && machine.coproc ? "fast (WebAssembly)" : "JavaScript") + "; IPSW disk " + (ipswDisk ? "yes" : "no") + "; GPU firmware " + (ipswGfxFw ? "yes" : "no") + "; SEP " + (ipswSep ? "yes" : "no"),
+    "icount " + (machine ? machine.icount : "-") + "; GPU firmware running " + !!(g && g.running) + " (" + (g && g.status) + ")"];
+  if (!sc) lines.push("shortcut: OFF (switch it on before booting, with the IPSW's GPU firmware loaded)");
+  else { lines.push("shortcut: jobs queued " + sc.inserts + ", jobs finished " + sc.jobs + ", completion values " + sc.records + ", signals sent " + sc.events); lines.push("", "events:"); lines = lines.concat(sc.history); }
+  var u = uartText + uartPending; lines.push("", "serial log (last 12000 characters):", u.slice(-12000));
+  var txt = lines.join("\n") + "\n";
+  bd(lines.slice(0, 12).join("\n"));
+  try {
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
+    a.download = "fakedevice-shortcut-report.txt"; document.body.appendChild(a); a.click(); a.remove();
+    bd("saved fakedevice-shortcut-report.txt (" + txt.length + " characters)");
+  } catch (e) { bd("could not save the file (" + e.message + "); copy the text above instead"); }
+}
 function saveGpuReport() {
   if (!gpuReport) { bd("no gpuprobe report yet"); return; }
   try {
