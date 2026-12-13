@@ -5976,10 +5976,17 @@ if (typeof module !== 'undefined') module.exports = { gpuProbe };
 //   - GPU (user context) addresses found in them, translated through every candidate GPU page-table root found in the dumps
 //     (16 KB pages; the root is the value whose table walk resolves the most candidates). That is where the encoder control
 //     streams, shader binaries and render-target descriptors live.
+// r137 (v4) adds: a trace of every register read/write the firmware makes on the GPU's hardware blocks and mailbox, from before
+// gputest to 4e8 instructions after the job is taken (`MMIO ...` lines; polling repeats folded), and a walk of every GPU context's
+// whole page table found in the context table (PA 0x913000000 in capture 3), saving every mapped page that is not all zero.
 // Nothing is written to guest memory, firmware or kernel. The output is text: header lines, then `BLOCK <tag> va=.. pa=.. len=..`
 // followed by base64 lines. It holds guest memory of the user's own boot: keep captures out of the repo.
 // o: { uart(): string, log(line), pause(): Promise, cmd, commitMax, waitMax, header, maxBytes }
 async function gpuCapture(m, o) {
+  var st = {};
+  try { return await gpuCaptureRun(m, o, st); } finally { if (st.stop) st.stop(); }
+}
+async function gpuCaptureRun(m, o, st) {
   o = o || {};
   var lines = [], log = function (s) { lines.push(s); if (o.log && s.indexOf('BLOCK ') !== 0 && s.length < 400) o.log(s); };
   var pause = o.pause || function () { return Promise.resolve(); };
@@ -6042,6 +6049,31 @@ async function gpuCapture(m, o) {
   if (g.shortcut && g.shortcut.on) { g.shortcut.on = false; log('GPU shortcut switched off for the capture'); }
   var c0 = channels();
   log('channels before: S ' + hx(c0.S) + ' ' + chLine(c0));
+  // r137: trace the firmware's register reads and writes on the GPU's hardware blocks (build/agx_hw.js) and its mailbox, from before
+  // the job to after it. The hardware that draws is what the firmware programs here; the trace shows which registers start a job.
+  // Repeats of the same access with the same value (polling) are folded into one line with a count.
+  var mm = [], mmOn = true, MM_MAX = Number(o.mmioMax || 40000), mmLost = 0, hooked = [];
+  var mmRec = function (rw, d, off, v) {
+    if (!mmOn) return;
+    var last = mm[mm.length - 1], vv = BigInt.asUintN(64, BigInt(v || 0));
+    if (last && last.rw === rw && last.d === d.name && last.off === off && last.v === vv) { last.n++; return; }
+    if (mm.length >= MM_MAX) { mmLost++; return; }
+    mm.push({ ic: m.icount, rw: rw, d: d.name || '?', base: d.base, off: off, v: vv, n: 1 });
+  };
+  ((m.coproc && m.coproc.devices) || (g.hw && g.hw.blocks) || []).forEach(function (d) {
+    if (!d || typeof d.read !== 'function' || typeof d.write !== 'function') return;
+    var own = { r: Object.prototype.hasOwnProperty.call(d, 'read') ? d.read : null, w: Object.prototype.hasOwnProperty.call(d, 'write') ? d.write : null };
+    var r0 = d.read, w0 = d.write;
+    d.read = function (off, size) { var v = r0.call(d, off, size); mmRec('r', d, Number(off), v); return v; };
+    d.write = function (off, val, size) { mmRec('w', d, Number(off), val); return w0.call(d, off, val, size); };
+    hooked.push([d, own]);
+  });
+  st.stop = function () {
+    mmOn = false;
+    hooked.forEach(function (h) { if (h[1].r) h[0].read = h[1].r; else delete h[0].read; if (h[1].w) h[0].write = h[1].w; else delete h[0].write; });
+    hooked = [];
+  };
+  log('register trace on ' + hooked.length + ' GPU-side device(s): ' + hooked.map(function (h) { return (h[0].name || '?') + '@' + hx(h[0].base); }).join(' '));
   if (!o.skipGputest && u().indexOf('gt: commit') < 0) {
     if (u().indexOf('krnl11#') < 0) { log('STOP: no krnl11# shell prompt yet. Let the boot reach the shell first.'); if (scWas !== undefined) g.shortcut.on = scWas; return lines.join('\n'); }
     var cmd = o.cmd || 'gputest clear', u0 = u().length;
@@ -6072,6 +6104,18 @@ async function gpuCapture(m, o) {
   var c1 = channels();
   log('after wait: icount ' + m.icount + ', status ' + m.status + ', both TA and 3D consumed: ' + (gotBoth ? 'yes' : 'NO') + '; channels ' + chLine(c1));
   consumed.forEach(function (j) { log('consumed: pipe ' + j.ch.pipe + ' ' + j.ch.kind + ' entry ' + j.index + ' at ' + hx(j.entryVA) + ' cmd ' + hx(j.cmdVA) + ' (ic ' + j.ic + ')'); });
+  // keep tracing a while after the firmware took the job: the hardware kick (if any) and what the firmware does when nothing finishes
+  if (gotBoth && Number(o.after === undefined ? 4e8 : o.after) > 0) {
+    var ic0 = m.icount, u1 = u().length;
+    await runFor(Number(o.after === undefined ? 4e8 : o.after), function () { return u().slice(u1).indexOf('panic(') >= 0; });
+    log('ran ' + (m.icount - ic0) + ' more instructions after the job was taken; status ' + m.status + '; new uart ' + JSON.stringify(u().slice(u1).slice(-300)));
+  }
+  st.stop();
+  var mmW = mm.filter(function (e) { return e.rw === 'w'; }).length;
+  log('register trace: ' + mm.length + ' line(s) (' + mmW + ' writes), ' + mmLost + ' dropped over the cap');
+  mm.forEach(function (e) {
+    lines.push('MMIO ic=' + e.ic + ' ' + e.rw + ' ' + e.d + '@' + hx(e.base) + '+0x' + e.off.toString(16) + ' = ' + hx(e.v) + (e.n > 1 ? ' x' + e.n : ''));
+  });
 
   // ---- translation registers ----
   var regs = { TTBR0: sysreg(K(3, 0, 2, 0, 0)), TTBR1: sysreg(K(3, 0, 2, 0, 1)), TCR: sysreg(K(3, 0, 2, 0, 2)), SCTLR: sysreg(K(3, 0, 1, 0, 0)), MAIR: sysreg(K(3, 0, 10, 2, 0)) };
@@ -6104,7 +6148,7 @@ async function gpuCapture(m, o) {
     log('page-table walker self-check on the firmware tables: ' + okW + '/4 match' + (badW.length ? ' (' + badW.join('; ') + ')' : ''));
   }
   // ---- dump ----
-  var maxBytes = Number(o.maxBytes || 12 * 1024 * 1024), total = 0, blocks = [], dumpedPa = {};
+  var maxBytes = Number(o.maxBytes || 14 * 1024 * 1024), total = 0, blocks = [], dumpedPa = {};
   var emit = function (tag, va, p, buf) {
     total += buf.length;
     log('BLOCK ' + tag + ' va=' + hx(va) + ' pa=' + hx(p) + ' len=0x' + buf.length.toString(16));
@@ -6170,6 +6214,7 @@ async function gpuCapture(m, o) {
   [regs.TTBR0, regs.TTBR1].forEach(function (t) { if (t) { var r = t & 0x0000fffffffff000n; if (isDramPa(r)) rootCands[r] = (rootCands[r] || 0) + 1; } });
   // the GPU's context table (TTBAT): each context holds {TTBR0, TTBR1}; the firmware's context carries the firmware's TTBR1. Find
   // every DRAM word that points at the firmware's root table and offer the 16-byte-aligned words around it as user roots.
+  var ttbatHits = [];
   if (regs.TTBR1 && !o.noTtbatScan) {
     var tb = regs.TTBR1 & 0x0000ffffffffc000n, tLo = Number(tb & 0xffffc000n), tHi = Number(tb >> 32n), hits = [], CH = 1 << 20;
     var scanEnd = BigInt(o.scanEnd || 0x940000000), t0s = Date.now();
@@ -6178,6 +6223,7 @@ async function gpuCapture(m, o) {
       for (var q = 0; q < w.length; q += 2) if (w[q + 1] === tHi && ((w[q] & 0xffffc000) >>> 0) === tLo) hits.push(a + BigInt(q * 4));
       if (((a - 0x800000000n) / BigInt(CH)) % 256n === 0n) await pause();
     }
+    ttbatHits = hits;
     log('context-table search: ' + hits.length + ' word(s) point at the firmware root ' + hx(tb) + ' (' + Math.round((Date.now() - t0s) / 1000) + ' s): ' + hits.slice(0, 16).map(hx).join(' '));
     // the firmware's carveout (0x91xxxxxxx, next to its tables) first: capture 2 found the likely table at 0x913000008, hit 12 of 12
     hits.sort(function (x, y) { var hx2 = x >= 0x910000000n, hy = y >= 0x910000000n; return hx2 === hy ? (x < y ? -1 : 1) : (hx2 ? -1 : 1); });
@@ -6198,6 +6244,58 @@ async function gpuCapture(m, o) {
     }
   }
   Object.keys(fwTables).forEach(function (t) { delete rootCands[t]; });
+  // r137: every GPU context in the context table ({TTBR0, TTBR1} pairs, TTBR1 = the firmware's root): walk the whole TTBR0 tree and
+  // save every mapped page that is not all zero (capture 3: GPU pointers inside GPU memory are packed, so chasing them missed pages)
+  var ctxs = [], ctxSeen = {};
+  if (regs.TTBR1) {
+    var tb2 = regs.TTBR1 & 0x0000ffffffffc000n;
+    ttbatHits.filter(function (h) { return h >= 0x910000000n; }).forEach(function (h) {
+      var pg = h & ~0x3fffn, ws = u64s(bytesAt(pg, 0x4000));
+      for (var i = 0; i + 1 < ws.length; i += 2) {
+        if ((ws[i + 1] & 0x0000ffffffffc000n) !== tb2) continue;
+        var r0 = ws[i] & 0x0000ffffffffc000n;
+        if (!r0 || !isDramPa(r0) || fwTables[r0] || ctxSeen[r0]) continue;
+        ctxSeen[r0] = 1; ctxs.push({ ctx: i >> 1, table: pg, ttbr0: ws[i], root: r0 });
+      }
+    });
+  }
+  (o.ctxRoots || []).forEach(function (r) { ctxs.push({ ctx: 'T', table: 0n, ttbr0: BigInt(r), root: BigInt(r) & 0x0000ffffffffc000n }); });   // Node tests only
+  log('GPU contexts with their own tables: ' + (ctxs.length ? ctxs.map(function (c) { return 'ctx' + c.ctx + ' TTBR0 ' + hx(c.ttbr0) + ' (table ' + hx(c.table) + ')'; }).join(', ') : 'none'));
+  var leaves = function (root, cap) {
+    var out = [], l1 = u64s(bytesAt(root, 0x4000));
+    for (var i = 0; i < 16 && out.length < cap; i++) {
+      var d1 = l1[i]; if ((d1 & 3n) !== 3n || !isDramPa(d1 & OA)) continue;
+      var l2 = u64s(bytesAt(d1 & OA, 0x4000));
+      for (var j = 0; j < 2048 && out.length < cap; j++) {
+        var d2 = l2[j]; if ((d2 & 1n) === 0n) continue;
+        var va2 = (BigInt(i) << 36n) | (BigInt(j) << 25n);
+        if ((d2 & 3n) === 1n) { out.push({ va: va2, pa: d2 & OA & ~((1n << 25n) - 1n), block: true }); continue; }
+        if (!isDramPa(d2 & OA)) continue;
+        var l3 = u64s(bytesAt(d2 & OA, 0x4000));
+        for (var k = 0; k < 2048; k++) { var d3 = l3[k]; if ((d3 & 3n) === 3n) out.push({ va: va2 | (BigInt(k) << 14n), pa: d3 & OA, d: d3 }); }
+      }
+    }
+    return out;
+  };
+  for (var ci = 0; ci < ctxs.length; ci++) {
+    var cx = ctxs[ci], lv = leaves(cx.root, Number(o.ctxPagesMax || 20000)), zero = 0, saved = 0, already = 0, io = 0, runs = [], cur2 = null;
+    lv.forEach(function (e) {
+      var nz = false;
+      if (!e.block && !isDramPa(e.pa)) io++;   // device registers mapped into the context: never read them (reads can have side effects)
+      else if (!e.block) {
+        var buf = bytesAt(e.pa, 0x4000); for (var q = 0; q < buf.length; q++) if (buf[q]) { nz = true; break; }
+        if (!nz) zero++;
+        else if (dumpedPa[e.pa.toString(16)]) already++;
+        else if (total < maxBytes) { dumpedPa[e.pa.toString(16)] = 1; emit('gpu ctx' + cx.ctx + ' page (pte ' + hx(e.d) + ')', e.va, e.pa, buf); saved++; }
+      }
+      if (cur2 && e.va === cur2.end) { cur2.end += 0x4000n; cur2.n++; if (nz) cur2.nz++; }
+      else { cur2 = { start: e.va, end: e.va + (e.block ? (1n << 25n) : 0x4000n), n: 1, nz: nz ? 1 : 0, block: !!e.block }; runs.push(cur2); }
+      if (cur2.block) cur2 = null;
+    });
+    log('ctx' + cx.ctx + ' root ' + hx(cx.root) + ': ' + lv.length + ' mapped page(s), ' + zero + ' all zero, ' + saved + ' saved, ' + already + ' saved earlier, ' + io + ' device pages not read' + (total >= maxBytes ? ' (size cap reached)' : ''));
+    runs.slice(0, 400).forEach(function (r) { log('  ctx' + cx.ctx + ' map ' + hx(r.start) + '-' + hx(r.end) + (r.block ? ' (32 MB block)' : ' ' + r.n + ' page(s), ' + r.nz + ' not zero')); });
+    if (runs.length > 400) log('  ... ' + (runs.length - 400) + ' more ranges');
+  }
   var gva = Object.keys(gpuVas).map(function (s) { return BigInt(s); });
   var roots = Object.keys(rootCands).map(function (s) { return BigInt(s); }).filter(function (r) {
     var e = u64s(bytesAt(r, 64)), ok = 0, bad = 0;

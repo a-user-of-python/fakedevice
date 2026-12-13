@@ -2047,3 +2047,27 @@ because this host has no rootfs DMG or SEP image.
   its page tables, offset 8 = TTBR1 of context 0 in a {TTBR0, TTBR1} table), was not dumped because v2 dumped only the first 8 hits.
 - v3: carveout hits first, up to 16 dumped; two rounds of GPU-side pointer chasing through the chosen root(s) (control streams ->
   shaders, descriptors, render target); size cap 12 MB. Checked: k1e9 run unchanged, verify_site 20/20.
+
+## r137: third gpucapture (capture v3) and capture v4 (Claude, 2026-12-13)
+- Configuration: live site at r136 (b58983d), Firefox 162 / Windows, Wasm engine, owner's IPSW disk + GPU firmware + SEP; shortcut
+  switched off by the capture. gputest clear: commit at ic 12,357,580,804; pipe 2 frag cmd 0xffffffa0030028c0 consumed at ic
+  12,358,491,439, vtx cmd 0xffffffa003000000 at ic 12,358,504,119; "gt: wait". Capture 706 s, 78 blocks, 454 KB.
+- GPU context table confirmed at PA 0x913000000, 16-byte {TTBR0, TTBR1} entries, ASID in bits 63:48: ctx0 {0x80cf30001,
+  0x912004001}, ctx1 {0x000100086b238001, 0x0001000912004001}. ctx1's root 0x86b238000 (same 16 KB, 3-level format as the firmware's)
+  resolves 49 of the 67 GPU addresses found in the firmware's records; 11 GPU pages saved.
+- 3D record 0xffffffa003070000: +0x1b0 = 0x11_00000000 (also TA record 0xffffffa003010000 +0xc8): the shader heap (USC base). It
+  decodes cleanly with build/agx_isa.js (new tools/gpu_capture_shaders.cjs): allocations of {u64 size, code at +0x40}:
+  +0x000 vertex shader (st_var x5), +0x180 small store stub, +0x200 background program `mov r0,u6; mov r1,u7; st_tile u8norm` with
+  a preamble at +0x280 converting u2..u5 (the clear colour as 32-bit floats) to halves in u6/u7, +0x2c0 load program (smpf texture
+  -> st_tile), +0x380 end-of-tile program (imgwblk ts0, u8norm), +0x400 and +0x1540 larger compute programs. The instruction AGX2.xml
+  does not know (`<unknown 8 1>`, bytes 88 00) ends every program: the stop instruction.
+- Of the other saved pages, 8 are all zero (render target 64x64 BGRA8 = one 16 KB page, tiler/TVB buffers: written by the GPU, which
+  never ran) and 0x15_00000000 / 0x15_00068000 hold packed structures. The GPU addresses inside them are not plain u64 pointers
+  (e.g. 0x0000000150008c00, 0x9000000150008800), so the v3 chase found 0 pages. The clear colour (0, 0.5, 1, 1) is in none of the
+  saved pages: its uniform buffer is in a page not saved.
+- v4 (this change): walks the whole page table of every context in the context table and saves every mapped non-zero page (device
+  pages never read); traces every register read/write the firmware makes on the GPU blocks and mailbox, from before gputest to 4e8
+  instructions after the job is taken (`MMIO` lines, polling folded). Checked on runs/k1e9.snap (+2.5e9, no user context there): the
+  walk run on the firmware's own tree matches the core's translation (3 addresses), 264 device pages skipped unread; register hooks
+  count 66 accesses over 1e9 instructions of firmware start-up; verify_site 20/20; agx_shortcut_test and agx_isa_test pass.
+  NOT checked: a capture with a real job (needs the owner's run).
