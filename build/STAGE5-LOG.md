@@ -1876,3 +1876,9 @@ signed 50,896-byte binary.
 - Result on gputest clear (pre_commit.snap, GFX_CP=1 GFX_TIMER=1 GFX_IRQ=1 GFX_IRQ_MAX=1): both jobs detected (vtx + frag), stamps written, firmware stays in WFI, command buffer still ends status 5 at ic 1.3578e10. So the
   stamp write is NOT the completion the firmware waits for; the completion path (what the real GPU writes/raises) is still unknown. The hook interface is stable: pixel work can plug in via runJob regardless; the completion half needs the next RE step
   (read what the thread that owns the slot table at fw 0x1d418 polls; tools/gfx_fwbp.cjs breakpoints inside the live run).
+
+## r129 (pixel side): job decode groundwork
+- UAT walk verified on pre_commit.snap: TTBAT at PA 0x913000000 (qword per context, ttbr|1); 3 levels of 16 KB tables (L0 bits 36-46, L1 25-35, L2 14-24), PTE addr bits 14-49. User ctx ttbr 0x868760000 maps GPU VA 0x1500298000 -> PA 0x87ba50000 (render target, still zero at doorbell). Context-1 ttbr 0x912004000 is not the user ctx.
+- gputest clear is a 64x64 texture, clear color (0,0.5,1,1). The 3D job struct (fw va 0xffffffa003070000) holds RT VA at +0x38, 0x40/0x40 at +0xb0, qword 0xffff8002 at +0x80. UNVERIFIED that +0x80 is the clear color; no 0x3f000000 float exists in the shared fw region at doorbell time (scanned 0xffffffa003000000-0xffffffa003400000).
+- With the r128 hook, vtx job cmdVA=0xffffffa003000000 (inner +0x18 -> 0xffffffa0030000a0), frag cmdVA=0xffffffa0030028c0 (inner +0x18 -> 0xffffffa003002960, +0x60 -> job 0xffffffa003070009).
+- build/agx_job.js (GFX_JOB=1 with GFX_CP=1; GFX_JOBLOG=1 prints) currently only logs the structs and returns false: no pixels are produced yet. Tools: gfx_jobdump, gfx_uat, gfx_gpuva, gfx_pa, gfx_scanf, gfx_runjob.
