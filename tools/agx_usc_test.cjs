@@ -13,4 +13,9 @@ let fails = 0; const eq = (what, got, want) => { const ok = got === want; if (!o
   set(6, 3);                                      // r3 = 3 ; ffma r4 = r3*u8 + u6 = 3*2+0.5
   g.run(); eq('ffma r4 = 6.5', bitsToF(g.regs[0][8] | (g.regs[0][9] << 16)), 6.5); }
 { const g = new SimdGroup({ code: prog(['0e014aa6e4000000']), lanesActive: 1 }); g.regs[0][10] = 7; g.run(); eq('r5+r5<<1 = 21', g.regs[0][0] | (g.regs[0][1] << 16), 21); }
+// r138: a plain write to r0l must not switch the lane off (G12 preshaders use r0l as a normal register), and the
+// G12 end-of-program word 0x0108 (bytes 08 01) stops the program.
+{ const g = new SimdGroup({ code: Buffer.from('0e014aa6e4000000' + '0e0d446658000000' + '0801' + '0800', 'hex'), lanesActive: 1 });
+  g.regs[0][10] = 7; g.regs[0][4] = 10; g.uni[6] = 5;
+  const r = g.run(); eq('r0 = 21 written first', g.regs[0][0], 21); eq('then r3 = r2 + u3 still runs', g.regs[0][6], 15); eq('G12 stop word ends the program', r, 'stop'); }
 console.log(fails ? fails + ' failures' : 'all ok'); process.exit(fails ? 1 : 0);

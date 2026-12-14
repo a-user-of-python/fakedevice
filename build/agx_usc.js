@@ -29,14 +29,19 @@ const fround = Math.fround;
 
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
-  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, varyings, lanesActive = 0xffffffff }) {
-    this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.varyings = varyings;
+  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, lanesActive = 0xffffffff }) {
+    this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
     this.regs = Array.from({ length: LANES }, () => new Uint16Array(256));
     this.uni = uniforms || new Uint16Array(512);
     this.live = lanesActive >>> 0;               // lanes that exist at all (dispatch size)
+    this.execMask = this.live;                       // execution mask: changed only by control-flow instructions
     this.steps = 0; this.trace = null;
   }
-  active(l) { return ((this.live >>> l) & 1) && this.regs[l][0] === 0; }
+  // The hardware keeps the execution mask itself; control-flow instructions update r0l and the mask together. A plain
+  // write to r0l (G12 programs without control flow use it as a normal register, capture 4 preshader) must not mask
+  // the lane, so the mask is recomputed from r0l only after control flow (r138; was r0l == 0 on every instruction).
+  active(l) { return ((this.execMask >>> l) & 1) === 1; }
+  syncExec() { let m = 0; for (let l = 0; l < LANES; l++) if (((this.live >>> l) & 1) && this.regs[l][0] === 0) m |= 1 << l; this.execMask = m >>> 0; }
   // ---- operand access ----
   getHalves(l, o, n) {                            // n halves starting at operand o
     const src = o.kind === 'uniform' ? this.uni : this.regs[l];
@@ -75,6 +80,9 @@ class SimdGroup {
   run(maxSteps = 1e6) {
     while (this.steps++ < maxSteps) {
       const I = decode(this.code, this.pc);
+      // G12 (A13) ends every program with the 16-bit word 0x0108 where Mesa's G13 stop is 0x0088 (capture 4, r138:
+      // all 7 shader heap allocations end in it, followed by padding). Treated as stop.
+      if (!I && this.code[this.pc] === 0x08 && this.code[this.pc + 1] === 0x01) return 'stop';
       if (!I) throw new AgxUnimplemented('undecodable at ' + this.pc.toString(16));
       if (this.trace) this.trace(this.pc, I);
       const next = this.pc + I.len;
@@ -118,7 +126,7 @@ class SimdGroup {
       case 'trap': throw new AgxUnimplemented('trap at ' + this.pc.toString(16));
       case 'ldimm16': case 'ldimm32': this.forLanes(l => this.write(l, D, BigInt(IM.imm >>> 0))); return;
       case 'mfsr': this.forLanes(l => this.write(l, D, BigInt(this.sr(M.sr, l) >>> 0))); return;
-      case 'mov': case 'mov_a': this.forLanes(l => this.write(l, D, this.read(l, S[0], this.dsize(D)))); return;
+      case 'mov': case 'mov_a': case 'uniform_store': this.forLanes(l => this.write(l, D, this.read(l, S[0], this.dsize(D)))); return;
       case 'not': case 'not_a': this.forLanes(l => this.write(l, D, ~this.read(l, S[0], this.dsize(D)))); return;
       case 'iadd': case 'isub': case 'imadd': case 'imsub': case 'imul':
         this.forLanes(l => {
@@ -175,9 +183,9 @@ class SimdGroup {
           else if (n.startsWith('else')) { if (R[0] === 0) R[0] = nest; else if (R[0] === nest) R[0] = cond() ? 0 : nest; }
           else { if (R[0] === 0 && !cond()) R[0] = nest; }                    // while: lanes failing the test leave
         }
-        return;
+        this.syncExec(); return;
       }
-      case 'pop_exec': { const k = IM.nest | 0; for (let l = 0; l < LANES; l++) if ((this.live >>> l) & 1) { const R = this.regs[l]; R[0] = R[0] > k ? R[0] - k : 0; } return; }
+      case 'pop_exec': { const k = IM.nest | 0; for (let l = 0; l < LANES; l++) if ((this.live >>> l) & 1) { const R = this.regs[l]; R[0] = R[0] > k ? R[0] - k : 0; } this.syncExec(); return; }
       case 'jmp_none': case 'jmp_any': {
         let any = false; for (let l = 0; l < LANES; l++) if (this.active(l)) { any = true; break; }
         if ((n === 'jmp_none') !== any) return this.pc + IM.offset;
@@ -210,9 +218,17 @@ class SimdGroup {
       case 'iter': case 'iterproj': case 'ldcf':
         if (!this.varyings) throw new AgxUnimplemented(n + ' without varyings');
         this.forLanes(l => this.varyings(this, l, I)); return;
+      case 'st_var':                                     // vertex output: srcs[0] = 32-bit value, srcs[1] = output slot (r139)
+        if (!this.vary) throw new AgxUnimplemented(n + ' without vertex outputs');
+        this.forLanes(l => this.vary(this, l, I)); return;
       case 'st_tile': case 'ld_tile':
         if (!this.tile) throw new AgxUnimplemented(n + ' without tile buffer');
         this.forLanes(l => this.tile(this, l, I)); return;
+      case 'imgwblk': {                                   // block image store (end-of-tile): the whole tile block at once,
+        if (!this.block) throw new AgxUnimplemented(n + ' without block store');   // so it is done once per group, for the
+        for (let l = 0; l < LANES; l++) if (this.active(l)) { this.block(this, l, I); return; }   // first active lane
+        return;
+      }
     }
     throw new AgxUnimplemented(n);
   }

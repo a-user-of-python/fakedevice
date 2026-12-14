@@ -113,12 +113,33 @@ class SgxId extends Block {
 }
 
 // sgx reg[0]: GPU core control. FAULT_INFO (+0x17030) reads 0 (no fault) until a UAT fault model exists.
+// GPU interrupt status banks (r129, from the firmware's reader fw 0x20e70 and its acknowledge at fw 0x2d544): main status +0x10a08
+// (ANDed with the enable mask the firmware also writes to +0x10a00), acknowledged by writing the bits back to +0x10a10. Seven
+// status bits have a 32-bit sub-status register (status at S, acknowledge at S+8) that the firmware reads only when the bit is set;
+// the sub values are bitmasks the scheduler turns into slot indices (fw 0x177dc..0x17808, rbit/clz). Bits 2/10/11/17 make the
+// firmware run its scheduler (fw 0x2d5b4 -> 0x174b0), bits 3/4/5 go through fw 0xb934. Which bit is TA / 3D / CP is NOT known yet.
+const SUB_STATUS = { 17: 0x10ac8, 10: 0x10a98, 11: 0x10aa8, 2: 0x10a38, 3: 0x10a48, 4: 0x10a58, 5: 0x10a68 };
+const SUB_ACK = new Map(Object.values(SUB_STATUS).map(o => [o + 8, o]));
+const POSTED = 0xffff0;   // posted (not yet acknowledged) main status bits; kept in regs so snapshots carry it
 class Sgx extends Block {
   constructor(base) { super('sgx', base, 0x100000); }
   // +0x16870 (r119): command register. The firmware (fw va 0xffffff800000ed84..0xedc4) writes 3 and polls bit 0 until it
   // clears (~250 us CNTPCT deadline): bit 0 is a busy flag the hardware drops when the command is done.
-  wr(off, v) { this.set(off, off === 0x16870 ? BigInt(v) & ~1n : v); }
+  wr(off, v) {
+    v = BigInt(v);
+    if (off === 0x10a10 && this.hw && this.hw.irqModel) { this.set(POSTED, this.get(POSTED) & ~v); this.set(off, v); this.hw.refresh(); return; }   // r129: write-1-to-clear
+    if (SUB_ACK.has(off) && this.hw && this.hw.irqModel) { const s = SUB_ACK.get(off); this.set(s, this.get(s) & ~(v & 0xffffffffn)); this.set(off, v); return; }
+    this.set(off, off === 0x16870 ? v & ~1n : v);
+  }
   rd(off) { return off === 0x10a08 && this.hw && this.hw.irqModel ? this.hw.irqStatus : this.get(off); }   // GPU interrupt status (fw handler at va 0x...20e70)
+  // r129: a hardware unit reports an event: set main status bit `bit` and OR `subMask` into its sub-status register.
+  post(bit, subMask = 0n) {
+    bit = Number(bit);
+    if (subMask && SUB_STATUS[bit] === undefined) throw new Error('status bit ' + bit + ' has no sub-status register');
+    if (subMask) this.set(SUB_STATUS[bit], this.get(SUB_STATUS[bit]) | BigInt(subMask));
+    this.set(POSTED, this.get(POSTED) | (1n << BigInt(bit)));
+    if (this.hw) this.hw.refresh();
+  }
 }
 
 // GPU-local block 0x206000000. +0x150000: 64-bit control written as read-modify-write (bit 44 observed);
@@ -152,13 +173,16 @@ function attachAgxHw(m, pack, log = () => {}) {
       return out.join('\n');
     },
   };
-  Object.defineProperty(hw, 'irqStatus', { get: () => blocks[3].get(0x1fff0) << 35n });   // derived: survives snapshot/restore
+  Object.defineProperty(hw, 'irqStatus', { get: () => (blocks[3].get(0x1fff0) << 35n) | blocks[2].get(POSTED) });   // derived: survives snapshot/restore (r129: | posted unit events)
   const asc = blocks[0], sgxIdBlk = blocks[3], sgxBlk = blocks[2];
   // Opt-in (pack.agxHw.irqModel or GFX_IRQ=1): with it the firmware gets past its power-up wait and then runs without finishing the
   // submitted job (nothing executes it yet), so a Metal command buffer hangs instead of failing with 'Discarded' (r123).
   hw.irqModel = !!cfg.irqModel || (typeof process !== 'undefined' && process.env && process.env.GFX_IRQ === '1');
   if (hw.irqModel) asc.hwSrc[0] = () => hw.irqStatus !== 0n;
   sgxIdBlk.hw = hw; sgxBlk.hw = hw;
+  hw.postStatus = (bit, subMask) => sgxBlk.post(bit, subMask);   // r129: completion-event injection point (needs irqModel)
+  // Switch the irq model on or off after attach (the page has no GFX_IRQ env; build/gpu_probe.js turns it on for its probe only).
+  hw.setIrqModel = on => { hw.irqModel = !!on; asc.hwSrc[0] = on ? () => hw.irqStatus !== 0n : undefined; hw.refresh && hw.refresh(); };
   // The coprocessor's IRQ line is shared with the mailbox code, which sets it from its own state: keep its value and OR ours in.
   let mbLine = false; const baseIrq = m.setCoprocIrq.bind(m);
   hw.pending = () => asc.hwEvent() >= 0 || !!(hw.timerPending && hw.timerPending());
@@ -170,4 +194,4 @@ function attachAgxHw(m, pack, log = () => {}) {
   return hw;
 }
 
-module.exports = { attachAgxHw, Block, AscLocal, MboxEmpty, SgxId };
+module.exports = { attachAgxHw, Block, AscLocal, MboxEmpty, SgxId, Sgx, SUB_STATUS };

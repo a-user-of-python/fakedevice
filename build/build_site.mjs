@@ -2,13 +2,17 @@
 // (one <script>, the page's first). Run after any core change; keeps the site and the repo core identical.
 import { readFileSync, writeFileSync } from 'fs';
 const page = new URL('../docs/index.html', import.meta.url);
-const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
+const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js', 'gpu_probe.js', 'gpu_capture.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
 if (src.some(s => s.includes('</script'))) throw new Error('script body contains </script');
 // Node-style modules the page's require shim can serve (browser_shims.js): the GPU firmware core and its hardware model.
-const mods = ['coproc.js', 'agx_hw.js'].map(f => [f, readFileSync(new URL('./' + f, import.meta.url), 'utf8')]);
+const mods = ['coproc.js', 'agx_hw.js', 'agx_shortcut.js', 'agx_isa.js', 'agx_usc.js', 'agx_job.js', 'agx_ta.js', 'agx_draw.js'].map(f => [f, readFileSync(new URL('./' + f, import.meta.url), 'utf8')]);
 if (mods.some(([, s]) => s.includes('</script'))) throw new Error('script body contains </script');
 const modsJs = 'var __pageModules = {\n' + mods.map(([f, s]) => JSON.stringify('./' + f) + ': { fn: function (module, exports) {\n' + s + '\n} }').join(',\n') + '\n};\n';
-const core = src.map(s => s.endsWith('\n') ? s : s + '\n').join('') + modsJs;
+// Data files those modules read with fs.readFileSync (the page's fs shim serves them): the AGX instruction set (Mesa AGX2.xml, MIT).
+const files = ['agx/AGX2.xml'].map(f => [f, readFileSync(new URL('./' + f, import.meta.url), 'utf8')]);
+if (files.some(([, s]) => s.includes('</script'))) throw new Error('data file contains </script');
+const filesJs = 'var __pageFiles = {\n' + files.map(([f, s]) => JSON.stringify('./' + f) + ': ' + JSON.stringify(s)).join(',\n') + '\n};\n';
+const core = src.map(s => s.endsWith('\n') ? s : s + '\n').join('') + modsJs + filesJs;
 // The fast engine: Rust/WASM core (wasm/) + its JS host (wasm_machine.cjs), wrapped in its own scope (its createMachine
 // would clash with emu.js's) and given the engine bytes inline instead of reading them from disk.
 const wasmBytes = readFileSync(new URL('../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm', import.meta.url));
