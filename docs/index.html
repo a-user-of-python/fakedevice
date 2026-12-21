@@ -3737,6 +3737,7 @@ const KC_PHYS_BASE = BigInt(BUILTIN_PACK.memory.kernelPhysBase);   // this kerne
                                      // (proven 2026-11-26: the L2 descriptor output is the
                                      // same constant no matter where the image is loaded;
                                      // at 0x800004000 the post-MMU jump lands 16 MB off)
+const MANAGED_RAM = 0xC0000000n;                                    // RAM the kernel may use (see writeBootArgs: memSize)
 const MEM_SIZE = BigInt(BUILTIN_PACK.memory.memSize);              // 4 GiB, like the iPhone 11
 
 function parseMachO(bytes) {
@@ -4161,7 +4162,10 @@ function buildBootArgs(m, bootArgsAddr, adtAddr, adtLen, topOfKernelData, pack =
   // anchorGap below DRAM's base, so memSize must shrink by the same amount: otherwise the kernel's RAM ran 8 MiB past DRAM's end
   // and over the framebuffer at 0x9_0000_0000, and in graphics mode the kernel handed the boot-logo pages out as ordinary memory
   // (screen turned to noise at ~6.5e10; r142).
-  w64(L.memSize, BigInt(pack.memory.dramBase) + BigInt(pack.memory.memSize) - physBase);  // memSize
+  // The kernel gets the first 3 GiB of the 4 (r144). iOS fills whatever RAM it manages with cached files, and a WebAssembly core cannot hold all 4 GiB: its
+  // address space is 4 GiB for everything, so boots died of "out of memory" at ~1.93e11, before SpringBoard. memSizeActual still says 4 GiB, the real size.
+  const managed = BigInt(pack.memory.memSize) < MANAGED_RAM ? BigInt(pack.memory.memSize) : MANAGED_RAM;
+  w64(L.memSize, BigInt(pack.memory.dramBase) + managed - physBase);  // memSize
   w64(L.topOfKernelData, topOfKernelData);   // topOfKernelData
   // Video (at L.video, 48 bytes; Boot_Video: baseAddr, display, rowBytes, width, height, depth).
   // All zero = no framebuffer (serial only). With a framebuffer, iBoot hands the kernel a

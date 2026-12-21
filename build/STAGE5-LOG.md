@@ -2264,3 +2264,5 @@ the IPSW in a fresh container (Appendix A, ~10 min).
 - A second GPU client (context 2) appears at 1.5089e11: 1x1 warm-up renders. All five draw now.
 - `installd` walks the built-in apps, then CoreServices, Frameworks (151) and PrivateFrameworks (1,286) for more apps: framework 141 at 1.3e11, 706 at 1.5e11.
   `lsd` keeps its database locked until that ends, and SpringBoard's main thread waits for the lock (`tools/proc_threads.cjs` with `STR=1`).
+- Boot h died at 1.93e11: `rust_oom` in `page_slow`. iOS fills all RAM it manages with cached files, and wasm32 has 4 GiB for everything. `boot_args.memSize` now gives the
+  kernel 3 GiB (`MANAGED_RAM` in build/boot.js); `memSizeActual` and the device tree still say 4 GiB. Needs a cold boot.
