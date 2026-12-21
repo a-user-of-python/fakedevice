@@ -5,7 +5,7 @@
 // So the page shows pixels the emulated GPU pipeline really produced; nothing is painted by this file but a format conversion.
 // Limits: the target is not tied to the swap record (the swap exposes no surface address in software-completion mode), so only targets of
 // about screen size are shown (offscreen/smaller targets are ignored), and the newest such target wins.
-// Needs GPU drawing (g.draw). Switch: GFX_PRESENT=1 (Node) / opts.gpuPresent (page) until the coproc.js gate is made automatic.
+// Needs GPU drawing (g.draw); attached automatically (GFX_PRESENT=0 / opts.gpuPresent=false only for tests).
 function attachGpuPresent(m, g, opts = {}) {
   const log = opts.log || (() => {});
   const minW = opts.minW || 800, minH = opts.minH || 1700;
