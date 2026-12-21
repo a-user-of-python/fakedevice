@@ -94,6 +94,7 @@ function runVertexJob({ mem, record, log = () => {} }) {
     if (!d.state.viewport) throw new Error('draw without a viewport');
     const vp = parsePipeline(mem, usc + BigInt(d.vertex & ~0x3f)), fp = parsePipeline(mem, usc + BigInt(d.state.frag.pipeline & ~0x3f));
     const uni = new Uint16Array(512); loadUniforms(mem, vp, uni);
+    if (vp.preshader) new SimdGroup({ code: mem.bytes(usc + BigInt(vp.preshader), 0x1000), mem, uniforms: uni, lanesActive: 1 }).run(1e5);   // writes uniforms, once per draw
     const code = mem.bytes(usc + BigInt(vp.shader), 0x1000), V = d.viewport || d.state.viewport;
     log(`draw: ${d.count} vertices x${d.instances}, vertex shader +0x${vp.shader.toString(16)}, fragment shader +0x${fp.shader.toString(16)}, viewport scale ${V.sx},${V.sy} translate ${V.tx},${V.ty}`);
     // the vertex ids this draw uses: count consecutive ids from start, or (indexed) the index buffer's values + start
