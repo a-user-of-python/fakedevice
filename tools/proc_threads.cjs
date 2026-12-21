@@ -53,4 +53,6 @@ for(const P of [...procs.values()].sort((a,b)=>a.pid-b.pid)){ if(pat&&!pat.test(
     for(let i=0;i<(Number(process.env.DEPTH)||24)&&fp&&tt;i++){ const f=ur(tt,fp,16); if(!f||f.length<16) break; const nf=f.readBigUInt64LE(0); bt.push(strip(f.readBigUInt64LE(8))); if(nf<=fp) break; fp=nf; }
     const line='  x16='+nr+' x0..5='+[0,1,2,3,4,5].map(i=>hx(x(i))).join(',')+(process.env.KT?'\n     k '+kt.join(' '):'')+'\n     bt '+bt.map(hx).join(' ');
     console.log('  thread',hx(t)); console.log(line);
+    if(process.env.STR){ const found=new Set(); const look=(a,n)=>{ const mb=ur(tt,a&0x7fffffffffn,n); if(mb) for(const t of mb.toString('latin1').match(/[ -~]{8,}/g)||[]) if(/\//.test(t)) found.add(t.slice(0,200)); };   // STR=1: paths at x0..x5 and on the stack
+      if(tt){ for(let i=0;i<6;i++) look(x(i),256); for(let a=x(31)&~0xfffn,k=0;k<40;k++,a+=0x1000n) look(a,0x1000); } for(const t of [...found].slice(0,40)) console.log('     str',t); }
     if(nr===-31){ const mb=ur(tt,x(0),64); if(mb) console.log('     msg',mb.toString('hex').replace(/(.{8})/g,'$1 ')); } } }
