@@ -227,6 +227,8 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   if (opts.gpuDraw !== undefined ? opts.gpuDraw : ENV.GFX_DRAW === '1') {
     if (g.mbox) g.draw = require('./agx_draw.js').attachGpuDraw(m, g, { log }); else log('gpu draw: needs the real mailbox (gfxMbox); off');
   }
+  // Display thread: show the guest-completed, GPU-drawn screen-sized render target in the page framebuffer (labelled "GPU render target", not scanout). build/gpu_present.js. GFX_PRESENT=1 / opts.gpuPresent.
+  if ((opts.gpuPresent !== undefined ? opts.gpuPresent : ENV.GFX_PRESENT === '1') && g.draw && g.shortcut) g.present = require('./gpu_present.js').attachGpuPresent(m, g, { log });
   if (cfg.cp || ENV.GFX_CP === '1') g.cp = require('./agx_cp.js').attachCp(m, g, { log, runJob: opts.runJob });   // r128: command-processor stand-in + runJob hook
   return g;
 }
