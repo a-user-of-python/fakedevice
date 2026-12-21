@@ -5521,8 +5521,11 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
       }
     });
   }
-  // DISP_PIPE=1 (opt-in): display pipe status seed. The IOMFB size query (0xfffffff0098ca44c) reads pipe regs 0x50004+idx*0x8000 (bit31 = pipe on) and +0x7c = 0x50080 (h<<16|w).
-  if (out['disp0#0'] && typeof process !== 'undefined' && process.env && process.env.DISP_PIPE === '1') { const w = out['disp0#0']; for (let i = 0; i < 4; i++) { w.write(BigInt(0x50004 + i * 0x8000), 0x80000000n, 4); w.write(BigInt(0x50080 + i * 0x8000), BigInt((1792 << 16) | 828), 4); } w.write(0x48024n, 0x40000000n, 4); w.write(0x10000n, 0x307n, 4); /* M3Hal mcpu version (APT) */
+  // iBoot hands over with layer 0 scanning out the boot logo. The IOMFB size query (0xfffffff0098ca44c) reads that layer: +0x50004 bit31 = on, +0x50080 = w<<16 | h (same order as the frame
+  // size +0x4603c). Without it the driver falls back to the panel timing's 900 active pixels (its own table for this panel), and iOS lays everything out 36 pixels too far right (r144).
+  if (out['disp0#0']) { const w = out['disp0#0']; w.write(0x50004n, 0x80000000n, 4); w.write(0x50080n, BigInt(828 * 65536 + 1792), 4); }
+  // DISP_PIPE=1 (opt-in): display pipe status seed. The IOMFB size query (0xfffffff0098ca44c) reads pipe regs 0x50004+idx*0x8000 (bit31 = pipe on) and +0x7c = 0x50080 (w<<16|h; r144: was seeded the other way round).
+  if (out['disp0#0'] && typeof process !== 'undefined' && process.env && process.env.DISP_PIPE === '1') { const w = out['disp0#0']; for (let i = 0; i < 4; i++) { w.write(BigInt(0x50004 + i * 0x8000), 0x80000000n, 4); w.write(BigInt(0x50080 + i * 0x8000), BigInt((828 << 16) | 1792), 4); } w.write(0x48024n, 0x40000000n, 4); w.write(0x10000n, 0x307n, 4); /* M3Hal mcpu version (APT) */
     // APT M3 request/ack model (display thread, 2026-12-21): the driver writes the +0x200000 write alias of a control register (0x10030, 0x1003c) with bit0 = request and polls the
     // register for bit17 (done; decoder 0x98e6e74 maps bit17 to its "ready" result bit 3). Model: while the last alias write had bit0 set the register reads 0x20001, else 0.
     const rd0 = w.read.bind(w), wr0 = w.write.bind(w), m3 = { 0x10030: 0, 0x1003c: 0, log: [] }; w.m3 = m3;

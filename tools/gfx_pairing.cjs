@@ -10,12 +10,14 @@ const rd = va => { const p = d.fwPa(va); return p === null ? undefined : BigInt(
 for (const [k, { fn, field }] of Object.entries(KINDS)) {
   const f = d[fn]; d[fn] = (j, force) => { if (!force) { recs[k].push(j.rec); drawn[k].push(rd(j.rec + field)); } return f(j, force); };
 }
+// jobs drawn before the snapshot whose start is still to come: their starts are seen here without a matching draw, so skip that many
+const lead = { ta: d.taJobs - h.kicks.ta, '3d': d.jobs - h.kicks['3d'] };
 while (m.icount < Number(process.argv[3])) m.run(8e6);
 let bad = 0, total = 0;
 for (const k of ['ta', '3d']) {
-  const a = drawn[k], b = started[k], n = Math.min(a.length, b.length); let diff = 0;
+  const a = drawn[k], b = started[k].slice(lead[k]), n = Math.min(a.length, b.length); let diff = 0;
   for (let i = 0; i < n; i++) if (a[i] !== b[i] && diff++ < 5) console.log(k, 'job', i + 1, 'record', hx(recs[k][i]), 'drawn', hx(a[i]), 'started', hx(b[i]));
-  console.log(k, 'jobs compared', n, 'different', diff, `(drawn ${a.length}, started ${b.length}, distinct records ${new Set(recs[k]).size}, distinct buffers ${new Set(b).size})`);
+  console.log(k, 'jobs compared', n, 'different', diff, `(drawn ${a.length}, started ${b.length}, in flight at load ${lead[k]}, distinct records ${new Set(recs[k]).size}, distinct buffers ${new Set(b).size})`);
   bad += diff; total += n;
 }
 console.log(JSON.stringify({ taJobs: d.taJobs, taFailed: d.taFailed, jobs: d.jobs, drawn: d.drawn, failed: d.failed, waitingGeometry: d.geometry.size, waiting3d: d.pending.size, kicks: h.kicks, done: h.done, stuck: h.stuck }));
