@@ -62,24 +62,29 @@ function attachGpuDraw(m, g, opts = {}) {
     for (let i = 0; i < 64; i++) { const t0 = rdp(CTX_TABLE + BigInt(16 * i), 8); const r = t0 === null ? 0n : t0 & OA; if (r && isDram(r) && walk(r, va) !== null) return { ctx: i, root: r }; }
     return null;
   };
+  // GPU memory of one job: 16 KB physical pages are copied in once and written back at flush() (the CPU does not run during a
+  // job, so the copies cannot go stale); much faster than a core call per access (r141).
   function gpuMem(root) {
-    const cache = new Map();
+    const cache = new Map(), pages = new Map();
     const tr = va => { const pg = va & ~(PAGE - 1n); if (!cache.has(pg)) cache.set(pg, walk(root, pg)); const p = cache.get(pg); return p === null ? null : p + (va & (PAGE - 1n)); };
+    const page = p => { const k = p & ~(PAGE - 1n); let e = pages.get(k); if (!e) { e = { buf: Uint8Array.from(block(k, Number(PAGE))), dirty: false }; pages.set(k, e); } return e; };
     return {
       bytes(va, n) {
         const out = new Uint8Array(n); let i = 0;
-        while (i < n) { const a = va + BigInt(i), room = Number(PAGE - (a & (PAGE - 1n))), k = Math.min(room, n - i), p = tr(a); if (p !== null) out.set(block(p, k), i); i += k; }
+        while (i < n) { const a = va + BigInt(i), off = Number(a & (PAGE - 1n)), k = Math.min(Number(PAGE) - off, n - i), p = tr(a); if (p !== null) out.set(page(p).buf.subarray(off, off + k), i); i += k; }
         return out;
       },
       read(va, n) { const b = this.bytes(va, n); let v = 0n; for (let i = n - 1; i >= 0; i--) v = (v << 8n) | BigInt(b[i]); return v; },   // shader core loads
       write(va, data, value) {
         if (typeof data === 'number') { const n = data, b = new Uint8Array(n); let v = BigInt(value); for (let i = 0; i < n; i++) { b[i] = Number(v & 0xffn); v >>= 8n; } data = b; }   // shader core stores
-        for (let i = 0; i < data.length; i += 4) {
-          const a = va + BigInt(i), p = tr(a); if (p === null) throw new Error('GPU VA 0x' + a.toString(16) + ' not mapped');
-          let v = 0n; for (let b = Math.min(3, data.length - i - 1); b >= 0; b--) v = (v << 8n) | BigInt(data[i + b]);
-          m.writePhys(p, v, Math.min(4, data.length - i));
+        let i = 0;
+        while (i < data.length) {
+          const a = va + BigInt(i), off = Number(a & (PAGE - 1n)), k = Math.min(Number(PAGE) - off, data.length - i), p = tr(a);
+          if (p === null) throw new Error('GPU VA 0x' + a.toString(16) + ' not mapped');
+          const e = page(p); e.buf.set(data.subarray(i, i + k), off); e.dirty = true; i += k;
         }
       },
+      flush() { for (const [k, e] of pages) if (e.dirty) { if (m.loadBytes) m.loadBytes(k, e.buf); else for (let i = 0; i < e.buf.length; i += 4) m.writePhys(k + BigInt(i), BigInt((e.buf[i] | e.buf[i + 1] << 8 | e.buf[i + 2] << 16 | e.buf[i + 3] << 24) >>> 0), 4); e.dirty = false; } },
     };
   }
   const ctxRoot = (i, usc) => {                                  // the record's context, checked against the shader heap
@@ -97,7 +102,7 @@ function attachGpuDraw(m, g, opts = {}) {
     const c = ctxRoot(u32le(record, 4), u64le(record, 0xc8) & 0xffffffffffn); if (!c) { st.taFailed++; H('gpu draw: TA job: no GPU context'); return; }
     const lines = [];
     try {
-      const r = runVertexJob({ mem: gpuMem(c.root), record, log: s => lines.push(s) });
+      const gm = gpuMem(c.root), r = runVertexJob({ mem: gm, record, log: s => lines.push(s) }); gm.flush();
       const key = c.ctx + ':' + r.tvb.toString(16);
       st.geometry.set(key, r.prims); st.triangles += r.prims.length;
       if (st.pending.has(key)) draw(st.pending.get(key).cmdVA, true);
@@ -125,7 +130,7 @@ function attachGpuDraw(m, g, opts = {}) {
     const prims = st.geometry.get(key) || []; st.geometry.delete(key);
     const lines = [];
     try {
-      const r = runFragmentJob({ mem: gpuMem(c.root), record, log: s => lines.push(s), prims });
+      const gm = gpuMem(c.root), r = (() => { try { return runFragmentJob({ mem: gm, record, log: s => lines.push(s), prims }); } finally { gm.flush(); } })();
       const t = r.textures[0];
       st.drawn++; st.pixels += r.stats.pixels;
       st.last = { cmdVA, rec, ctx: c.ctx, triangles: prims.length, surface: r.surfaces && r.surfaces[0], width: r.width, height: r.height, rt: t ? t.addr : null, rtPa: t ? walk(c.root, t.addr) : null, stats: r.stats, root: c.root };
