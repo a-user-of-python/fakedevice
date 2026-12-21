@@ -13,6 +13,7 @@ let next = process.env.RESTORE ? Math.ceil(m.icount / every) * every + every : e
 const FB = B.FRAMEBUFFER_N104, N = FB.width * FB.height * 4;
 const lit = () => { const b = m.readBlock(BigInt(FB.base), N); let n = 0; for (let i = 0; i < N; i += 4) if (b[i] | b[i + 1] | b[i + 2]) n++; return n; };
 const g = m.dev && m.dev.gfxCpu, D = g && g.draw, SC = g && g.shortcut;
+let lastDrawn = D ? D.drawn : 0;
 const seen = { d: D ? D.history.length : 0, s: SC ? SC.history.length : 0 };
 const flush = () => {
   if (D) { const h = D.history; for (const l of h.slice(Math.max(0, h.length - (h.length - seen.d)))) console.log(`[${(m.icount / 1e9).toFixed(3)}e9] ${l.slice(0, 600)}`); seen.d = h.length; }
@@ -28,6 +29,7 @@ const dumpRt = file => {
 console.log('frame_run: draw', !!D, 'shortcut', !!SC, 'vsync', !!(m.dev && m.dev.dispVsync));
 while (m.icount < max && (m.status === 'ready' || m.status === 'wfi')) {
   m.run(Number(process.env.SLICE || 6e6));
+  if (D && D.drawn > lastDrawn) { lastDrawn = D.drawn; const L = D.last; if (L && L.width * L.height >= 1e5 && L.surface) { const f = `${prefix}.frame${D.drawn}.raw`; fs.writeFileSync(f, D.lastBytes()); console.log(`[${(m.icount / 1e9).toFixed(3)}e9] frame ${D.drawn}: ${L.width}x${L.height} ${L.triangles} triangles -> ${f} (png: node tools/gpu_rt_png.cjs ${f} ${L.width} ${L.height} out.png)`); } }
   if (D && D.history.length !== seen.d || SC && SC.history.length !== seen.s || u.length > uSeen) flush();
   if (m.icount >= next) {
     S.save(m, prefix + '.' + next + '.snap', u);

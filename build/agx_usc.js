@@ -14,10 +14,12 @@ const LANES = 32;
 const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
 const bitsToF = b => { u32[0] = b >>> 0; return f32[0]; };
 const fToBits = f => { f32[0] = f; return u32[0]; };
-function halfToF(h) {
+function halfToFSlow(h) {
   const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023;
   if (e === 0) return s * m * 2 ** -24; if (e === 31) return m ? NaN : s * Infinity; return s * (1 + m / 1024) * 2 ** (e - 15);
 }
+const HALF = new Float64Array(65536); for (let i = 0; i < 65536; i++) HALF[i] = halfToFSlow(i);   // every half value, exact
+const halfToF = h => HALF[h & 0xffff];
 function fToHalf(f) {
   const b = fToBits(f), s = (b >>> 16) & 0x8000, e = ((b >>> 23) & 255) - 127 + 15, m = b & 0x7fffff;
   if (((b >>> 23) & 255) === 255) return s | 0x7c00 | (m ? 0x200 : 0);
@@ -27,11 +29,14 @@ function fToHalf(f) {
 function minifloat(imm) { const s = imm & 0x80 ? -1 : 1, e = (imm & 0x70) >> 4, m = imm & 15; return e ? s * (m | 16) * 2 ** (e - 7) : s * m * 2 ** -6; }
 const fround = Math.fround;
 
+const REGPOOL = [];                              // register files of finished groups, reused (release())
+const DECODED = new WeakMap();                   // code buffer -> pc -> decoded instruction (programs are immutable while a job runs)
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
   constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, lanesActive = 0xffffffff }) {
     this.sample = sample; this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
-    this.regs = Array.from({ length: LANES }, () => new Uint16Array(256));
+    this.regs = REGPOOL.length ? REGPOOL.pop() : Array.from({ length: LANES }, () => new Uint16Array(256));
+    for (const r of this.regs) r.fill(0);
     this.uni = uniforms || new Uint16Array(512);
     this.live = lanesActive >>> 0;               // lanes that exist at all (dispatch size)
     this.execMask = this.live;                       // execution mask: changed only by control-flow instructions
@@ -60,7 +65,7 @@ class SimdGroup {
     let f;
     if (o.kind === 'fimm') f = minifloat(o.value);
     else if (o.kind === 'imm') f = o.value;      // integer immediates in float slots are rare; treat literally
-    else { const size = o.size32 ? 32 : 16; const b = Number(this.getHalves(l, o, size / 16)); f = size === 32 ? bitsToF(b) : halfToF(b); }
+    else { const src = o.kind === 'uniform' ? this.uni : this.regs[l], v = o.value; f = o.size32 ? bitsToF((src[v] | src[v + 1] << 16) >>> 0) : halfToF(src[v]); }   // Number path (no BigInt)
     if (o.abs) f = Math.abs(f); if (o.neg) f = -f; return f;
   }
   write(l, o, v, width) {                         // integer write of the destination's size
@@ -71,15 +76,17 @@ class SimdGroup {
   }
   writeF(l, o, f, sat) {
     if (sat) f = Number.isNaN(f) ? 0 : Math.min(1, Math.max(0, f));
-    const size = o.size32 ? 32 : 16;
-    this.write(l, o, size === 32 ? BigInt(fToBits(fround(f))) : BigInt(fToHalf(f)), size);
+    if (!o || o.kind === 'none') return;
+    const dst = o.kind === 'uniform' ? this.uni : this.regs[l];
+    if (o.size32) { const b = fToBits(fround(f)); dst[o.value] = b & 0xffff; dst[o.value + 1] = b >>> 16; } else dst[o.value] = fToHalf(f);
   }
   dsize(o) { return o.size64 ? 64 : o.size32 ? 32 : 16; }
 
   // ---- run ----
   run(maxSteps = 1e6) {
     while (this.steps++ < maxSteps) {
-      const I = decode(this.code, this.pc);
+      let dc = DECODED.get(this.code); if (!dc) { dc = new Map(); DECODED.set(this.code, dc); }
+      let I = dc.get(this.pc); if (I === undefined) { I = decode(this.code, this.pc); dc.set(this.pc, I); }   // decoded once per program
       // G12 (A13) ends every program with the 16-bit word 0x0108 where Mesa's G13 stop is 0x0088 (capture 4, r138:
       // all 7 shader heap allocations end in it, followed by padding). Treated as stop.
       if (!I && this.code[this.pc] === 0x08 && this.code[this.pc + 1] === 0x01) return 'stop';
@@ -92,6 +99,7 @@ class SimdGroup {
     }
     return 'steps';
   }
+  release() { if (this.regs && REGPOOL.length < 8) REGPOOL.push(this.regs); this.regs = null; }   // call when the group's registers are no longer read
   forLanes(f) { for (let l = 0; l < LANES; l++) if (this.active(l)) f(l); }
   icmp(cond, a, b, w) {
     const sa = BigInt.asIntN(w, a), sb = BigInt.asIntN(w, b);

@@ -94,7 +94,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const eot = parsePipeline(mem, usc + BigInt(u32(record, 0x3c4) & ~0x3f));
   log(`3D job: ${width}x${height}, ${T}px tiles (${tilesX}x${tilesY}), USC 0x${usc.toString(16)}, background shader +0x${bg.shader.toString(16)}` +
     (bg.preshader ? ` preshader +0x${bg.preshader.toString(16)}` : '') + `, end-of-tile shader +0x${eot.shader.toString(16)}`);
-  const code = off => mem.bytes(usc + BigInt(off), 0x400);
+  const codeCache = new Map(), code = off => { if (!codeCache.has(off)) codeCache.set(off, mem.bytes(usc + BigInt(off), 0x400)); return codeCache.get(off); };
   const stats = { preshader: 0, bgGroups: 0, eotGroups: 0, blocks: 0, pixels: 0 };
 
   // background: shared uniforms, preshader once
@@ -159,7 +159,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
       const lanes = Math.min(T, width - tx * T), mask = lanes >= 32 ? 0xffffffff : (1 << lanes) - 1;
       const g = new SimdGroup({ code: code(bg.shader), mem, uniforms: bgUni.slice(), lanesActive: mask, tile: tileHook(row), sample: bgSample,
         sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0 });
-      g.run(1e5); stats.bgGroups++;
+      g.run(1e5); g.release(); stats.bgGroups++;
     }
     for (const t of tris) {                                  // triangles binned to this tile, in order
       if (t.x1 < tx * T || t.x0 > (tx + 1) * T || t.y1 < ty * T || t.y0 > (ty + 1) * T) continue;
@@ -178,7 +178,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
               G.writeF(l, { kind: 'reg', value: d.value + k * (d.size32 ? 2 : 1), size32: d.size32 }, (p.a * x + p.b * y + p.c) * w);
             }
           } });
-        g.run(1e5); stats.fragGroups++; for (let m = mask; m; m &= m - 1) stats.fragPixels++;
+        g.run(1e5); g.release(); stats.fragGroups++; for (let m = mask; m; m &= m - 1) stats.fragPixels++;
       }
     }
     const g = new SimdGroup({ code: code(eot.shader), mem, uniforms: eotUni.slice(), lanesActive: 1,
