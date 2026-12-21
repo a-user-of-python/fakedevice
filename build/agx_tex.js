@@ -4,7 +4,7 @@
 // Morton order inside a tile, tiles row-major); formats R8G8B8A8 / B8G8R8A8-swizzled unorm via the descriptor swizzle;
 // nearest or linear filtering, clamp/repeat wrap. Unverified on G12: tile size for images smaller than one tile
 // (approximated by the power-of-two size), sRGB decode, compression (rejected).
-const { unpack } = require('./agx_genxml.js');
+const unpack = (...a) => require('./agx_genxml.js').unpack(...a);   // lazy: the page has no cmdbuf.xml; G12Surface does not need it
 const MAXTILE = { 1: [128, 128], 2: [128, 64], 4: [64, 64], 8: [64, 32], 16: [32, 32] };
 const BPP = { R8: 1, R8G8: 2, R16: 2, R5G6B5: 2, R8G8B8A8: 4, R10G10B10A2: 4, R32: 4, R16G16: 4 };
 const morton = (x, y) => { let r = 0; for (let i = 0; i < 16; i++) r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1); return r >>> 0; };
@@ -41,3 +41,78 @@ class Texture {
   }
 }
 module.exports = { Texture, morton };
+
+// ---- G12 (A13) descriptors, read from backboardd's own frames in this boot (STAGE5-LOG r141) ----
+// Word 0 = the G13 layouts (cmdbuf.xml Texture / PBE) with a 6-bit channels field (the G13 value / 2: 0x00 R8, 0x14 R8G8B8A8,
+// 0x19 R16G16B16A16): dimension 0..3, layout 4..5 (0 linear, 1 twiddled), channels 6..11, type 12..14 (G13 Texture Type:
+// 0 unorm, 4 float, 5 XR). Texture: swizzle 3 bits x4 at 15..26 (R G B A 1 0), width - 1 at 27..40, height - 1 at 41..54;
+// word 1 address >> 4 at bits 2..37 (G13 bit 66), linear stride at bits 46..63 (<< 4, + 16 as Mesa's "stride - 16").
+// PBE: swizzle 2 bits x4 at 15..22, width - 1 at 23..36, height - 1 at 37..50; word 1 address >> 4 at bits 0..35; word 2 a
+// second address >> 4 (compression metadata / acceleration buffer, not modelled: this model writes and reads surfaces
+// uncompressed, which is self-consistent but is not what the hardware stores). Swizzle: colour component c is memory
+// channel swz[c] (BGRA surfaces: texture 0x60a, PBE 0xc6). Checked on backboardd's frames (r141): its 900x1792 render target
+// (channels 0x19 type 5 = BGRA10_XR, MTLPixelFormatBGRA10_XR: 64 bits per pixel, 10-bit XR value in the top of each 16-bit
+// container, value = (n - 384) / 510), the 129x158 BGRA8 linear apple logo (stride 528) and a 128x1 R8 lookup table.
+const FORMATS = {
+  '19:5': { bpp: 8, order: [0, 1, 2, 3], dec: v => ((v >> 6) - 384) / 510, enc: f => Math.max(0, Math.min(1023, Math.round(f * 510 + 384))) << 6, bits: 16 },   // BGRA10_XR
+  '19:4': { bpp: 8, order: [0, 1, 2, 3], dec: v => halfToFloat(v), enc: f => floatToHalf(f), bits: 16 },                                   // RGBA16F
+  '14:0': { bpp: 4, order: [0, 1, 2, 3], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },           // RGBA8 unorm
+  '0:0': { bpp: 1, order: [0], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                     // R8 unorm
+  '5:0': { bpp: 2, order: [0, 1], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                  // R8G8 unorm
+};
+function halfToFloat(h) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023; if (e === 0) return s * m * 2 ** -24; if (e === 31) return m ? NaN : s * Infinity; return s * (1 + m / 1024) * 2 ** (e - 15); }
+function floatToHalf(f) { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, f); const x = b.getUint32(0), s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 255) - 112, m = x & 0x7fffff; if (e <= 0) return s; if (e >= 31) return s | 0x7c00; return s | (e << 10) | (m >> 13); }
+class G12Surface {
+  // kind 'tex' (24-byte texture descriptor) or 'pbe'; mem: { bytes(va: bigint, n), write(va: bigint, Uint8Array) }
+  constructor(mem, va, kind) {
+    const b = mem.bytes(va, 24), q = o => b.slice(o, o + 8).reduceRight((v, x) => (v << 8n) | BigInt(x), 0n);
+    const w0 = q(0), w1 = q(8), w2 = q(16);
+    this.mem = mem; this.va = va; this.kind = kind; this.words = [w0, w1, w2];
+    this.dim = Number(w0 & 0xfn); this.layout = Number((w0 >> 4n) & 3n); this.channels = Number((w0 >> 6n) & 0x3fn); this.type = Number((w0 >> 12n) & 7n);
+    if (kind === 'tex') { const z = Number((w0 >> 15n) & 0xfffn); this.swz = [0, 1, 2, 3].map(c => (z >> (3 * c)) & 7); this.w = Number((w0 >> 27n) & 0x3fffn) + 1; this.h = Number((w0 >> 41n) & 0x3fffn) + 1; }
+    else { const z = Number((w0 >> 15n) & 0xffn); this.swz = [0, 1, 2, 3].map(c => (z >> (2 * c)) & 3); this.w = Number((w0 >> 23n) & 0x3fffn) + 1; this.h = Number((w0 >> 37n) & 0x3fffn) + 1; }
+    this.addr = kind === 'tex' ? ((w1 >> 2n) & 0xfffffffffn) << 4n : (w1 & 0xfffffffffn) << 4n;
+    this.meta = kind === 'pbe' ? (w2 & 0xfffffffffn) << 4n : null;
+    this.key = this.channels.toString(16) + ':' + this.type;
+    this.fmt = FORMATS[this.key];
+    if (!this.fmt) throw new Error(`${kind} format channels 0x${this.channels.toString(16)} type ${this.type} not modelled (descriptor 0x${va.toString(16)}: ${w0.toString(16)} ${w1.toString(16)} ${w2.toString(16)})`);
+    if (this.layout > 1) throw new Error('layout ' + this.layout + ' not modelled');
+    // tiles: Mesa's 16 KB tiles, except 8 bytes/pixel: 32x32 (backboardd's 900x1792 BGRA10_XR target is allocated 928x1792x8
+    // bytes with its metadata right after, which 64x32 tiles would overrun)
+    const bpp = this.fmt.bpp, [tw, th] = bpp === 8 ? [32, 32] : MAXTILE[bpp] || [32, 32];
+    this.tw = Math.min(tw, pot(this.w)); this.th = Math.min(th, pot(this.h)); this.tilesX = Math.ceil(this.w / this.tw);
+    // linear: G13 texture stride field (bits 110.. = word1 bits 46..63, shr 4); PBE linear stride not seen yet: width * bpp
+    this.stride = this.layout === 0 ? (kind === 'tex' ? (Number((w1 >> 46n) & 0x3ffffn) << 4) + 16 : this.w * bpp) : 0;
+  }
+  offset(x, y) {
+    const bpp = this.fmt.bpp;
+    if (this.layout === 0) return y * this.stride + x * bpp;
+    const tx = Math.floor(x / this.tw), ty = Math.floor(y / this.th);
+    return ((ty * this.tilesX + tx) * this.tw * this.th + morton(x % this.tw, y % this.th)) * bpp;
+  }
+  read(x, y) {                                          // -> [r, g, b, a] floats
+    const F = this.fmt, b = this.mem.bytes(this.addr + BigInt(this.offset(x, y)), F.bpp), n = F.order.length, ch = [0, 0, 0, 1];
+    for (let k = 0; k < n; k++) ch[k] = F.dec(F.bits === 16 ? b[2 * k] | b[2 * k + 1] << 8 : b[k]);
+    return this.swz.map(z => z < 4 ? ch[z] : z === 4 ? 1 : 0);
+  }
+  write(x, y, rgba) {
+    const F = this.fmt, n = F.order.length, out = new Uint8Array(F.bpp), ch = [0, 0, 0, 0];
+    this.swz.forEach((z, c) => { if (z < 4) ch[z] = rgba[c]; });
+    for (let k = 0; k < n; k++) { const v = F.enc(ch[k]); if (F.bits === 16) { out[2 * k] = v & 0xff; out[2 * k + 1] = v >> 8; } else out[k] = v; }
+    this.mem.write(this.addr + BigInt(this.offset(x, y)), out);
+  }
+  // sampler: G13 Sampler layout (Magnify 23..24, Minify 25..26, Wrap S 29..31, Wrap T 32..34, pixel coordinates bit 38)
+  sample(samplerWord, u, v) {
+    const sw = BigInt(samplerWord), pix = !!((sw >> 38n) & 1n), linear = Number((sw >> 23n) & 3n) === 1;
+    const wrapS = Number((sw >> 29n) & 7n), wrapT = Number((sw >> 32n) & 7n);
+    let x = pix ? u : u * this.w, y = pix ? v : v * this.h;
+    const wrap = (i, n, m) => m === 0 ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i));   // G13 Wrap: 0 repeat, else clamp (mirror not modelled)
+    if (!linear) return this.read(wrap(Math.floor(x), this.w, wrapS), wrap(Math.floor(y), this.h, wrapT));
+    x -= 0.5; y -= 0.5; const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const t = (i, j) => this.read(wrap(i, this.w, wrapS), wrap(j, this.h, wrapT));
+    const a = t(x0, y0), b = t(x0 + 1, y0), c = t(x0, y0 + 1), d = t(x0 + 1, y0 + 1);
+    return a.map((_, k) => (a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy);
+  }
+}
+module.exports.G12Surface = G12Surface;
+module.exports.G12_FORMATS = FORMATS;

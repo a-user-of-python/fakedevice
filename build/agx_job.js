@@ -16,7 +16,8 @@
 // Everything above was read from capture 4 (gputest clear, STAGE5-LOG r138). Unverified: tile size (16 vs 32),
 // the G12 texture descriptor beyond width/height/address, twiddled layout of the target, the compression metadata
 // page the descriptor's third word points at, and what the hardware does with more than one pixel format.
-const { SimdGroup, halfToF, bitsToF } = require('./agx_usc.js');
+const { SimdGroup, halfToF, bitsToF, fToHalf } = require('./agx_usc.js');
+const { G12Surface } = require('./agx_tex.js');
 const morton = (x, y) => { let r = 0; for (let i = 0; i < 16; i++) r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1); return r >>> 0; };   // as agx_tex.js
 
 const M40 = (1n << 40n) - 1n;
@@ -25,16 +26,28 @@ function u64(mem, va) { const b = mem.bytes(va, 8); let v = 0n; for (let i = 7; 
 function u32(buf, off) { return (buf[off] | buf[off + 1] << 8 | buf[off + 2] << 16 | buf[off + 3] << 24) >>> 0; }
 
 function parsePipeline(mem, va, max = 16) {
-  const p = { va, uniforms: [], textures: [], samplers: [], shader: null, preshader: null, words: [] };
+  const p = { va, uniforms: [], textures: [], samplers: [], shader: null, preshader: null, words: [], props: [] };
   for (let i = 0; i < max; i++) {
     const v = u64(mem, va + BigInt(8 * i)), tag = Number(v & 0xffn); p.words.push(v);
     const start = Number((v >> 8n) & 0xffn), size = Number((v >> 20n) & 0x3fn), addr = ((v >> 26n) << 2n) & M40;
-    if (tag === 0x03) p.uniforms.push({ start, size, addr });
-    else if (tag === 0x17) p.textures.push({ start, count: size, addr });
-    else if (tag === 0x13) p.samplers.push({ start, count: size, addr });
-    else if (tag === 0x1f || tag === 0x2f) { p.shader = Number((v >> 32n) & 0xffffffc0n); p.shaderTag = tag; p.shaderFlags = Number((v >> 32n) & 0x3fn); }
-    else if (p.shader !== null && (tag === 0x01 || tag === 0x00 || tag === 0x02)) { const c = Number((v >> 48n) & 0xffffn); p.preshader = tag === 1 && c ? (p.shader & ~0xffff) | c : null; break; }   // r139: 16-bit field, same 64 KB window as the shader (capture 5: shader +0x28440, field 0x8480, program at +0x28480)
-    else throw new Error('USC word 0x' + v.toString(16) + ' (tag 0x' + tag.toString(16) + ') at 0x' + (va + BigInt(8 * i)).toString(16) + ' not understood');
+    if (p.shader === null) {
+      if (tag === 0x03) p.uniforms.push({ start, size, addr });
+      else if (tag === 0x17) p.textures.push({ start, count: size, addr });
+      else if (tag === 0x13) p.samplers.push({ start, count: size, addr });
+      // shader word: low nibble 0xf (r140 saw 0x1f fragment / 0x2f vertex; backboardd's frames add 0x3f), code offset in
+      // bits 32..63 with flags in the low 6 bits (programs are 64-byte aligned in the heap)
+      else if ((tag & 0xf) === 0xf) { p.shader = Number((v >> 32n) & 0xffffffc0n); p.shaderTag = tag; p.shaderFlags = Number((v >> 32n) & 0x3fn); }
+      else throw new Error('USC word 0x' + v.toString(16) + ' (tag 0x' + tag.toString(16) + ') at 0x' + (va + BigInt(8 * i)).toString(16) + ' not understood');
+      continue;
+    }
+    // after the shader word (backboardd's frames, this boot): optional property words (tag 0x03, kept raw), then the
+    // preshader word: tag 0x01 = code offset in bits 48..63 inside the shader's 64 KB window (captures 4/5), tag 0x40 =
+    // code offset in bits 16..47 (backboardd: 0x0ba4c0c040 -> +0xba4c0, a program that writes uniforms), 0x00/0x02 = none.
+    if (tag === 0x03 && p.props.length < 2) { p.props.push(v); continue; }
+    if (tag === 0x01) { const c = Number((v >> 48n) & 0xffffn); p.preshader = c ? (p.shader & ~0xffff) | c : null; }
+    else if (tag === 0x40) { const c = Number((v >> 16n) & 0xffffffc0n); p.preshader = c || null; }
+    else if (tag !== 0x00 && tag !== 0x02) { p.words.pop(); }  // the next pipeline's first word: this one had no terminator
+    break;
   }
   if (p.shader === null) throw new Error('pipeline at 0x' + va.toString(16) + ' has no shader word');
   return p;
@@ -76,7 +89,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const usc = u64({ bytes: (va, n) => record.subarray(Number(va), Number(va) + n) }, 0x1b0n);
   const width = u32(record, 0xb0), height = u32(record, 0xb4);
   const tilesX = u32(record, 0x4c) & 0xffff, tilesY = u32(record, 0x4c) >>> 16;
-  const T = tileSize || (tilesX ? Math.ceil(width / tilesX) : 32);
+  const T = tileSize || 32;   // r141: record +0x4c is not a tile count (backboardd: 0x00080010 for 900x1792); any size works for this model, 32 as Mesa
   const bg = parsePipeline(mem, usc + BigInt(u32(record, 0x88) & ~0x3f));
   const eot = parsePipeline(mem, usc + BigInt(u32(record, 0x3c4) & ~0x3f));
   log(`3D job: ${width}x${height}, ${T}px tiles (${tilesX}x${tilesY}), USC 0x${usc.toString(16)}, background shader +0x${bg.shader.toString(16)}` +
@@ -89,32 +102,62 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   if (bg.preshader) { const g = new SimdGroup({ code: code(bg.preshader), mem, uniforms: bgUni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
   const eotUni = new Uint16Array(512); loadUniforms(mem, eot, eotUni);
   const textures = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => parseTexture(mem, t.addr + BigInt(24 * k))));
+  const surfaces = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => { try { return new G12Surface(mem, t.addr + BigInt(24 * k), 'pbe'); } catch (e) { log('render target: ' + e.message); return null; } }));
   for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)})`);
 
+  // texture sampling (smpf/smpi): texture and sampler state from the pipeline's texture (0x17) and sampler (0x13) words
+  const samplerFor = p => {
+    const tex = [], smp = [];
+    for (const t of p.textures) for (let k = 0; k < t.count; k++) tex[t.start + k] = t.addr + BigInt(24 * k);
+    for (const t of p.samplers) for (let k = 0; k < t.count; k++) smp[t.start + k] = u64(mem, t.addr + BigInt(8 * k));
+    const cache = new Map();
+    const surf = i => { if (!cache.has(i)) { if (tex[i] === undefined) throw new Error('texture ' + i + ' not bound'); cache.set(i, new G12Surface(mem, tex[i], 'tex')); } return cache.get(i); };
+    return (G, l, I) => {
+      const [, ts, ss, coord, lod] = I.srcs, D = I.dests[0];
+      if (I.mods.dim !== '2d') throw new Error('texture dim ' + I.mods.dim + ' not modelled');
+      if (ts.kind !== 'ts' || ss.kind !== 'ss') throw new Error('texture/sampler from registers not modelled');
+      const S = surf(ts.value), sw = smp[ss.value] === undefined ? 0n : smp[ss.value];
+      let u, v;
+      if (I.name === 'smpi') { u = Number(G.read(l, { ...coord, size32: 0 }, 16)); v = Number(G.read(l, { ...coord, value: coord.value + 1, size32: 0 }, 16)); }
+      else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
+      const c = I.name === 'smpi' ? S.read(Math.max(0, Math.min(S.w - 1, u)), Math.max(0, Math.min(S.h - 1, v))) : S.sample(sw, u, v);
+      const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
+      let k = 0; for (const ch of mask) { const val = c['xyzw'.indexOf(ch)]; G.writeF(l, { kind: 'reg', value: D.value + k * (d32 ? 2 : 1), size32: d32 }, val); k++; }
+    };
+  };
+  const bgSample = samplerFor(bg);
   const tris = prims.map(t => {
     const st = setupTriangle(t), fp = t.frag, uni = new Uint16Array(512); loadUniforms(mem, fp, uni);
     if (fp.preshader) { const g = new SimdGroup({ code: code(fp.preshader), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
-    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni };
+    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni, sample: samplerFor(fp) };
   });
   stats.fragGroups = 0; stats.fragPixels = 0;
-  const TB = 16;                                            // tile buffer bytes per pixel (st_tile offsets are in bytes)
+  const TB = 128;                                           // tile buffer bytes per pixel (st_tile offsets are in bytes)
+  // Tile buffer formats (r141): u8norm stores bytes (value * 255), i16 / f16 store the register's raw 16-bit halves
+  // (backboardd's shaders keep f16 colours there and its end-of-tile program writes them with imgwblk format i16), i32 raw 32-bit.
+  const TFMT = { u8norm: 1, i16: 2, f16: 2, i32: 4, i8: 1 };
   for (let ty = 0; ty * T < height; ty++) for (let tx = 0; tx * T < width; tx++) {
     const tb = new Uint8Array(T * T * TB);
     const tileHook = row => (G, l, I) => {
-      const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format;
-      if (fmt !== 'u8norm') throw new Error('tile format ' + fmt + ' not modelled');
+      const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format, esz = TFMT[fmt];
+      if (!esz) throw new Error('tile format ' + fmt + ' not modelled');
+      let px = l, py = row;
+      if (I.mods.explicit_coords) { const cs = I.srcs[1]; const c = Number(G.read(l, { kind: cs.kind, value: cs.value, size32: 1 }, 32)); px = c & 0xffff; py = c >>> 16; }
       const comps = typeof I.mods.mask === 'string' && I.mods.mask !== 'none' ? I.mods.mask.length : 4;
-      const base = (row * T + l) * TB + (I.imms.offset || 0);
+      const base = (py * T + px) * TB + (I.imms.offset || 0);
       for (let k = 0; k < comps; k++) {
-        const reg = { kind: 'reg', value: r.value + k * (r.size32 ? 2 : 1), size32: r.size32 };
-        if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))); tb[base + k] = Math.round(Math.min(1, Math.max(0, f)) * 255); }
-        else G.write(l, reg, BigInt(Math.round(tb[base + k] / 255 * 1024)));   // ld_tile not used by the clear job
+        const reg = { kind: 'reg', value: r.value + k * (r.size32 ? 2 : 1), size32: r.size32 }, o = base + k * esz;
+        if (fmt === 'u8norm') {
+          if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))); tb[o] = Math.round(Math.min(1, Math.max(0, f)) * 255); }
+          else G.writeF(l, reg, tb[o] / 255);
+        } else if (st) { let v = Number(G.read(l, reg, 8 * esz)); for (let b = 0; b < esz; b++) { tb[o + b] = v & 0xff; v = Math.floor(v / 256); } }
+        else { let v = 0; for (let b = esz - 1; b >= 0; b--) v = v * 256 + tb[o + b]; G.write(l, reg, BigInt(v)); }
       }
     };
     for (let row = 0; row < T; row++) {
       const py = ty * T + row; if (py >= height) break;
       const lanes = Math.min(T, width - tx * T), mask = lanes >= 32 ? 0xffffffff : (1 << lanes) - 1;
-      const g = new SimdGroup({ code: code(bg.shader), mem, uniforms: bgUni.slice(), lanesActive: mask, tile: tileHook(row),
+      const g = new SimdGroup({ code: code(bg.shader), mem, uniforms: bgUni.slice(), lanesActive: mask, tile: tileHook(row), sample: bgSample,
         sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0 });
       g.run(1e5); stats.bgGroups++;
     }
@@ -124,7 +167,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
         const py = ty * T + row; if (py >= height) break;
         let mask = 0; for (let i = 0; i < T && tx * T + i < width; i++) if (t.covers(tx * T + i + 0.5, py + 0.5)) mask |= 1 << i;
         if (!mask) continue;
-        const g = new SimdGroup({ code: t.code, mem, uniforms: t.uni.slice(), lanesActive: mask >>> 0, tile: tileHook(row),
+        const g = new SimdGroup({ code: t.code, mem, uniforms: t.uni.slice(), lanesActive: mask >>> 0, tile: tileHook(row), sample: t.sample,
           sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0,
           varyings: (G, l, I) => {
             const d = I.dests[0], cf = I.srcs[0].value, n = d.count || 1, x = tx * T + l + 0.5, y = py + 0.5;
@@ -141,11 +184,18 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     const g = new SimdGroup({ code: code(eot.shader), mem, uniforms: eotUni.slice(), lanesActive: 1,
       block: (G, l, I) => {                                  // imgwblk: srcs[0] = tile buffer byte offset, srcs[2] = texture
         if (I.mods.explicit_coords) throw new Error('imgwblk with explicit coordinates not modelled');
-        const off = Number(G.read(l, I.srcs[0], 16)), t = textures[I.srcs[2].value];
+        const off = Number(G.read(l, I.srcs[0], 16)), t = textures[I.srcs[2].value], S = surfaces[I.srcs[2].value], fmt = I.mods.format;
         if (!t) throw new Error('imgwblk texture ' + I.srcs[2].value + ' not bound');
         for (let row = 0; row < T; row++) for (let i = 0; i < T; i++) {
           const x = tx * T + i, y = ty * T + row; if (x >= t.width || y >= t.height) continue;
-          const s = (row * T + i) * TB + off, px = Uint8Array.of(tb[s], tb[s + 1], tb[s + 2], tb[s + 3]);
+          const s0 = (row * T + i) * TB + off;
+          if (fmt === 'i16' || fmt === 'f16') {               // tile holds f16 colours; the PBE converts to the target format
+            if (!S) throw new Error('imgwblk format ' + fmt + ' to an undecoded render target');
+            const c = [0, 1, 2, 3].map(k => halfToF(tb[s0 + 2 * k] | tb[s0 + 2 * k + 1] << 8));
+            S.write(x, y, c); stats.pixels++; continue;
+          }
+          if (fmt !== 'u8norm') throw new Error('imgwblk format ' + fmt + ' not modelled');
+          const px = Uint8Array.of(tb[s0], tb[s0 + 1], tb[s0 + 2], tb[s0 + 3]);
           const out = rtFormat === 'bgra8' ? Uint8Array.of(px[2], px[1], px[0], px[3]) : px;
           const o = layout === 'linear' ? (y * t.width + x) * 4 : (Math.floor(y / 64) * Math.ceil(t.width / 64) + Math.floor(x / 64)) * 64 * 64 * 4 + morton(x % 64, y % 64) * 4;
           mem.write(t.addr + BigInt(o), out); stats.pixels++;
@@ -155,7 +205,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     g.run(1e5); stats.eotGroups++;
   }
   log(`ran preshader x${stats.preshader}, background x${stats.bgGroups} groups, ${tris.length} triangle(s): fragment x${stats.fragGroups} groups / ${stats.fragPixels} pixels, end-of-tile x${stats.eotGroups}, ${stats.blocks} block stores, ${stats.pixels} pixels written`);
-  return { width, height, tile: T, bg, eot, textures, stats };
+  return { width, height, tile: T, bg, eot, textures, surfaces, stats };
 }
 
 module.exports = { runFragmentJob, parsePipeline, parseTexture, morton };
