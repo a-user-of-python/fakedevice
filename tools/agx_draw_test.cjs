@@ -55,10 +55,10 @@ wp(pipes + 0x40n, usc(0x03, 4, 4, 0x15000a8038n), 8); wp(pipes + 0x48n, (0x241n 
 wp(pipes + 0x80n, usc(0x17, 0, 1, 0x15000a8048n), 8); wp(pipes + 0x88n, usc(0x03, 4, 4, 0x15000a8060n), 8);
 wp(pipes + 0x90n, (0x3c1n << 32n) | 0x1fn, 8); wp(pipes + 0x98n, 0n, 8);
 wp(data + 0x48n, (63n << 23n) | (63n << 37n) | 0x512n, 8); wp(data + 0x50n, (0x9n << 60n) | (0x1500088000n >> 4n), 8);
-// firmware side: S, frag channel of pipe 0 (pair 1), its ring entry, command -> stamp -> 3D record
+// firmware side: S, frag channel of pipe 0 (pair 1), its ring entry {type, queue, write index}, queue {index block (size +0x50), ring of jobs} -> 3D record (type 1)
 const S = FWBASE + 0x100000n, state = FWBASE + 0x101000n, ring = FWBASE + 0x102000n, cmd = FWBASE + 0x103000n, stamp = FWBASE + 0x104000n, rec = FWBASE + 0x105000n;
 fw(S_ADDR, S); fw(S + 16n, state); fw(S + 24n, ring); fw(state, 0n, 4);
-fw(ring + 4n, cmd & 0xffffffffn, 4); fw(ring + 8n, cmd >> 32n, 4); fw(cmd, stamp); fw(stamp + 0x68n, rec);
+fw(ring + 4n, cmd & 0xffffffffn, 4); fw(ring + 8n, cmd >> 32n, 4); fw(ring + 12n, 1n, 4); fw(cmd, stamp); fw(cmd + 8n, stamp + 0x100n); fw(stamp + 0x50n, 128n, 4); fw(stamp + 0x100n, rec); fw(rec, 1n, 4);
 fw(rec + 0x1b0n, 0x1100000000n); fw(rec + 0x88n, 0x50044n, 4); fw(rec + 0x3c4n, 0x50084n, 4); fw(rec + 0xb0n, 64n, 4); fw(rec + 0xb4n, 64n, 4); fw(rec + 0x4cn, 0x00040004n, 4);
 const m = {
   readPhys: (p, n) => rp(BigInt(p), n), writePhys: (p, v, n) => wp(BigInt(p), v, n),

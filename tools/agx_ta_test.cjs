@@ -83,12 +83,12 @@ const vdm = gpuPage(0x15000b8000n), ppp = gpuPage(0x1500098000n), f2w = f => { c
 [0x00800000n, 0x00020002n, 0x500c4n, 0x282c0n, 0n].forEach((w, i) => wp(ppp + BigInt(4 * i), w, 4));
 [0x00000c00n, 0x80000000n, 0n, 0n, f2w(32), f2w(32), f2w(32), f2w(-32), 0n, f2w(1)].forEach((w, i) => wp(ppp + 0x20n + BigInt(4 * i), w, 4));
 [0x4000000en, 2n, 0x40004n, 0x8008n, 0n, 0x00000515n, 0x00098000n, 0x00000a15n, 0x00098020n, 0x61c00600n, 3n, 1n, 0n, 0xc0000000n].forEach((w, i) => wp(vdm + BigInt(4 * i), w, 4));
-// firmware side: S, vertex channel (pair 0) and frag channel (pair 1) of pipe 0, commands -> stamps -> TA / 3D records
+// firmware side: S, vertex channel (pair 0) and frag channel (pair 1) of pipe 0, queues {index block (size +0x50), ring of jobs} -> TA / 3D records (types 0 / 1)
 const S = FWBASE + 0x100000n, vstate = FWBASE + 0x101000n, vring = FWBASE + 0x101800n, state = FWBASE + 0x102000n, ring = FWBASE + 0x102800n;
 const vcmd = FWBASE + 0x103000n, cmd = FWBASE + 0x103800n, vstamp = FWBASE + 0x104000n, stamp = FWBASE + 0x104800n, ta = FWBASE + 0x105000n, rec = FWBASE + 0x108000n;
 fw(S_ADDR, S); fw(S, vstate); fw(S + 8n, vring); fw(S + 16n, state); fw(S + 24n, ring); fw(vstate, 0n, 4); fw(state, 0n, 4);
-fw(vring + 4n, vcmd & 0xffffffffn, 4); fw(vring + 8n, vcmd >> 32n, 4); fw(vcmd, vstamp); fw(vstamp + 0x68n, ta);
-fw(ring + 4n, cmd & 0xffffffffn, 4); fw(ring + 8n, cmd >> 32n, 4); fw(cmd, stamp); fw(stamp + 0x68n, rec);
+fw(vring + 4n, vcmd & 0xffffffffn, 4); fw(vring + 8n, vcmd >> 32n, 4); fw(vring + 12n, 1n, 4); fw(vcmd, vstamp); fw(vcmd + 8n, vstamp + 0x100n); fw(vstamp + 0x50n, 128n, 4); fw(vstamp + 0x100n, ta); fw(ta, 0n, 4);
+fw(ring + 4n, cmd & 0xffffffffn, 4); fw(ring + 8n, cmd >> 32n, 4); fw(ring + 12n, 1n, 4); fw(cmd, stamp); fw(cmd + 8n, stamp + 0x100n); fw(stamp + 0x50n, 128n, 4); fw(stamp + 0x100n, rec); fw(rec, 1n, 4);
 fw(ta + 4n, 1n, 4); fw(ta + 0x40n, 0x1500298000n); fw(ta + 0x88n, 0x15000b8000n); fw(ta + 0xc8n, 0x1100000000n);
 fw(rec + 4n, 1n, 4); fw(rec + 0x38n, 0x1500298000n);
 fw(rec + 0x1b0n, 0x1100000000n); fw(rec + 0x88n, 0x50044n, 4); fw(rec + 0x3c4n, 0x50084n, 4); fw(rec + 0xb0n, 64n, 4); fw(rec + 0xb4n, 64n, 4); fw(rec + 0x4cn, 0x00040004n, 4);
