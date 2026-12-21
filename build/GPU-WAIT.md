@@ -1,3 +1,24 @@
+# GPU job completion through the real firmware
+
+**Solved (r143, opt-in `GFX_HWJOB=1`).** The firmware starts, retires and reports every GPU job by itself. The model is `attachJobCompletion` in `build/agx_hw.js`. It sets status registers only,
+never stamps or messages. The older sections below are the search log; where they disagree with this one, this one is right.
+
+What was missing, in the order the firmware meets it:
+1. sgx-id +0x401c bits 3:0 read 0. The firmware loops over that many units (fw 0x16774) to build its vertex slots, so the vertex pipe had none and no job ever started. Now 1
+   (smallest working value; not read from a real A13).
+2. Handshakes it polls before the first job: write +0x16860 bit 0, wait for +0x16868 bit 0 set; write +0x16878 bit 0, wait for it to clear.
+3. Start registers: last write of a launch is 1 to +0x10100 (vertex) or +0x10040 (3D). The hardware slot was written just before to +0x100e8 (vertex) or +0x100e0 (3D).
+4. Completion: vertex = main status bit 2 with sub-status +0x10a38, 3D = bit 10 with +0x10a98; the sub-status bit is the slot number. Any other bank or slot bit is ignored.
+5. +0x16038 bit 0 = the render ran to its end. If it is clear after a 3D event, the firmware treats the render as paused, saves resume state and blocks the queue (fw 0x18ac4, 0x1b2dc).
+
+Checked in a cold boot (slice 8e6, vsync off): `tools/gfx_stampcheck.cjs` shows both stamps of each 3D job going from the old value to the job's value (0x100, then 0x200) after the event;
+the firmware sends 0x42000000000000 on endpoint 0x20 after each stage and powers the GPU down when idle.
+
+Limits: a job `build/agx_draw.js` could not draw gets no completion and stays stuck (counted in `g.hwJobs.stuck`). Starts and drawn jobs are paired by order per pipe. Models added here need a cold boot;
+older snapshots carry the old firmware state.
+
+---
+
 # What the AGX firmware waits for after a job is submitted (firmware-side completion)
 
 Status: investigation, no hardware model yet. Written 2026-12-21. Snapshots: no-vsync, no-shortcut cold boot, slice 8e6, GFX_DRAW=1
