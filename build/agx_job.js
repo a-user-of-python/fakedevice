@@ -44,7 +44,9 @@ function parsePipeline(mem, va, max = 16) {
     // preshader word: tag 0x01 = code offset in bits 48..63 inside the shader's 64 KB window (captures 4/5), tag 0x40 =
     // code offset in bits 16..47 (backboardd: 0x0ba4c0c040 -> +0xba4c0, a program that writes uniforms), 0x00/0x02 = none.
     if (tag === 0x03 && p.props.length < 2) { p.props.push(v); continue; }
-    if (tag === 0x01) { const c = Number((v >> 48n) & 0xffffn); p.preshader = c ? (p.shader & ~0xffff) | c : null; }
+    // tag 0x01: only a 64-byte aligned value is a program (backboardd's texture-blit background has 0x5474 there and no preshader: its
+    // uniforms come straight from the uniform words; running from +0x25474 hit zero padding).
+    if (tag === 0x01) { const c = Number((v >> 48n) & 0xffffn); p.preshader = c && !(c & 0x3f) ? (p.shader & ~0xffff) | c : null; }
     else if (tag === 0x40) { const c = Number((v >> 16n) & 0xffffffc0n); p.preshader = c || null; }
     else if (tag !== 0x00 && tag !== 0x02) { p.words.pop(); }  // the next pipeline's first word: this one had no terminator
     break;
