@@ -23,3 +23,17 @@ Job completion is not a status bit the hardware raises after the kick; the firmw
 posted afterwards is dropped by the scheduler. Missing piece is the step between "submit queued" (WFI at 0x30b50) and "job started": either a periodic
 tick/worker the fw expects (earlier notes: ktimer cb 0x27eec -> thread flag 0x40000000 -> tick worker 0x2ac18 never runs), or a response to the
 0x10190 / 0x10930 / 0x10938 resource request. Next: find the writer of the 0x71eac/0x71eb0 bit 14 (start) and what wakes it.
+
+## Update (same day, later)
+- Both doorbells call fw 0xb934(w0=3, w1=1) which calls the scheduler 0x174b0 (checked with BP 0xb934: two hits, both x0=3 x1=1).
+- The scheduler loop reaches 0x177b4 for pipe 0 and pipe 1 (the slot masks are non-zero) but reads the per-pipe in-flight mask word at
+  0x68374 / 0x6844c / 0x68524 (= 0x68328 + pipe*0xd8 + 0x4c), finds 0 and jumps to 0x17914 (pick a ready slot, call 0x1e2fc). Sub-status registers are only
+  consumed inside the 0x177b4 loop body (fw 0x177ec: loads 0xb2798+8.. i.e. sgx +0x10ac8 etc. copies), so with that mask 0 a posted sub-status is ignored.
+- Each submit handler (frag 0x7aa0, TA 0x159fc) calls 0x1c43c (writes sgx 0x10930/0x10938/0x10190) and then 0x1b4d4(mode 1, cmd, pipe); 0x1b4d4 returns at once
+  (0x1b678) because the in-flight bits for the pipe are 0. 0x1b4d4 is a dependency / in-flight check, not the launch.
+- sgx +0x14ce0: bit 0 is a busy flag polled by the fw (0xbdf0..0xbe08, power sequence run for status bit 3). Now cleared on write in `Sgx.wr` like +0x16870 (hardware
+  completes at once). With it, bit 3 runs a four step 0x100e8=0..3 / 0x14ce0=1 sequence and returns to WFI (1658 steps). Not a completion; kept because the plain
+  storage made the fw poll to its deadline.
+- Still open: which step sets the in-flight mask / marks bit 14 of 0x71eac (the function at 0xc5d4 inside 0xb934's mode-0 path sets it along with slot id and
+  counter +0xf8, then sets event bit 3 of 0xb2770). That path is entered by 0xb934(w0=0, w1!=0) only; nothing calls it with w0=0 in the submit pass, so the
+  likely trigger is the status-bit 3/4/5 handler (0x2d680 passes w0=0,w1=0) or a second caller; its inputs are the 0x1c43c resource request being answered.
