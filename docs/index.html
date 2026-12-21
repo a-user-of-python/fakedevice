@@ -6595,6 +6595,8 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   if (opts.gpuDraw !== undefined ? opts.gpuDraw : ENV.GFX_DRAW === '1') {
     if (g.mbox) g.draw = require('./agx_draw.js').attachGpuDraw(m, g, { log }); else log('gpu draw: needs the real mailbox (gfxMbox); off');
   }
+  // r143: job completion raised by the GPU hardware model once a job is drawn (build/agx_hw.js attachJobCompletion); opt-in.
+  if ((opts.gpuHwJob !== undefined ? opts.gpuHwJob : ENV.GFX_HWJOB === '1') && g.draw && g.hw) g.hwJobs = require('./agx_hw.js').attachJobCompletion(m, g, { log });
   // Display thread: show the GPU-drawn screen-sized render target in the page framebuffer (labelled "GPU render target", not scanout). build/gpu_present.js. Always on with GPU drawing (opts.gpuPresent === false / GFX_PRESENT=0 turn it off for tests).
   if ((opts.gpuPresent !== undefined ? opts.gpuPresent : ENV.GFX_PRESENT !== '0') && g.draw) g.present = require('./gpu_present.js').attachGpuPresent(m, g, { log });
   return g;
@@ -6791,7 +6793,8 @@ class SgxId extends Block {
     this.set(0x4000, 0x03011100n);               // ID_VERSION
     this.set(0x4010, 4n);                        // ID_COUNTS_1: cores per cluster
     this.set(0x4014, 1n << 16n);                 // ID_COUNTS_2: GP count 1 (HYPOTHESIS)
-    this.set(0x401c, 1n << 12n);                 // ID_CLUSTERS: 1
+    this.set(0x401c, (1n << 12n) | 1n);          // ID_CLUSTERS: 1. Bits 3:0 (r143): unit count the firmware loops over (fw 0x16774) to build its vertex slots, two per unit; 0 left the
+                                                 // vertex pipe without slots, so no job ever started. 1 = the smallest working value, not read from a real A13 (HYPOTHESIS).
     this.set(0x1500, 0xfn);                      // CORE_MASK_0: cores 0..3 present
   }
   // +0x1000: GPU power/perf-state request register (r119). The firmware writes (state | 0x10) and polls until the low 5
@@ -6829,11 +6832,15 @@ class Sgx extends Block {
   // clears (~250 us CNTPCT deadline): bit 0 is a busy flag the hardware drops when the command is done.
   wr(off, v) {
     v = BigInt(v);
+    if ((off === 0x10100 || off === 0x10040) && (v & 1n) && this.hw && this.hw.onKick) this.hw.onKick(off === 0x10100 ? 'ta' : '3d', Number(this.get(off === 0x10100 ? 0x100e8 : 0x100e0) & 0x1fn));   // r143, see attachJobCompletion
     if (off === 0x10a10 && this.hw && this.hw.irqModel) { this.set(POSTED, this.get(POSTED) & ~v); this.set(off, v); this.hw.refresh(); return; }   // r129: write-1-to-clear
     if (SUB_ACK.has(off) && this.hw && this.hw.irqModel) { const s = SUB_ACK.get(off); this.set(s, this.get(s) & ~(v & 0xffffffffn)); this.set(off, v); return; }
     // +0x14ce0 (r143): busy flag the firmware sets with bit 0 and polls until the hardware drops it (fw 0xbdf0..0xbe08, ~30 tick deadline); same
     // convention as +0x16870: the operation completes at once.
-    this.set(off, (off === 0x16870 || off === 0x14ce0) ? v & ~1n : v);
+    // +0x16860 (r143): request register (value = 1 | id << 8) of a request/acknowledge handshake the firmware runs in fw 0x23190..0x231f0: it writes the request
+    // and polls +0x16868 bit 0 (30 tick deadline). The hardware accepts the request at once: ack bit 0 set.
+    if (off === 0x16860 && (v & 1n)) this.set(0x16868, this.get(0x16868) | 1n);
+    this.set(off, (off === 0x16870 || off === 0x16878 || off === 0x14ce0) ? v & ~1n : v);
   }
   rd(off) { return off === 0x10a08 && this.hw && this.hw.irqModel ? this.hw.irqStatus : this.get(off); }   // GPU interrupt status (fw handler at va 0x...20e70)
   // r129: a hardware unit reports an event: set main status bit `bit` and OR `subMask` into its sub-status register.
@@ -6898,7 +6905,41 @@ function attachAgxHw(m, pack, log = () => {}) {
   return hw;
 }
 
-module.exports = { attachAgxHw, Block, AscLocal, MboxEmpty, SgxId, Sgx, SUB_STATUS };
+// Job completion (r143, opt-in GFX_HWJOB=1). What the firmware does, found by tracing it (build/GPU-WAIT.md): it programs a job, writing the hardware slot to +0x100e8 (vertex) or
+// +0x100e0 (3D), and starts it with a last write of 1 to +0x10100 (vertex) or +0x10040 (3D). When the job is finished the hardware sets that slot's bit in the unit's sub-status register
+// and raises the main status bit: vertex = bit 2 (+0x10a38), 3D = bit 10 (+0x10a98). Only the matching bank and slot bit make the firmware retire the job; it then writes the stamps,
+// starts the 3D job and messages the AP by itself. This model raises only those two registers, and only for a job the emulated GPU (build/agx_draw.js) has really finished: a job
+// that was not drawn stays unfinished. Both sides take jobs in order per pipe, so the n-th start belongs to the n-th job.
+const DONE_BIT = { ta: 2, '3d': 10 };
+// 3D status, bit 0: the render ran to its end. The firmware reads it after the 3D event (fw 0x18ac4): clear means the render was paused part way, and it saves +0x16908/+0x168d8 to resume
+// it later and blocks the job's queue (fw 0x1b2dc); set means finished, and it writes the job's completion values.
+const RENDER_DONE = 0x16038;
+function attachJobCompletion(m, g, opts = {}) {
+  const hw = g.hw, d = g.draw, sgx = hw.blocks.find(b => b.name === 'sgx'), log = s => { d.history.push(s); if (d.history.length > 100) d.history.shift(); if (opts.log) opts.log(s); };
+  const st = { kicks: { ta: 0, '3d': 0 }, done: { ta: 0, '3d': 0 }, stuck: { ta: 0, '3d': 0 }, waiting: { ta: [], '3d': [] } };
+  const results = { ta: [], '3d': [] }, seen = { taOk: 0, taBad: 0, ok: 0, bad: 0 };
+  hw.setIrqModel(true);
+  hw.onKick = (kind, slot) => { if (kind === '3d') sgx.set(RENDER_DONE, sgx.get(RENDER_DONE) & ~1n); st.kicks[kind]++; st.waiting[kind].push(slot); if (st.kicks[kind] <= 20) log(`gpu hw: ${kind} job started in slot ${slot}`); };
+  const take = () => {
+    const taOk = d.taJobs - d.taFailed, now = { taOk, taBad: d.taFailed, ok: d.drawn, bad: d.failed + d.skipped };
+    for (; seen.taOk < now.taOk; seen.taOk++) results.ta.push(true);
+    for (; seen.taBad < now.taBad; seen.taBad++) results.ta.push(false);
+    for (; seen.ok < now.ok; seen.ok++) results['3d'].push(true);
+    for (; seen.bad < now.bad; seen.bad++) results['3d'].push(false);
+    for (const kind of ['ta', '3d']) while (st.waiting[kind].length && results[kind].length) {
+      const slot = st.waiting[kind].shift();
+      if (!results[kind].shift()) { st.stuck[kind]++; log(`gpu hw: ${kind} job in slot ${slot} was not drawn: no completion raised`); continue; }
+      if (kind === '3d') sgx.set(RENDER_DONE, sgx.get(RENDER_DONE) | 1n);
+      st.done[kind]++; hw.postStatus(DONE_BIT[kind], 1n << BigInt(slot));
+      if (st.done[kind] <= 20) log(`gpu hw: ${kind} job in slot ${slot} finished: status bit ${DONE_BIT[kind]} raised`);
+    }
+  };
+  const run0 = m.run.bind(m);
+  m.run = max => { const s = run0(max); take(); return s; };   // after agx_draw's own poll, which wraps m.run before this
+  return st;
+}
+
+module.exports = { attachAgxHw, attachJobCompletion, Block, AscLocal, MboxEmpty, SgxId, Sgx, SUB_STATUS };
 
 } },
 "./agx_isa.js": { fn: function (module, exports) {
@@ -8327,14 +8368,18 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     // snapshot is that memory plus the JS side (IRQ lines, UART rx, devices' own snapshot(), m.snapExtras).
     // Restore into a machine built the same way (same pack, devices and env). The page JIT's function table is not
     // saved, so snapshots require KJIT off.
-    snapshot() {
+    // lazy: chunks is an iterator over live memory instead of a copy (snap.cjs streams it to disk; don't run the core meanwhile).
+    snapshot(lazy) {
       if (jitCompiled) throw new Error('snapshot: page JIT state is not saveable (run with KJIT unset)');
-      const mem = new Uint8Array(e.memory.buffer), CH = 1 << 16, chunks = [];
-      for (let o = 0; o < mem.length; o += CH) {          // sparse: only non-zero 64 KiB chunks
-        const c = mem.subarray(o, o + CH); let nz = false;
-        for (let i = 0; i < c.length; i += 8) if (c[i] | c[i+1] | c[i+2] | c[i+3] | c[i+4] | c[i+5] | c[i+6] | c[i+7]) { nz = true; break; }
-        if (nz) chunks.push([o, c.slice()]);
-      }
+      const mem = new Uint8Array(e.memory.buffer), CH = 1 << 16;
+      const live = function* () {
+        for (let o = 0; o < mem.length; o += CH) {        // sparse: only non-zero 64 KiB chunks
+          const c = mem.subarray(o, o + CH); let nz = false;
+          for (let i = 0; i < c.length; i += 8) if (c[i] | c[i+1] | c[i+2] | c[i+3] | c[i+4] | c[i+5] | c[i+6] | c[i+7]) { nz = true; break; }
+          if (nz) yield [o, lazy ? c : c.slice()];
+        }
+      };
+      const chunks = lazy ? live() : [...live()];
       return { core: 'wasm', build: module_.hash, memLen: mem.length, chunks, irqPin, ctx, cpIrq: cp.irqPin, uartRx: uartRxQueue.slice(),
         mmioLog: [...mmioLog], devices: devices.map(d => d.snapshot ? d.snapshot() : null),
         cpDevices: cp.devices.map(d => d.snapshot ? d.snapshot() : null),
