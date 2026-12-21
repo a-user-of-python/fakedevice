@@ -45,3 +45,13 @@ tick/worker the fw expects (earlier notes: ktimer cb 0x27eec -> thread flag 0x40
   [[0x68000]+0x190] == 1, pipe records at [[0x68000]+0x170/0x178/0x180] +0xc/+0x24 idle) says there is work.
 - Writing pipe state words (+0xc) to 1..7 in the held-job snapshot changes nothing; with the 1 ms timer model (GFX_TIMER=1) the fw runs 0x87f8 once and repeats the
   0x10930/0x10938/0x10190 writes, then idles again. So the wall is still: after the resource request nothing in the model answers it.
+
+## Update 4 (slot picker 0x1e2fc: why the queued commands are not started)
+- fw 0x87f8 is the ring consumer (the submit path), not a later start. After it, picker 0x1e2fc(pipe struct, pipe idx) runs three times (idx 0,1,0). For both queued
+  commands it takes the path 0x1e520..0x1e590 and skips them: the launch callback (table at 0x70a20+, = 0x7444/0x155a0 handlers, via blr at 0x1e5a4) is only
+  called when ((pipeDesc[+0xa4] ^ pipeDesc[+0x94]) & cmd[+0x4c]) & entry[+0x48] != 0, with pipeDesc = 0x68328 + idx*0xd8. Observed: cmd[+0x4c]=0xffffffff,
+  entry[+0x48]=0 (entry at AP buffer 0xffffffa0030000f0, i.e. +0x138 of the vertex cmd buffer), xor=0 for the picked pipe. Also in the held state pipeDesc[+0xa4]=7,
+  [+0x94]=0 for pipe 0. So the start decision depends on bit masks that the AP (command buffer fields at +0x48) and some toggle bitmaps (0x68328+0x94/0xa4)
+  provide; no hardware register is involved before the first kick. Next step is identifying the writers of pipeDesc +0x94/+0xa4 (fw 0x15xxx/0x7xxx handlers) and the AP
+  field entry+0x48 (UAT command buffer layout, see Asahi 'WorkCommand' fields).
+- Tools: /tmp scripts used for this (watch fw words per step, picker range trace) were ad hoc; the pattern is in tools/gfx_fwtrace.cjs (single-step with a watch list).
