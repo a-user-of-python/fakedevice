@@ -2229,3 +2229,8 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   (not 64-byte aligned; the blit takes its uniforms straight from the uniform words). parsePipeline now ignores unaligned values. Replayed
   offline (tools/gpu_jobreplay.cjs runs/fr/pj.3, cmd/record pairs): the frame draws, Apple logo + progress bar (project file
   springboard-boot/progress-bar-frame-no-shortcut.png). gpu_jobsnap/gpu_jobreplay/gpu_jobshaders take `cmd/record` (FROM=<ic> for jobsnap).
+- r142 later: graphics-mode boots showed noise on the screen from ~6.5e10 (and one run panicked in pmap_mark_page_as_ppl_page "page is not
+  free", not repeatable). Cause: boot_args memSize was the whole DRAM size while physBase sits anchorGap (8 MiB) below DRAM's base, so the
+  kernel managed RAM up to 0x9007fffff, over the framebuffer at 0x9_0000_0000, and handed the logo pages out as ordinary memory (first
+  reuse seen at 6.514e10 by polling the framebuffer). Not a kernel free: ml_static_mfree (0xfffffff007bd88a4) never touches it. Fix:
+  boot.js memSize = dramBase + DRAM size - physBase. Cold boot (kb overlay, 8e6, drawing off) to 7.5e10: logo intact, no panic.

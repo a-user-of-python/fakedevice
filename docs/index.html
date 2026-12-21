@@ -4157,7 +4157,11 @@ function buildBootArgs(m, bootArgsAddr, adtAddr, adtLen, topOfKernelData, pack =
   w16(L.version, pack.bootArgs.version);     // Version
   w64(L.virtBase, virtBase);                 // virtBase
   w64(L.physBase, physBase);                 // physBase
-  w64(L.memSize, BigInt(pack.memory.memSize));  // memSize
+  // memSize counts from physBase, so the RAM the kernel manages ends at physBase + memSize. With the anchor shift physBase sits
+  // anchorGap below DRAM's base, so memSize must shrink by the same amount: otherwise the kernel's RAM ran 8 MiB past DRAM's end
+  // and over the framebuffer at 0x9_0000_0000, and in graphics mode the kernel handed the boot-logo pages out as ordinary memory
+  // (screen turned to noise at ~6.5e10; r142).
+  w64(L.memSize, BigInt(pack.memory.dramBase) + BigInt(pack.memory.memSize) - physBase);  // memSize
   w64(L.topOfKernelData, topOfKernelData);   // topOfKernelData
   // Video (at L.video, 48 bytes; Boot_Video: baseAddr, display, rowBytes, width, height, depth).
   // All zero = no framebuffer (serial only). With a framebuffer, iBoot hands the kernel a

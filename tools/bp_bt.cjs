@@ -2,7 +2,7 @@
 const S = require('../build/snap.cjs');
 const m = S.machine(() => {}); m.restore(S.load(process.argv[2]).snap); m.setJit(true);
 m.addBreakpoint(BigInt('0x' + process.argv[3]));
-while (m.status === 'ready' && m.icount < Number(process.argv[4])) m.run(5e6);
+while (m.status === 'ready' && m.icount < Number(process.argv[4])) m.run(Number(process.env.SLICE || 8e6));
 console.log('ic', m.icount, 'pc', m.pc.toString(16), m.status);
 const strip = v => v | 0xFFFFFF8000000000n;
 let o = ''; for (let i = 0; i < 8; i++) o += `x${i}=${m.regs[i].toString(16)} `; console.log(o, 'lr', strip(m.regs[30]).toString(16));
