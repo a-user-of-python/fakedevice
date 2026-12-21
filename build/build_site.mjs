@@ -5,7 +5,7 @@ const page = new URL('../docs/index.html', import.meta.url);
 const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js', 'gpu_probe.js', 'gpu_capture.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
 if (src.some(s => s.includes('</script'))) throw new Error('script body contains </script');
 // Node-style modules the page's require shim can serve (browser_shims.js): the GPU firmware core and its hardware model.
-const mods = ['coproc.js', 'agx_hw.js', 'agx_isa.js', 'agx_usc.js', 'agx_job.js', 'agx_ta.js', 'agx_draw.js', 'agx_tex.js', 'gpu_present.js'].map(f => [f, readFileSync(new URL('./' + f, import.meta.url), 'utf8')]);
+const mods = ['coproc.js', 'agx_hw.js', 'agx_isa.js', 'agx_jit.js', 'agx_usc.js', 'agx_job.js', 'agx_ta.js', 'agx_draw.js', 'agx_tex.js', 'gpu_present.js'].map(f => [f, readFileSync(new URL('./' + f, import.meta.url), 'utf8')]);
 if (mods.some(([, s]) => s.includes('</script'))) throw new Error('script body contains </script');
 const modsJs = 'var __pageModules = {\n' + mods.map(([f, s]) => JSON.stringify('./' + f) + ': { fn: function (module, exports) {\n' + s + '\n} }').join(',\n') + '\n};\n';
 // Data files those modules read with fs.readFileSync (the page's fs shim serves them): the AGX instruction set (Mesa AGX2.xml, MIT).

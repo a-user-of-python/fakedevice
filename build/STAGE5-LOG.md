@@ -2247,3 +2247,9 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   CommCenter (carrier bundles) 23 %, identityservicesd and lockdownd (RSA key generation) 7.5 % each, PowerUIAgent (Core ML model
   compile) 7.6 %, analyticsd 7.3 %. No retry or crash loop among the profiled ones.
 - The launchers that looked stuck (kps shows 'xpcproxy') sit at dyld's first instruction or mid-launch: runnable, low priority, not blocked.
+- r143 GPU drawing speed: build/agx_jit.js turns each decoded shader instruction into a JS function for the whole 32-lane group (no BigInt,
+  operands resolved once); agx_job.js / agx_tex.js do texture samples, tile buffer access, varyings and block stores per group. The
+  interpreter stays the reference (AGX_JIT=0; tools/agx_jit_test.cjs compares both). backboardd's 900x1792 progress-bar frame, offline:
+  13.9 s -> 1.8 s, same render target bytes as the reference path.
+- Layout fix found on the way: tiles smaller than the full tile interleave x and y only while both sides have bits left (Mesa ail). The old
+  plain Morton order read a 128x1 R8 lookup table (used by backboardd's shader at +0x36d80) from past its end.

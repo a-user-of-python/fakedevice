@@ -7,7 +7,20 @@
 const unpack = (...a) => require('./agx_genxml.js').unpack(...a);   // lazy: the page has no cmdbuf.xml; G12Surface does not need it
 const MAXTILE = { 1: [128, 128], 2: [128, 64], 4: [64, 64], 8: [64, 32], 16: [32, 32] };
 const BPP = { R8: 1, R8G8: 2, R16: 2, R5G6B5: 2, R8G8B8A8: 4, R10G10B10A2: 4, R32: 4, R16G16: 4 };
-const morton = (x, y) => { let r = 0; for (let i = 0; i < 16; i++) r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1); return r >>> 0; };
+const SPREAD = new Uint16Array(256); for (let i = 0; i < 256; i++) for (let b = 0; b < 8; b++) SPREAD[i] |= ((i >> b) & 1) << (2 * b);
+const morton = (x, y) => { if ((x | y) < 256) return SPREAD[x] | SPREAD[y] << 1; let r = 0; for (let i = 0; i < 16; i++) r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1); return r >>> 0; };
+// Texel index inside a tile (Mesa ail: x and y bits interleave while both sides have bits left, then the longer side's bits follow in order, so a
+// 128x1 tile is plain linear). Equal to morton() for square tiles and for the 2:1 full-size ones.
+const TILEIX = new Map();
+const tileIndex = (x, y, tw, th) => {
+  const key = tw * 65536 + th; let T = TILEIX.get(key);
+  if (!T) {
+    const mx = [], my = []; let bit = 0; for (let i = 0; (1 << i) < tw || (1 << i) < th; i++) { if ((1 << i) < tw) mx.push(bit++); if ((1 << i) < th) my.push(bit++); }
+    const tab = (n, m) => Uint32Array.from({ length: n }, (_, v) => m.reduce((r, b, i) => r | ((v >> i) & 1) << b, 0));
+    T = [tab(tw, mx), tab(th, my)]; TILEIX.set(key, T);
+  }
+  return T[0][x] | T[1][y];
+};
 const pot = n => { let p = 1; while (p < n) p <<= 1; return p; };
 class Texture {
   constructor(descBytes, read) {          // read(addr: number, n) -> Uint8Array
@@ -21,7 +34,7 @@ class Texture {
   offset(x, y) {
     if (this.d.Layout === 'Linear') return y * Number(this.d.Stride) + x * this.bpp;    // Stride field is shr(4)-decoded
     const tx = Math.floor(x / this.tw), ty = Math.floor(y / this.th);
-    return ((ty * this.tilesX + tx) * this.tw * this.th + morton(x % this.tw, y % this.th)) * this.bpp;
+    return ((ty * this.tilesX + tx) * this.tw * this.th + tileIndex(x % this.tw, y % this.th, this.tw, this.th)) * this.bpp;
   }
   texel(x, y) {                           // -> [r,g,b,a] floats after swizzle
     const b = this.read(this.addr + this.offset(x, y), this.bpp);
@@ -62,6 +75,9 @@ const FORMATS = {
 };
 function halfToFloat(h) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023; if (e === 0) return s * m * 2 ** -24; if (e === 31) return m ? NaN : s * Infinity; return s * (1 + m / 1024) * 2 ** (e - 15); }
 function floatToHalf(f) { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, f); const x = b.getUint32(0), s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 255) - 112, m = x & 0x7fffff; if (e <= 0) return s; if (e >= 31) return s | 0x7c00; return s | (e << 10) | (m >> 13); }
+const DEC = new Map(), ENC = new Map();              // per format: every container value decoded, every half value encoded
+const decTable = (key, F) => { let t = DEC.get(key); if (!t) { t = new Float64Array(F.bits === 16 ? 65536 : 256); for (let i = 0; i < t.length; i++) t[i] = F.dec(i); DEC.set(key, t); } return t; };
+const encTable = (key, F) => { let t = ENC.get(key); if (!t) { t = new Uint16Array(65536); for (let i = 0; i < 65536; i++) t[i] = F.enc(halfToFloat(i)); ENC.set(key, t); } return t; };
 class G12Surface {
   // kind 'tex' (24-byte texture descriptor) or 'pbe'; mem: { bytes(va: bigint, n), write(va: bigint, Uint8Array) }
   constructor(mem, va, kind) {
@@ -88,12 +104,62 @@ class G12Surface {
     const bpp = this.fmt.bpp;
     if (this.layout === 0) return y * this.stride + x * bpp;
     const tx = Math.floor(x / this.tw), ty = Math.floor(y / this.th);
-    return ((ty * this.tilesX + tx) * this.tw * this.th + morton(x % this.tw, y % this.th)) * bpp;
+    return ((ty * this.tilesX + tx) * this.tw * this.th + tileIndex(x % this.tw, y % this.th, this.tw, this.th)) * bpp;
   }
   read(x, y) {                                          // -> [r, g, b, a] floats
     const F = this.fmt, b = this.mem.bytes(this.addr + BigInt(this.offset(x, y)), F.bpp), n = F.order.length, ch = [0, 0, 0, 1];
     for (let k = 0; k < n; k++) ch[k] = F.dec(F.bits === 16 ? b[2 * k] | b[2 * k + 1] << 8 : b[k]);
     return this.swz.map(z => z < 4 ? ch[z] : z === 4 ? 1 : 0);
+  }
+  // Fast paths (same results as read / write / sample, checked by tools/agx_jit_test.cjs).
+  // texels(bx, by): the 32x32 block at (32 bx, 32 by) decoded to doubles, r g b a per texel, kept for the life of this object
+  // (one job: the CPU does not run meanwhile, and a job's own target is written through another object).
+  texels(bx, by) {
+    const key = by * 1024 + bx, B = this.blocks || (this.blocks = new Map()); let t = B.get(key); if (t) return t;
+    const F = this.fmt, bpp = F.bpp, n = F.order.length, x0 = bx * 32, y0 = by * 32, nx = Math.min(32, this.w - x0), ny = Math.min(32, this.h - y0);
+    t = new Float64Array(4096); const ch = [0, 0, 0, 1], dec = decTable(this.key, F);
+    let buf, at;
+    if (this.layout === 0) { const base = this.offset(x0, y0); buf = this.mem.bytes(this.addr + BigInt(base), (ny - 1) * this.stride + nx * bpp); at = (x, y) => y * this.stride + x * bpp; }
+    else if (this.tw >= 32 && this.th >= 32) { buf = this.mem.bytes(this.addr + BigInt(this.offset(x0, y0)), 1024 * bpp); at = (x, y) => morton(x, y) * bpp; }   // a 32x32 block is contiguous in Morton order
+    else { const base = this.offset(0, 0); buf = this.mem.bytes(this.addr + BigInt(base), this.tilesX * this.tw * Math.ceil(this.h / this.th) * this.th * bpp); at = (x, y) => this.offset(x0 + x, y0 + y); }
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+      const o = at(x, y), d = (y * 32 + x) * 4;
+      for (let k = 0; k < n; k++) ch[k] = dec[F.bits === 16 ? buf[o + 2 * k] | buf[o + 2 * k + 1] << 8 : buf[o + k]];
+      for (let c = 0; c < 4; c++) { const z = this.swz[c]; t[d + c] = z < 4 ? ch[z] : z === 4 ? 1 : 0; }
+    }
+    B.set(key, t); return t;
+  }
+  // sampler(word) -> (u, v, out): sample() with the sampler word decoded once; out gets r g b a
+  sampler(samplerWord) {
+    const sw = BigInt(samplerWord), pix = !!((sw >> 38n) & 1n), linear = Number((sw >> 23n) & 3n) === 1, W = this.w, H = this.h;
+    const wS = Number((sw >> 29n) & 7n) === 0, wT = Number((sw >> 32n) & 7n) === 0;
+    const wrap = (i, n, rep) => rep ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i));
+    const ok = Number.isFinite;
+    if (!linear) return (u, v, out) => {
+      if (!ok(u) || !ok(v)) { const r = this.sample(samplerWord, u, v); for (let k = 0; k < 4; k++) out[k] = r[k]; return; }
+      const x = wrap(Math.floor(pix ? u : u * W), W, wS), y = wrap(Math.floor(pix ? v : v * H), H, wT), t = this.texels(x >> 5, y >> 5), o = ((y & 31) * 32 + (x & 31)) * 4;
+      out[0] = t[o]; out[1] = t[o + 1]; out[2] = t[o + 2]; out[3] = t[o + 3];
+    };
+    return (u, v, out) => {
+      if (!ok(u) || !ok(v)) { const r = this.sample(samplerWord, u, v); for (let k = 0; k < 4; k++) out[k] = r[k]; return; }
+      const x = (pix ? u : u * W) - 0.5, y = (pix ? v : v * H) - 0.5, x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const xa = wrap(x0, W, wS), xb = wrap(x0 + 1, W, wS), ya = wrap(y0, H, wT), yb = wrap(y0 + 1, H, wT);
+      const A = this.texels(xa >> 5, ya >> 5), B = this.texels(xb >> 5, ya >> 5), C = this.texels(xa >> 5, yb >> 5), D = this.texels(xb >> 5, yb >> 5);
+      const a = ((ya & 31) * 32 + (xa & 31)) * 4, b = ((ya & 31) * 32 + (xb & 31)) * 4, c = ((yb & 31) * 32 + (xa & 31)) * 4, d = ((yb & 31) * 32 + (xb & 31)) * 4;
+      for (let k = 0; k < 4; k++) out[k] = (A[a + k] * (1 - fx) + B[b + k] * fx) * (1 - fy) + (C[c + k] * (1 - fx) + D[d + k] * fx) * fy;
+    };
+  }
+  // write a 32x32 block of half-float rgba colours (tile16[at + stride * (y * 32 + x) + c]); false if this surface has no contiguous 32x32 blocks
+  writeHalfBlock(bx, by, tile16, at, stride) {
+    if (this.layout !== 1 || this.tw < 32 || this.th < 32) return false;
+    const F = this.fmt, bpp = F.bpp, n = F.order.length, x0 = bx * 32, y0 = by * 32, nx = Math.min(32, this.w - x0), ny = Math.min(32, this.h - y0); if (nx <= 0 || ny <= 0) return true;
+    const va = this.addr + BigInt(this.offset(x0, y0)), buf = nx === 32 && ny === 32 ? new Uint8Array(1024 * bpp) : this.mem.bytes(va, 1024 * bpp), enc = encTable(this.key, F), zero = F.enc(0);
+    const from = [-1, -1, -1, -1]; this.swz.forEach((z, c) => { if (z < 4) from[z] = c; });
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+      const s = at + stride * (y * 32 + x), o = morton(x, y) * bpp;
+      for (let k = 0; k < n; k++) { const v = from[k] < 0 ? zero : enc[tile16[s + from[k]]]; if (F.bits === 16) { buf[o + 2 * k] = v; buf[o + 2 * k + 1] = v >> 8; } else buf[o + k] = v; }
+    }
+    this.mem.write(va, buf); return true;
   }
   write(x, y, rgba) {
     const F = this.fmt, n = F.order.length, out = new Uint8Array(F.bpp), ch = [0, 0, 0, 0];
