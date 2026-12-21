@@ -129,7 +129,9 @@ class Sgx extends Block {
     v = BigInt(v);
     if (off === 0x10a10 && this.hw && this.hw.irqModel) { this.set(POSTED, this.get(POSTED) & ~v); this.set(off, v); this.hw.refresh(); return; }   // r129: write-1-to-clear
     if (SUB_ACK.has(off) && this.hw && this.hw.irqModel) { const s = SUB_ACK.get(off); this.set(s, this.get(s) & ~(v & 0xffffffffn)); this.set(off, v); return; }
-    this.set(off, off === 0x16870 ? v & ~1n : v);
+    // +0x14ce0 (r143): busy flag the firmware sets with bit 0 and polls until the hardware drops it (fw 0xbdf0..0xbe08, ~30 tick deadline); same
+    // convention as +0x16870: the operation completes at once.
+    this.set(off, (off === 0x16870 || off === 0x14ce0) ? v & ~1n : v);
   }
   rd(off) { return off === 0x10a08 && this.hw && this.hw.irqModel ? this.hw.irqStatus : this.get(off); }   // GPU interrupt status (fw handler at va 0x...20e70)
   // r129: a hardware unit reports an event: set main status bit `bit` and OR `subMask` into its sub-status register.
