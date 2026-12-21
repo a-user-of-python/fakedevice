@@ -201,7 +201,7 @@ function attachAgxHw(m, pack, log = () => {}) {
   return hw;
 }
 
-// Job completion (r143, opt-in GFX_HWJOB=1). What the firmware does, found by tracing it (build/GPU-WAIT.md): it programs a job, writing the hardware slot to +0x100e8 (vertex) or
+// Job completion (r143, on with GPU drawing). What the firmware does, found by tracing it (build/GPU-WAIT.md): it programs a job, writing the hardware slot to +0x100e8 (vertex) or
 // +0x100e0 (3D), and starts it with a last write of 1 to +0x10100 (vertex) or +0x10040 (3D). When the job is finished the hardware sets that slot's bit in the unit's sub-status register
 // and raises the main status bit: vertex = bit 2 (+0x10a38), 3D = bit 10 (+0x10a98). Only the matching bank and slot bit make the firmware retire the job; it then writes the stamps,
 // starts the 3D job and messages the AP by itself. This model raises only those two registers, and only for a job the emulated GPU (build/agx_draw.js) has really finished: a job
