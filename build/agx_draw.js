@@ -103,13 +103,35 @@ function attachGpuDraw(m, g, opts = {}) {
     return null;
   };
   const complete = (record, from, what) => { const k = metaOf(record, from); if (k) st.completions.push({ ...k, what }); else H('gpu draw: no completion stamp found in the ' + what + ' record'); };
-  const recordOf = cmdVA => { const stamp = rd(cmdVA), rec = stamp ? rd(stamp + 0x68n) : null, rp = rec ? pa(rec) : null; return rp === null ? { rec } : { rec, record: block(rp, 0x900) }; };
+  // A job is a command VA, or { cmd, rec } when its record was resolved as it was queued: the kernel reuses one command struct
+  // per pipe and repoints it at each new record, so reading it later can give a newer job's record (r141).
+  // The command struct's first word points at a queue object whose +0x60.. lists the pipe's job records (3D: pairs {job, record}
+  // at +0x60 + 16k; TA: records among them). Each record carries its completion value (JobMeta), increasing per job, so the job a
+  // ring entry stands for is the listed record with the smallest value above the last one this channel ran (r141; the old
+  // queue +0x68 is only ever the first job's record).
+  const lastVal = new Map();
+  const recVAOf = (j, chan) => {
+    if (typeof j === 'object') return j.rec;
+    const q = rd(j); if (!q) return null;
+    const first = rd(q + 0x68n); if (chan === undefined) return first;
+    let best = null, bestV = Infinity; const floor = lastVal.get(chan) || 0;
+    for (let o = 0x60n; o < 0x200n; o += 8n) {
+      const v = rd(q + o); if (!v || !isFw(v)) continue;
+      const rp = pa(v); if (rp === null) continue;
+      const k = metaOf(block(rp, 0x900), chan % 3 === 0 ? 0x400 : 0x800); if (!k || k.value <= floor) continue;
+      if (k.value < bestV) { bestV = k.value; best = v; }
+    }
+    if (best === null) return first;
+    lastVal.set(chan, bestV); return best;
+  };
+  const cmdOf = j => typeof j === 'object' ? j.cmd : j;
+  const recordOf = cmdVA => { const rec = recVAOf(cmdVA), rp = rec ? pa(rec) : null; return rp === null ? { rec } : { rec, record: block(rp, 0x900) }; };
   const u64le = (b, o) => b.slice(o, o + 8).reduceRight((v, x) => (v << 8n) | BigInt(x), 0n);
   const u32le = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
   function vertex(cmdVA) {
     st.taJobs++;
     const { rec, record } = recordOf(cmdVA);
-    if (!record) { st.taFailed++; H('gpu draw: vertex command 0x' + cmdVA.toString(16) + ': no TA record'); return; }
+    if (!record) { st.taFailed++; H('gpu draw: vertex command 0x' + cmdOf(cmdVA).toString(16) + ': no TA record'); return; }
     complete(record, 0x400, 'TA');                              // the hardware reports a job done even when this model failed it
     const c = ctxRoot(u32le(record, 4), u64le(record, 0xc8) & 0xffffffffffn); if (!c) { st.taFailed++; H('gpu draw: TA job: no GPU context'); return; }
     const lines = [];
@@ -125,8 +147,8 @@ function attachGpuDraw(m, g, opts = {}) {
   }
   function draw(cmdVA, force) {
     if (!force) st.jobs++;
-    const stamp = rd(cmdVA), rec = stamp ? rd(stamp + 0x68n) : null;
-    if (!rec) { st.failed++; H('gpu draw: frag command 0x' + cmdVA.toString(16) + ': no 3D record'); return; }
+    const rec = recVAOf(cmdVA);
+    if (!rec) { st.failed++; H('gpu draw: frag command 0x' + cmdOf(cmdVA).toString(16) + ': no 3D record'); return; }
     const rp = pa(rec); if (rp === null) { st.failed++; H('gpu draw: 3D record 0x' + rec.toString(16) + ' not mapped'); return; }
     const record = block(rp, 0x900);
     const usc = record.slice(0x1b0, 0x1b8).reduceRight((v, b) => (v << 8n) | BigInt(b), 0n);
@@ -147,6 +169,7 @@ function attachGpuDraw(m, g, opts = {}) {
       const t = r.textures[0];
       st.drawn++; st.pixels += r.stats.pixels;
       st.last = { cmdVA, rec, ctx: c.ctx, triangles: prims.length, surface: r.surfaces && r.surfaces[0], width: r.width, height: r.height, rt: t ? t.addr : null, rtPa: t ? walk(c.root, t.addr) : null, stats: r.stats, root: c.root };
+      if (st.onFrame) { try { st.onFrame({ surface: r.surfaces && r.surfaces[0], width: r.width, height: r.height, ctx: c.ctx, rt: t ? t.addr : null }); } catch (err) { H('gpu draw: onFrame: ' + err.message); } }   // display hook (scanout of what the GPU drew)
       if (st.drawn <= 20) H(`gpu draw: frag job ${r.width}x${r.height} (context ${c.ctx}) drawn by its own shader programs on the emulated GPU: ` +
         `${r.stats.pixels} pixels to GPU VA 0x${t ? t.addr.toString(16) : '?'} (` + lines.join('; ') + ')');
     } catch (err) { st.failed++; if (st.failed <= 20) H(`gpu draw: frag job ${w}x${h} not drawn: ${err.message} (` + lines.join('; ') + ')'); }
@@ -164,8 +187,29 @@ function attachGpuDraw(m, g, opts = {}) {
     for (let i = 0; i < px.length; i += 4) { const k = Array.from(px.subarray(i, i + 4), v => v.toString(16).padStart(2, '0')).join(' '); counts.set(k, (counts.get(k) || 0) + 1); }
     return counts;
   };
-  const last = new Map();
+  // Ring entries are 48 bytes apart (backboardd's frames: jobs at ring +0, +48, +96 with sequence 2, 4, 6; the second 24 bytes
+  // of each slot are zero). r138-r140 read them 24 apart, which only ever found the first job of each ring.
+  const RING_STRIDE = BigInt(opts.ringStride || 48);
   const DEBUG_RING = typeof process !== 'undefined' && process.env && process.env.GFX_DRAW_RING === '1';
+  const last = new Map(), lastW = new Map(), queued = new Map();
+  // The firmware clears a ring entry soon after it takes it (backboardd's later frames: the entry reads all zero by the time the
+  // consumed index moves), so each entry's command is captured when the AP queues it (write index +0x10), before the firmware runs.
+  function capture() {
+    if (!st.on || !g.running || fwRegs() === null) return;
+    const S = rd(S_ADDR); if (!S) return;
+    for (const i of [0, 3, 6, 9, 1, 4, 7, 10]) {
+      const sp = rd(S + BigInt(16 * i)), ring = rd(S + BigInt(16 * i + 8)); if (!sp || !ring) continue;
+      const wptr = Number((rd(sp + 0x10n, 4) ?? 0n) & 0xffn);
+      if (!lastW.has(i)) { lastW.set(i, wptr); continue; }
+      for (let k = lastW.get(i), n = 0; k !== wptr && n < 16; k = (k + 1) & 0xff, n++) {
+        const e = ring + BigInt(k) * RING_STRIDE, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
+        if (DEBUG_RING) H(`gpu draw: queued ring ${i} entry ${k}: ` + [0, 4, 8, 12, 16, 20].map(o => (rd(e + BigInt(o), 4) ?? 0n).toString(16)).join(' '));
+        if (lo !== null && hi !== null && (lo | hi) !== 0n) { const cmd = (hi << 32n) | lo; queued.set(i + ':' + k, { cmd, rec: recVAOf(cmd, i) }); }
+      }
+      lastW.set(i, wptr);
+    }
+  }
+  g.beforeStep = () => { try { capture(); } catch (err) { H('gpu draw: ' + err.message); } };
   const WAIT_POLLS = Number(opts.waitPolls || 50);
   function poll() {
     for (const [k, p] of st.pending) if (++p.polls > WAIT_POLLS) draw(p.cmdVA, true);
@@ -176,9 +220,12 @@ function attachGpuDraw(m, g, opts = {}) {
       const rptr = Number((rd(sp, 4) ?? 0n) & 0xffn);
       if (!last.has(i)) { last.set(i, rptr); continue; }        // entries consumed before we attached are not ours to draw
       for (let k = last.get(i), n = 0; k !== rptr && n < 8; k = (k + 1) & 0xff, n++) {
-        const e = ring + BigInt(k) * 24n, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
+        const e = ring + BigInt(k) * RING_STRIDE, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
         if (DEBUG_RING) H(`gpu draw: ring ${i} entry ${k}: ` + [0, 4, 8, 12, 16, 20].map(o => (rd(e + BigInt(o), 4) ?? 0n).toString(16)).join(' ') + ` (consumed index now ${rptr})`);
-        if (lo !== null && hi !== null && (lo | hi) !== 0n) (i % 3 === 0 ? st.vertex : st.draw)((hi << 32n) | lo);   // all-zero entries (seen between frames) carry no job
+        const q = queued.get(i + ':' + k); queued.delete(i + ':' + k);
+        const c0 = lo !== null && hi !== null ? (hi << 32n) | lo : 0n;
+        const cmd = q !== undefined ? q : c0 ? { cmd: c0, rec: recVAOf(c0, i) } : 0n;
+        if (cmd) (i % 3 === 0 ? st.vertex : st.draw)(cmd);   // all-zero entries carry no job
       }
       last.set(i, rptr);
     }

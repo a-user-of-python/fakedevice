@@ -193,6 +193,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     const busy = () => g.running && g.status === 'ready';
     m.exports.krnl_set_state(17, busy() ? 1n : 0n);
     const before = m.icount; let st = apRun(max);
+    if (g.beforeStep) g.beforeStep();                                  // r141: GPU-side observers see what the AP queued before the firmware runs
     if (st === 'wfi' && busy()) {
       for (let burst = 0; busy() && burst < IDLE_CAP; burst += 100000) g.step(100000);
       m.exports.krnl_set_state(17, busy() ? 1n : 0n);
