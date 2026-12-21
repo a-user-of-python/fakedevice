@@ -8,9 +8,8 @@
 //   tag 0x17 texture (start bits 8..15, count bits 20..25, address (v>>26)<<2), tag 0x13 sampler (same),
 //   tag 0x03 uniform (start half bits 8..15, size halves bits 20..25, address (v>>26)<<2),
 //   tag 0x1f shader (fragment) or 0x2f (vertex, capture 5): code offset from USC base in bits 32..63 with the low 6 bits
-//   flags (r139: programs start 64-byte aligned in the heap; capture 5's triangle fragment program is at +0x28240 and its
-//   word says 0x28251), then the preshader word: tag 0x01 with code offset in bits 48..63 (0 = none), or tag 0x00 / 0x02
-//   (none; 0x02 seen after the vertex shader word). The list ends after the preshader word.
+//   flags (r139: programs start 64-byte aligned in the heap). It is followed by optional fragment properties and by the
+//   preshader or no-preshader word, which ends the list (parsePipeline).
 // Run order per job: preshader once (it writes uniforms), background program per pixel into a tile buffer (st_tile),
 // end-of-tile program once per tile (imgwblk copies the tile buffer block into the render target texture).
 // Everything above was read from capture 4 (gputest clear, STAGE5-LOG r138). Unverified: tile size (16 vs 32),
@@ -27,31 +26,29 @@ function u32(buf, off) { return (buf[off] | buf[off + 1] << 8 | buf[off + 2] << 
 
 function parsePipeline(mem, va, max = 16) {
   const p = { va, uniforms: [], textures: [], samplers: [], shader: null, preshader: null, words: [], props: [] };
-  for (let i = 0; i < max; i++) {
+  for (let i = 0; i < max && p.shader === null; i++) {
     const v = u64(mem, va + BigInt(8 * i)), tag = Number(v & 0xffn); p.words.push(v);
     const start = Number((v >> 8n) & 0xffn), size = Number((v >> 20n) & 0x3fn), addr = ((v >> 26n) << 2n) & M40;
-    if (p.shader === null) {
-      if (tag === 0x03) p.uniforms.push({ start, size, addr });
-      else if (tag === 0x17) p.textures.push({ start, count: size, addr });
-      else if (tag === 0x13) p.samplers.push({ start, count: size, addr });
-      // shader word: low nibble 0xf (r140 saw 0x1f fragment / 0x2f vertex; backboardd's frames add 0x3f), code offset in
-      // bits 32..63 with flags in the low 6 bits (programs are 64-byte aligned in the heap)
-      else if ((tag & 0xf) === 0xf) { p.shader = Number((v >> 32n) & 0xffffffc0n); p.shaderTag = tag; p.shaderFlags = Number((v >> 32n) & 0x3fn); }
-      else throw new Error('USC word 0x' + v.toString(16) + ' (tag 0x' + tag.toString(16) + ') at 0x' + (va + BigInt(8 * i)).toString(16) + ' not understood');
-      continue;
-    }
-    // after the shader word (backboardd's frames, this boot): optional property words (tag 0x03, kept raw), then the
-    // preshader word: tag 0x01 = code offset in bits 48..63 inside the shader's 64 KB window (captures 4/5), tag 0x40 =
-    // code offset in bits 16..47 (backboardd: 0x0ba4c0c040 -> +0xba4c0, a program that writes uniforms), 0x00/0x02 = none.
-    if (tag === 0x03 && p.props.length < 2) { p.props.push(v); continue; }
-    // tag 0x01: only a 64-byte aligned value is a program (backboardd's texture-blit background has 0x5474 there and no preshader: its
-    // uniforms come straight from the uniform words; running from +0x25474 hit zero padding).
-    if (tag === 0x01) { const c = Number((v >> 48n) & 0xffffn); p.preshader = c && !(c & 0x3f) ? (p.shader & ~0xffff) | c : null; }
-    else if (tag === 0x40) { const c = Number((v >> 16n) & 0xffffffc0n); p.preshader = c || null; }
-    else if (tag !== 0x00 && tag !== 0x02) { p.words.pop(); }  // the next pipeline's first word: this one had no terminator
-    break;
+    if (tag === 0x03) p.uniforms.push({ start, size, addr });
+    else if (tag === 0x17) p.textures.push({ start, count: size, addr });
+    else if (tag === 0x13) p.samplers.push({ start, count: size, addr });
+    // shader word: low nibble 0xf (0x1f, 0x2f, 0x3f, 0x4f... seen), code offset in bits 32..63 with flags in the low 6 bits
+    // (programs are 64-byte aligned in the heap)
+    else if ((tag & 0xf) === 0xf) { p.shader = Number((v >> 32n) & 0xffffffc0n); p.shaderTag = tag; p.shaderFlags = Number((v >> 32n) & 0x3fn); }
+    else throw new Error('USC word 0x' + v.toString(16) + ' (tag 0x' + tag.toString(16) + ') at 0x' + (va + BigInt(8 * i)).toString(16) + ' not understood');
   }
   if (p.shader === null) throw new Error('pipeline at 0x' + va.toString(16) + ' has no shader word');
+  // After the shader word the words are 2-byte aligned and differ in size (r143, from 23 pipelines of two GPU clients): a u16 that ends the shader
+  // word, then 0x58 fragment properties (4 bytes), then 0x38 preshader (4 bytes and a u32 code offset) or 0x08 no preshader (2 bytes, 08 01),
+  // which ends the list. What follows is leftover memory: r138-r142 read the word there as an address, and ran it when it looked aligned.
+  const tail = mem.bytes(va + BigInt(8 * p.words.length), 32);
+  for (let o = 2; ;) {
+    const tag = tail[o];
+    if (tag === 0x58 && p.props.length < 4) { p.props.push(u32(tail, o)); o += 4; }
+    else if (tag === 0x38) { p.preshader = (u32(tail, o + 4) & ~0x3f) >>> 0; break; }
+    else if (tag === 0x08) break;
+    else throw new Error('pipeline at 0x' + va.toString(16) + ': word 0x' + u32(tail, o).toString(16) + ' after the shader word not understood');
+  }
   return p;
 }
 

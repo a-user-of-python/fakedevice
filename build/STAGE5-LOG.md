@@ -2253,3 +2253,14 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   13.9 s -> 1.8 s, same render target bytes as the reference path.
 - Layout fix found on the way: tiles smaller than the full tile interleave x and y only while both sides have bits left (Mesa ail). The old
   plain Morton order read a 128x1 R8 lookup table (used by backboardd's shader at +0x36d80) from past its end.
+
+### r143, continued: three reasons GPU jobs went undrawn after 5e10
+
+- A job record at the end of the mapped area was refused because the reader asks for more than a record's length. It now reads zeros past the mapping.
+- iOS frees an idle job queue and makes the next one at the same address. The ring entry's word at +0x14 is 1 for a queue's first entry; `jobsOf` now restarts its
+  count there. The old count drew up to 1,280 leftover jobs or missed new ones (boot h: 3,310 jobs counted, 1,517 drawn at 1.5e11).
+- The words after a pipeline's shader word are 2-byte aligned: a u16, optional fragment properties (0x58, 4 bytes), then preshader (0x38, u32 code offset at +4) or
+  no preshader (08 01). Everything after that is leftover memory, which was sometimes taken for a preshader address. Test: tools/agx_pipeline_test.cjs.
+- A second GPU client (context 2) appears at 1.5089e11: 1x1 warm-up renders. All five draw now.
+- `installd` walks the built-in apps, then CoreServices, Frameworks (151) and PrivateFrameworks (1,286) for more apps: framework 141 at 1.3e11, 706 at 1.5e11.
+  `lsd` keeps its database locked until that ends, and SpringBoard's main thread waits for the lock (`tools/proc_threads.cjs` with `STR=1`).

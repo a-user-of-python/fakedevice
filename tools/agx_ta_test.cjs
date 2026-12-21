@@ -52,9 +52,9 @@ wbytes(code + 0x240n, bg); wbytes(code + 0x3c0n, eot);
 const colour = [0.25, 0.5, 0.75, 1];
 colour.forEach((f, i) => wp(data + 0x38n + BigInt(2 * i), fToHalf(f), 2));
 const usc = (tag, start, size, addr) => ((addr >> 2n) << 26n) | (BigInt(size) << 20n) | (BigInt(start) << 8n) | BigInt(tag);
-wp(pipes + 0x40n, usc(0x03, 4, 4, 0x15000a8038n), 8); wp(pipes + 0x48n, (0x241n << 32n) | 0x1fn, 8); wp(pipes + 0x50n, 0n, 8);
+wp(pipes + 0x40n, usc(0x03, 4, 4, 0x15000a8038n), 8); wp(pipes + 0x48n, (0x241n << 32n) | 0x1fn, 8); wp(pipes + 0x50n, 0x01080000n, 8);
 wp(pipes + 0x80n, usc(0x17, 0, 1, 0x15000a8048n), 8); wp(pipes + 0x88n, usc(0x03, 4, 4, 0x15000a8060n), 8);
-wp(pipes + 0x90n, (0x3c1n << 32n) | 0x1fn, 8); wp(pipes + 0x98n, 0n, 8);
+wp(pipes + 0x90n, (0x3c1n << 32n) | 0x1fn, 8); wp(pipes + 0x98n, 0x01080000n, 8);
 wp(data + 0x48n, (63n << 23n) | (63n << 37n) | 0x512n, 8); wp(data + 0x50n, (0x9n << 60n) | (0x1500088000n >> 4n), 8);
 
 // ---- the triangle: vertex shader picks output k of vertex id from uniforms 3k..3k+2 (halves), as capture 5's compiled one ----
@@ -76,8 +76,8 @@ const fs = Buffer.concat([
 console.log('vertex: ' + String(isa.disasm(vs, 0, vs.length)).trim().split('\n').slice(0, 4).join(' |') + ' | ...\nfragment: ' + String(isa.disasm(fs, 0, fs.length)).trim().replace(/\n */g, ' | '));
 const heap2 = gpuPage(0x1100028000n); wbytes(heap2 + 0x340n, vs); wbytes(heap2 + 0x240n, fs);
 const vpipe = gpuPage(0x1100040000n);
-wp(vpipe, usc(0x03, 0, 24, 0x1500070000n), 8); wp(vpipe + 8n, (0x28340n << 32n) | 0x2fn, 8); wp(vpipe + 16n, 0x02n, 8);
-wp(pipes + 0xc0n, (0x28251n << 32n) | 0x1fn, 8); wp(pipes + 0xc8n, 0n, 8);                 // fragment pipeline, flags in the low bits
+wp(vpipe, usc(0x03, 0, 24, 0x1500070000n), 8); wp(vpipe + 8n, (0x28340n << 32n) | 0x2fn, 8); wp(vpipe + 16n, 0x01080002n, 8);
+wp(pipes + 0xc0n, (0x28251n << 32n) | 0x1fn, 8); wp(pipes + 0xc8n, 0x01080000n, 8);                 // fragment pipeline, flags in the low bits
 // VDM stream and PPP blocks
 const vdm = gpuPage(0x15000b8000n), ppp = gpuPage(0x1500098000n), f2w = f => { const b = Buffer.alloc(4); b.writeFloatLE(f); return BigInt(b.readUInt32LE()); };
 [0x00800000n, 0x00020002n, 0x500c4n, 0x282c0n, 0n].forEach((w, i) => wp(ppp + BigInt(4 * i), w, 4));

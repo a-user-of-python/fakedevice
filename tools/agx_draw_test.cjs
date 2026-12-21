@@ -51,9 +51,9 @@ wbytes(code + 0x240n, bg); wbytes(code + 0x3c0n, eot);
 const colour = [0.25, 0.5, 0.75, 1];
 colour.forEach((f, i) => wp(data + 0x38n + BigInt(2 * i), fToHalf(f), 2));
 const usc = (tag, start, size, addr) => ((addr >> 2n) << 26n) | (BigInt(size) << 20n) | (BigInt(start) << 8n) | BigInt(tag);
-wp(pipes + 0x40n, usc(0x03, 4, 4, 0x15000a8038n), 8); wp(pipes + 0x48n, (0x241n << 32n) | 0x1fn, 8); wp(pipes + 0x50n, 0n, 8);
+wp(pipes + 0x40n, usc(0x03, 4, 4, 0x15000a8038n), 8); wp(pipes + 0x48n, (0x241n << 32n) | 0x1fn, 8); wp(pipes + 0x50n, 0x01080000n, 8);
 wp(pipes + 0x80n, usc(0x17, 0, 1, 0x15000a8048n), 8); wp(pipes + 0x88n, usc(0x03, 4, 4, 0x15000a8060n), 8);
-wp(pipes + 0x90n, (0x3c1n << 32n) | 0x1fn, 8); wp(pipes + 0x98n, 0n, 8);
+wp(pipes + 0x90n, (0x3c1n << 32n) | 0x1fn, 8); wp(pipes + 0x98n, 0x01080000n, 8);
 wp(data + 0x48n, (63n << 23n) | (63n << 37n) | 0x512n, 8); wp(data + 0x50n, (0x9n << 60n) | (0x1500088000n >> 4n), 8);
 // firmware side: S, frag channel of pipe 0 (pair 1), its ring entry {type, queue, write index}, queue {index block (size +0x50), ring of jobs} -> 3D record (type 1)
 const S = FWBASE + 0x100000n, state = FWBASE + 0x101000n, ring = FWBASE + 0x102000n, cmd = FWBASE + 0x103000n, stamp = FWBASE + 0x104000n, rec = FWBASE + 0x105000n;
