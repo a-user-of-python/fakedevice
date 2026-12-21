@@ -70,6 +70,8 @@ const g = { running: true }, logs = [];
 const st = attachGpuDraw(m, g, { log: s => logs.push(s) });
 m.run(1); check('nothing drawn before the firmware takes the entry', st.jobs === 0);
 fw(state, 1n, 4); m.run(1);
+check("a 3D job with no TA job waits for its geometry", st.pending.size === 1 && st.drawn === 0);
+for (let i = 0; i < 51; i++) m.run(1);   // no TA job comes: drawn without triangles after the wait
 logs.forEach(s => console.log('  ' + s));
 check('one fragment job drawn', st.drawn === 1 && st.failed === 0, JSON.stringify({ jobs: st.jobs, drawn: st.drawn, failed: st.failed }));
 const counts = st.lastPixels() || new Map(), want = [0.75, 0.5, 0.25, 1].map(f => Math.round(f * 255).toString(16).padStart(2, '0')).join(' ');

@@ -19,8 +19,8 @@ const isDram = v => v >= 0x800000000n && v < 0x1000000000n;
 
 function attachGpuDraw(m, g, opts = {}) {
   const log = opts.log || (() => {});
-  const maxPixels = Number(opts.maxPixels || 1 << 20);
-  const st = { on: true, jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, triangles: 0, geometry: new Map() };
+  const maxPixels = Number(opts.maxPixels || 1 << 22);
+  const st = { on: true, pending: new Map(), jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, triangles: 0, geometry: new Map() };
   const H = s => { st.history.push(s); if (st.history.length > 100) st.history.shift(); log(s); };
   const rdp = (p, n = 8) => { try { return BigInt(m.readPhys(p, n)); } catch (e) { return null; } };
   // Firmware VAs are translated here from the firmware's own TTBR1 tables, not with the core's debug walk: that walk on an
@@ -71,7 +71,9 @@ function attachGpuDraw(m, g, opts = {}) {
         while (i < n) { const a = va + BigInt(i), room = Number(PAGE - (a & (PAGE - 1n))), k = Math.min(room, n - i), p = tr(a); if (p !== null) out.set(block(p, k), i); i += k; }
         return out;
       },
-      write(va, data) {
+      read(va, n) { const b = this.bytes(va, n); let v = 0n; for (let i = n - 1; i >= 0; i--) v = (v << 8n) | BigInt(b[i]); return v; },   // shader core loads
+      write(va, data, value) {
+        if (typeof data === 'number') { const n = data, b = new Uint8Array(n); let v = BigInt(value); for (let i = 0; i < n; i++) { b[i] = Number(v & 0xffn); v >>= 8n; } data = b; }   // shader core stores
         for (let i = 0; i < data.length; i += 4) {
           const a = va + BigInt(i), p = tr(a); if (p === null) throw new Error('GPU VA 0x' + a.toString(16) + ' not mapped');
           let v = 0n; for (let b = Math.min(3, data.length - i - 1); b >= 0; b--) v = (v << 8n) | BigInt(data[i + b]);
@@ -97,13 +99,15 @@ function attachGpuDraw(m, g, opts = {}) {
     try {
       const r = runVertexJob({ mem: gpuMem(c.root), record, log: s => lines.push(s) });
       const key = c.ctx + ':' + r.tvb.toString(16);
-      if (r.prims.length) { st.geometry.set(key, r.prims); st.triangles += r.prims.length; }
+      st.geometry.set(key, r.prims); st.triangles += r.prims.length;
+      if (st.pending.has(key)) draw(st.pending.get(key).cmdVA, true);
       while (st.geometry.size > 16) st.geometry.delete(st.geometry.keys().next().value);
       if (r.prims.length && st.taJobs <= 40) H(`gpu draw: TA job (context ${c.ctx}) ran its vertex shaders on the emulated GPU: ${r.prims.length} triangle(s) for the 3D job (` + lines.join('; ') + ')');
-    } catch (err) { st.taFailed++; if (st.taFailed <= 20) H(`gpu draw: TA job 0x${rec.toString(16)} not run: ${err.message} (` + lines.join('; ') + ')'); }
+    } catch (err) { st.taFailed++; if (st.taFailed <= 20) H(`gpu draw: TA job 0x${rec.toString(16)} not run: ${err.message} (` + lines.join('; ') + ')');
+      for (const [k, p] of st.pending) if (k.startsWith(c.ctx + ':')) draw(p.cmdVA, true); }   // a failed TA job: its 3D job is drawn without it
   }
-  function draw(cmdVA) {
-    st.jobs++;
+  function draw(cmdVA, force) {
+    if (!force) st.jobs++;
     const stamp = rd(cmdVA), rec = stamp ? rd(stamp + 0x68n) : null;
     if (!rec) { st.failed++; H('gpu draw: frag command 0x' + cmdVA.toString(16) + ': no 3D record'); return; }
     const rp = pa(rec); if (rp === null) { st.failed++; H('gpu draw: 3D record 0x' + rec.toString(16) + ' not mapped'); return; }
@@ -112,17 +116,29 @@ function attachGpuDraw(m, g, opts = {}) {
     const w = record[0xb0] | record[0xb1] << 8, h = record[0xb4] | record[0xb5] << 8;
     if (w * h > maxPixels) { st.skipped++; H(`gpu draw: frag job ${w}x${h} skipped (over ${maxPixels} pixels)`); return; }
     const c = ctxRoot(u32le(record, 4), usc); if (!c) { st.failed++; H('gpu draw: no GPU context maps the shader heap 0x' + usc.toString(16)); return; }
-    const key = c.ctx + ':' + (u64le(record, 0x38) & 0xffffffffffn).toString(16), prims = st.geometry.get(key) || []; st.geometry.delete(key);
+    const key = c.ctx + ':' + (u64le(record, 0x38) & 0xffffffffffn).toString(16);
+    // The firmware can take a frame's 3D command off its ring before the TA command of the same frame (seen in backboardd's
+    // frames); the hardware only starts the 3D work once the TA work is done. So a 3D job whose geometry has not arrived waits
+    // here for the TA job with the same context and tiler buffer (or WAIT_POLLS polls, then it is drawn without triangles).
+    if (!force && !st.geometry.has(key)) { st.pending.set(key, { cmdVA, polls: 0 }); return; }
+    st.pending.delete(key);
+    const prims = st.geometry.get(key) || []; st.geometry.delete(key);
     const lines = [];
     try {
       const r = runFragmentJob({ mem: gpuMem(c.root), record, log: s => lines.push(s), prims });
       const t = r.textures[0];
       st.drawn++; st.pixels += r.stats.pixels;
-      st.last = { cmdVA, rec, ctx: c.ctx, triangles: prims.length, width: r.width, height: r.height, rt: t ? t.addr : null, rtPa: t ? walk(c.root, t.addr) : null, stats: r.stats, root: c.root };
+      st.last = { cmdVA, rec, ctx: c.ctx, triangles: prims.length, surface: r.surfaces && r.surfaces[0], width: r.width, height: r.height, rt: t ? t.addr : null, rtPa: t ? walk(c.root, t.addr) : null, stats: r.stats, root: c.root };
       if (st.drawn <= 20) H(`gpu draw: frag job ${r.width}x${r.height} (context ${c.ctx}) drawn by its own shader programs on the emulated GPU: ` +
         `${r.stats.pixels} pixels to GPU VA 0x${t ? t.addr.toString(16) : '?'} (` + lines.join('; ') + ')');
     } catch (err) { st.failed++; if (st.failed <= 20) H(`gpu draw: frag job ${w}x${h} not drawn: ${err.message} (` + lines.join('; ') + ')'); }
   }
+  st.debugMem = (vcmd, fcmd) => {                               // tools: GPU memory view of a frame's TA/3D records
+    const r = {}; const ta = vcmd ? recordOf(vcmd).record : null, f = fcmd ? recordOf(fcmd).record : null;
+    const base = ta || f, c = ctxRoot(u32le(base, 4), u64le(base, ta ? 0xc8 : 0x1b0) & 0xffffffffffn);
+    return { mem: gpuMem(c.root), ta, rec3d: f, usc: u64le(base, ta ? 0xc8 : 0x1b0) & 0xffffffffffn, vdm: ta ? u64le(ta, 0x88) & 0xffffffffffn : null, ctx: c.ctx };
+  };
+  st.lastBytes = () => { const L = st.last; if (!L || L.rt === null) return null; const S = L.surface, n = S ? S.tilesX * S.tw * Math.ceil(S.h / S.th) * S.th * S.fmt.bpp : L.width * L.height * 4; return gpuMem(L.root).bytes(L.rt, n); };
   // read back the last render target (backdoor command / tests): counts of each pixel value, bytes in memory order
   st.lastPixels = () => {
     const L = st.last; if (!L || L.rt === null) return null;
@@ -131,7 +147,9 @@ function attachGpuDraw(m, g, opts = {}) {
     return counts;
   };
   const last = new Map();
+  const WAIT_POLLS = Number(opts.waitPolls || 50);
   function poll() {
+    for (const [k, p] of st.pending) if (++p.polls > WAIT_POLLS) draw(p.cmdVA, true);
     if (!st.on || !g.running || fwRegs() === null) return;
     const S = rd(S_ADDR); if (!S) return;
     for (const i of [0, 3, 6, 9, 1, 4, 7, 10]) {                 // vertex channels first (their triangles feed the 3D jobs), then frag
@@ -140,7 +158,7 @@ function attachGpuDraw(m, g, opts = {}) {
       if (!last.has(i)) { last.set(i, rptr); continue; }        // entries consumed before we attached are not ours to draw
       for (let k = last.get(i), n = 0; k !== rptr && n < 8; k = (k + 1) & 0xff, n++) {
         const e = ring + BigInt(k) * 24n, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
-        if (lo !== null && hi !== null) (i % 3 === 0 ? vertex : draw)((hi << 32n) | lo);
+        if (lo !== null && hi !== null) (i % 3 === 0 ? st.vertex : st.draw)((hi << 32n) | lo);
       }
       last.set(i, rptr);
     }

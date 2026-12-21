@@ -29,8 +29,8 @@ const fround = Math.fround;
 
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
-  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, lanesActive = 0xffffffff }) {
-    this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
+  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, lanesActive = 0xffffffff }) {
+    this.sample = sample; this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
     this.regs = Array.from({ length: LANES }, () => new Uint16Array(256));
     this.uni = uniforms || new Uint16Array(512);
     this.live = lanesActive >>> 0;               // lanes that exist at all (dispatch size)
@@ -218,6 +218,9 @@ class SimdGroup {
       case 'iter': case 'iterproj': case 'ldcf':
         if (!this.varyings) throw new AgxUnimplemented(n + ' without varyings');
         this.forLanes(l => this.varyings(this, l, I)); return;
+      case 'smpf': case 'smpi':                          // texture sample: the caller's hook reads the texture (r141)
+        if (!this.sample) throw new AgxUnimplemented(n + ' without textures');
+        this.forLanes(l => this.sample(this, l, I)); return;
       case 'st_var':                                     // vertex output: srcs[0] = 32-bit value, srcs[1] = output slot (r139)
         if (!this.vary) throw new AgxUnimplemented(n + ' without vertex outputs');
         this.forLanes(l => this.vary(this, l, I)); return;

@@ -2181,3 +2181,30 @@ Checks: capture 5 offline: TA 1 draw, 3 vertices, 1 triangle; 3D 64x64, fragment
 over the clear. Capture 4 --expect 0,0.5,1,1 PASS. build_site OK, verify_site 20/20, agx_isa/usc/draw/ta/raster/shortcut/status pass.
 NOT checked: the live in-browser run (needs the user's boot: `gputest tri` then `gpudraw`), varying binding decode (cf k = slot
 3+k is inferred), cull mode (both windings drawn), clipping, indexed draws, primitives other than triangle lists.
+
+## r141: backboardd's first frame (boot Apple logo) drawn by the emulated GPU from its own shaders (2026-12-21)
+
+Configuration: Node, Wasm core, cold boot, kb overlay, SLICE=6e6, GFX_MBOX=1 GFX_DRAW=1 GFX_SHORTCUT=1 (tools/frame_run.cjs), assets rebuilt from
+the IPSW in a fresh container (Appendix A, ~10 min).
+- With DISP_PIPE=1 + DISP_VSYNC=1 (start 4.5e9) no GPU job at all is submitted through 8e10 insns. Without them backboardd submits its first
+  full-screen frame (TA + 3D, context 1, pipe 0) at ic 1.4889e10 and the next at 1.95e10. One of those two opt-in display models stops it rendering.
+- Long-run OOM at ~3e10: devices.js AIC write log dev.wl grew 2.7M entries per 1e9 insns; capped at 4096 (also affects the page).
+- The frame (tools/gpu_jobsnap.cjs saves a snapshot just before the GPU takes each command; tools/gpu_jobreplay.cjs replays it in seconds;
+  tools/gpu_jobshaders.cjs prints VDM draws, PPP blocks, pipeline words, descriptors and disassembly): 3 indexed draws of 6 u16 indices
+  (two triangles each): a flat-colour quad, the 129x158 BGRA8 linear Apple logo blended premultiplied-over (ld_tile/st_tile f16), and a
+  quad that maps the tile through a 128x1 R8 lookup table; background clear; end of tile imgwblk format i16 into a 900x1792 BGRA10_XR target.
+- The firmware takes the 3D command off its ring before the TA command of the same frame. agx_draw now holds a 3D job until its TA job
+  (same context and tiler buffer) has run (or 50 polls), then draws it.
+- Decoded (details in build/agx_tex.js / agx_job.js / agx_ta.js headers): VDM Index List per cmdbuf.xml (index buffer, count, instances,
+  start/base vertex; U8/U16/U32; restart; list/strip/fan); G12 pipeline words: shader tag low nibble 0xf (0x1f/0x2f/0x3f), optional
+  property words (tag 0x03) after it, preshader tag 0x40 = code offset in bits 16..47; G12 texture/PBE descriptors = the G13 layouts with
+  a 6-bit channels field (G13 value / 2); texture swizzle 3 bits x4 at 15, width at 27, height at 41, address at bit 66, linear stride
+  field + 16; PBE swizzle 2 bits x4, width at 23, height at 37. Formats modelled: BGRA10_XR (0x19:5), RGBA16F (0x19:4), RGBA8 (0x14:0),
+  R8, R8G8. 8-byte twiddled surfaces use 32x32 tiles (the target is allocated 928x1792x8 with its metadata right after).
+  Compression metadata is not modelled: surfaces are written and read uncompressed by this model (self-consistent, not hardware-exact).
+- Shader core: smpf/smpi through a sampler hook (G13 sampler word: nearest/linear, repeat/clamp, pixel coordinates), tile buffer
+  formats i16/f16/i32 raw and explicit-coordinate st_tile, imgwblk i16 converting f16 to the target format.
+- Result (replay of the snapshot, 35 s in Node): 6 triangles, 1,612,800 pixels written; the render target read back from guest memory
+  is black with the white Apple logo centred (project file springboard-boot/first-gpu-frame-apple-logo.png). Nothing in the image is
+  drawn by host code: every pixel comes from backboardd's compiled shaders on the emulated shader core.
+- Not done: completion is still the r133 shortcut's (now after a real draw); display scanout of this surface; speed (35 s per frame).
