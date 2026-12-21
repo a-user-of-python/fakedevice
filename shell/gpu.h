@@ -14,6 +14,19 @@ static void hex(const char *k, unsigned long v) {
   b[i++] = '\n'; gwrite(b, i);
 }
 static id m0(id o, const char *s) { return MSG(id, id, SEL)(o, sel_registerName(s)); }
+static void perr(id err) {
+  if (!err) return;
+  const char *(*u8)(id, SEL) = (const char *(*)(id, SEL))objc_msgSend;
+  hex("err code ", (unsigned long)m0(err, "code"));
+  puts_("err desc "); puts_(u8(m0(err, "localizedDescription"), sel_registerName("UTF8String"))); puts_("\n");
+}
+static id nss(const char *c) { return MSG(id, id, SEL, const char *)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), c); }
+/* gputest tri (r139): one triangle with a red, green and blue corner over the clear colour, compiled from source on the
+ * phone (MTLCompilerService), so a capture holds a vertex shader, the tiler's input and a fragment shader with varyings. */
+static const char tri_src[] = "#include <metal_stdlib>\nusing namespace metal;struct V{float4 p[[position]];float4 c;};"
+  "vertex V v(uint i[[vertex_id]]){const float2 P[3]={float2(-.5,-.5),float2(.5,-.5),float2(0,.5)};"
+  "const float4 C[3]={float4(1,0,0,1),float4(0,1,0,1),float4(0,0,1,1)};V o;o.p=float4(P[i],0,1);o.c=C[i];return o;}"
+  "fragment float4 f(V i[[stage_in]]){return i.c;}";
 static int gpu_main(int argc, char **argv) {
   /* Address-taken calls go through the non-lazy GOT (__DATA_CONST): no __DATA/__la_symbol_ptr segment, so the
    * shell stays within its original disk allocation. */
@@ -27,7 +40,20 @@ static int gpu_main(int argc, char **argv) {
   if (!dev) { puts_("gt: no dev\n"); gexit(2); }
   id q = m0(dev, "newCommandQueue"); hex("queue ", (unsigned long)q); if (!q) gexit(3);
   id cb = m0(q, "commandBuffer"); hex("cmdbuf ", (unsigned long)cb); if (!cb) gexit(4);
-  if (argc > 1 && argv[1][0] == 'c') {
+  int tri = argc > 1 && argv[1][0] == 't'; id pso = 0;
+  if (tri) {
+    puts_("gt: lib\n"); id e = 0;
+    id lib = MSG(id, id, SEL, id, id, id *)(dev, sel_registerName("newLibraryWithSource:options:error:"), nss(tri_src), 0, &e);
+    hex("library ", (unsigned long)lib); perr(e); if (!lib) gexit(5);
+    id pd = m0(m0(objc_getClass("MTLRenderPipelineDescriptor"), "alloc"), "init");
+    MSG(void, id, SEL, id)(pd, sel_registerName("setVertexFunction:"), MSG(id, id, SEL, id)(lib, sel_registerName("newFunctionWithName:"), nss("v")));
+    MSG(void, id, SEL, id)(pd, sel_registerName("setFragmentFunction:"), MSG(id, id, SEL, id)(lib, sel_registerName("newFunctionWithName:"), nss("f")));
+    MSG(void, id, SEL, unsigned long)(MSG(id, id, SEL, unsigned long)(m0(pd, "colorAttachments"), sel_registerName("objectAtIndexedSubscript:"), 0), sel_registerName("setPixelFormat:"), 80);
+    puts_("gt: pso\n"); e = 0;
+    pso = MSG(id, id, SEL, id, id *)(dev, sel_registerName("newRenderPipelineStateWithDescriptor:error:"), pd, &e);
+    hex("pipeline ", (unsigned long)pso); perr(e); if (!pso) gexit(6);
+  }
+  if (argc > 1 && (argv[1][0] == 'c' || tri)) {
     id td = MSG(id, id, SEL, unsigned long, unsigned long, unsigned long, int)(objc_getClass("MTLTextureDescriptor"),
       sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80 /*BGRA8Unorm*/, 64, 64, 0);
     MSG(void, id, SEL, unsigned long)(td, sel_registerName("setUsage:"), 4 /*RenderTarget*/);
@@ -39,17 +65,17 @@ static int gpu_main(int argc, char **argv) {
     MSG(void, id, SEL, unsigned long)(ca, sel_registerName("setStoreAction:"), 1 /*Store*/);
     MSG(void, id, SEL, double, double, double, double)(ca, sel_registerName("setClearColor:"), 0.0, 0.5, 1.0, 1.0);
     puts_("gt: clr done\n"); puts_("gt: encoder\n"); id enc = MSG(id, id, SEL, id)(cb, sel_registerName("renderCommandEncoderWithDescriptor:"), rp); hex("encoder ", (unsigned long)enc);
+    if (enc && pso) {
+      MSG(void, id, SEL, id)(enc, sel_registerName("setRenderPipelineState:"), pso);
+      MSG(void, id, SEL, unsigned long, unsigned long, unsigned long)(enc, sel_registerName("drawPrimitives:vertexStart:vertexCount:"), 3 /*Triangle*/, 0, 3);
+      puts_("gt: draw\n");
+    }
     if (enc) m0(enc, "endEncoding");
   }
   puts_("gt: commit\n"); m0(cb, "commit");
   puts_("gt: wait\n"); m0(cb, "waitUntilCompleted");
   hex("status ", (unsigned long)m0(cb, "status"));
   id err = m0(cb, "error"); hex("error ", (unsigned long)err);
-  if (err) {
-    hex("err code ", (unsigned long)m0(err, "code"));
-    const char *(*u8)(id, SEL) = (const char *(*)(id, SEL))objc_msgSend;
-    puts_("err domain "); puts_(u8(m0(err, "domain"), sel_registerName("UTF8String"))); puts_("\n");
-    puts_("err desc "); puts_(u8(m0(err, "localizedDescription"), sel_registerName("UTF8String"))); puts_("\n");
-  }
+  perr(err);
   puts_("gt: done\n"); return 0;
 }

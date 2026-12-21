@@ -1867,3 +1867,317 @@ signed 50,896-byte binary.
 - Reading: on silicon the GPU hardware command processor takes over from the stamp/slot structures in shared memory, runs the TA/3D, writes the completion stamps and interrupts the firmware. That unit is not modelled. The fastest honest next step is a minimal
   CP model: poll the slot table / stamp objects, "run" the job, write the completion stamp value the barrier expects and raise the (still unidentified) completion interrupt. Needs: layout of the 56-byte slot table (fw 0x1d418, base = adr at 0x1d454) and
   which fw code consumes a completion (read the thread that logs "DAG: Non Sequential Stamp Updates", fw 0x1d650, and its callers). Rendering real pixels additionally needs the S4-S6 pipeline from build/AGX-HW.md.
+
+## r128 — command-processor stub with a runJob hook (build/agx_cp.js, GFX_CP=1) (2026-12-11)
+- `attachCp(m, g, {runJob(job){...}, stampOffs, ringStride, log})`, wired from coproc.js when `GFX_CP=1` (or pack gfxCoproc.cp); `opts.runJob` of attachGfxCoproc is passed through. Per AP slice it polls the 12 pipe channels
+  (S = *(fw va 0xb2660); pair i at S+16*i = state ptr, ring ptr; state +0 = firmware rptr, +0x10 = wptr), builds a job for every ring entry the firmware consumed
+  `{pipe, kind: 'vtx'|'frag'|'comp', index, entryVA, cmdVA, rd(va,n), wr(va,v,n), wptr}` (fw virtual addresses 0xffffffa0_xxxxxxxx; rd/wr translate through the firmware's page tables),
+  calls runJob(job) (return true if it executed), then `complete()` writes the value at cmd+0x48 into the stamp object at *(cmd+0) offsets +0x30/+0x40 (GFX_CP_OFFS overrides) and kicks the firmware.
+- Result on gputest clear (pre_commit.snap, GFX_CP=1 GFX_TIMER=1 GFX_IRQ=1 GFX_IRQ_MAX=1): both jobs detected (vtx + frag), stamps written, firmware stays in WFI, command buffer still ends status 5 at ic 1.3578e10. So the
+  stamp write is NOT the completion the firmware waits for; the completion path (what the real GPU writes/raises) is still unknown. The hook interface is stable: pixel work can plug in via runJob regardless; the completion half needs the next RE step
+  (read what the thread that owns the slot table at fw 0x1d418 polls; tools/gfx_fwbp.cjs breakpoints inside the live run).
+
+## r129 (pixel side): job decode groundwork
+- UAT walk verified on pre_commit.snap: TTBAT at PA 0x913000000 (qword per context, ttbr|1); 3 levels of 16 KB tables (L0 bits 36-46, L1 25-35, L2 14-24), PTE addr bits 14-49. User ctx ttbr 0x868760000 maps GPU VA 0x1500298000 -> PA 0x87ba50000 (render target, still zero at doorbell). Context-1 ttbr 0x912004000 is not the user ctx.
+- gputest clear is a 64x64 texture, clear color (0,0.5,1,1). The 3D job struct (fw va 0xffffffa003070000) holds RT VA at +0x38, 0x40/0x40 at +0xb0, qword 0xffff8002 at +0x80. UNVERIFIED that +0x80 is the clear color; no 0x3f000000 float exists in the shared fw region at doorbell time (scanned 0xffffffa003000000-0xffffffa003400000).
+- With the r128 hook, vtx job cmdVA=0xffffffa003000000 (inner +0x18 -> 0xffffffa0030000a0), frag cmdVA=0xffffffa0030028c0 (inner +0x18 -> 0xffffffa003002960, +0x60 -> job 0xffffffa003070009).
+- (My agx_job.js scaffold was dropped: main already has the real agx_job.js/agx_draw.js from r138-r140.) Tools: gfx_jobdump, gfx_uat, gfx_gpuva, gfx_pa, gfx_scanf, gfx_runjob.
+## r129 — how a GPU completion reaches the firmware's scheduler (static), status-bank model + probe (2026-12-12)
+- Configuration: no boot. Static disassembly of armfw_g12p.bin (776,480 B, from the user's attached armfw_g12p.im4p via tools/place_assets.py) and the
+  kernelcache (sha256 2bf684f4…f246, exact). The rootfs DMG (018-61920-016.dmg) and the SEP im4p were not available, so nothing here was run in a boot.
+- Hypothesis (one): job completion is a GPU interrupt-status event with a non-zero sub-status mask. r126's injection (tools/gfx_injbits.cjs) set the main
+  status bit only, so the scheduler had no finished slot to act on.
+- Facts (fw VAs, each read from the disassembly):
+  * Interrupt 0 of the firmware (ASC event (1<<16)|0, irq id 0x10000) is registered at fw 0x2857c (irq controller object 0x54660, vtbl+0x38) with handler
+    **fw 0x28808**, not 0x28840. 0x28808 sets bit 31 of event word 0xb2770, wakes, masks irq 0x10000, then falls into the bit-34/35 power check (0x28840).
+    r126's "top half tests only status bit 35" missed the first part.
+  * Event word 0xb2770 is served by the loop at fw 0x2d45c (table fw 0x48178, 8 entries): bit 31 -> 0x2d4e0, bits 26/27 -> 0x2d730 (post-recovery),
+    28..30 -> 0x2dd6c, bits 0 and 3 -> 0x2ddb4 -> 0xb934 -> scheduler. The doorbell path (0x2cedc -> 0x87f8) sets bit 0 (fw 0xa69c); many places set bit 3.
+  * fw 0x2d4e0 calls 0x20e70: status = sgx+0x10a08 & mask(0xb3358) (the same mask goes to sgx+0x10a00 at fw 0x28b00: 0xa_0002_0c3c, 0xe_… in mode 2);
+    for status bits 17/10/11/2/3/4/5 it ORs the 32-bit sub-status registers sgx+0x10ac8/0x10a98/0x10aa8/0x10a38/0x10a48/0x10a58/0x10a68 into the
+    pending block at 0xb2798 (+8..+0x20). Unless bit 35 (34|35 in mode 2) is set, it writes every value back to its acknowledge register (main +0x10a10,
+    each sub at its status +8), re-enables irq 0x10000 and, if pending & 0x20c04 (bits 2/10/11/17), runs the scheduler fw 0x174b0 (skipped while
+    [0x68360] != 0); pending & 0x38 (bits 3/4/5) -> 0xb934. So r126's "bits 17,10,11,2..5 are utilization/power counters" is wrong: they are the event
+    banks that feed the scheduler.
+  * The scheduler turns a sub-status into a slot index (fw 0x177dc..0x17808: mask & enabled, rbit/clz). It also posts software events into the same block
+    itself (bit 10 +0xc at 0x1a490/0x1a72c/0x1a7a0, bit 2 +0x14 at 0x1a53c).
+  * fw 0x174b0 interprets a micro-sequence: op = word & 0x3f (1..0x29), jump table at fw 0x454e4 (16-bit, base 0x17cc8). Op 0x17 -> 0x1acdc = stamp
+    retire (calls 0x1b008 kind 0); ops 7/8/9 read an 8/32/64-bit GPU register at [0x68010] + (word >> 12) into one of two scratch slots (bit 11);
+    op 0xe stores a 64-bit value; op 0x18 takes a timestamp. Retire 0x1b008 writes the stamp via 0x1df3c and counts at fw 0xb3390 (32-bit).
+  * AP message type 4 (0x84<<48) sets bit 31 of the other event word 0xb2740 (fw 0x29d94); the kext sends it from the AGXSecureGart unmap path
+    (kernel 0xfffffff00933608c, string "AGXSecureGart::unmap Timed out waiting for FW…"). Not the completion path.
+- Change: build/agx_hw.js models the status banks as hardware registers (opt-in with GFX_IRQ=1 as before): `hw.postStatus(bit, subMask)` sets the main
+  bit and the sub-status, writes to +0x10a10 and to each sub-status+8 are write-1-to-clear, bit 35 is unchanged. Default behaviour with nothing posted is
+  identical. Test: tools/agx_status_test.cjs (11 checks, all pass, no Apple files needed).
+- Not verified (needs the rootfs and runs/pre_commit.snap): which bit/mask a finished TA or 3D job raises. Next: `node tools/gfx_injsub.cjs
+  runs/pre_commit.snap <ic after the job is consumed>`; it posts bits 2/10/11/17/3/4/5 × masks 1/2/4/8 and reports the retire counter (fw 0xb3390), the
+  r126 stamp objects, fw MMIO writes, fw->AP messages and new UART. A case that moves the retire counter and ends the command buffer without 'Discarded'
+  identifies the completion event; agx_cp.js complete() should then call hw.postStatus with it instead of writing stamps by hand (r128).
+- r129 addendum (live check without the rootfs, GFX_MBOX=1 GFX_IRQ=1 GFX_TIMER=1, wasm core, no SEP im4p, no rootfs image): the kernel boots, RTBuddy(GFX)
+  resumes and the firmware idles in WFI (fw 0x30b50) from ic ~1.55e9; the kernel then sits at "Still waiting for root device" and AGXAccelerator never
+  starts (one uninterrupted run to 2.5e9 instead hit the 20 s waitForAccelerator panic). In that state the firmware still has its interrupt 0 masked
+  (gfx-asc mask word 0 = 0xffffffff; it unmasks only in the power-up after the first command doorbell, r123), so hw.postStatus(17, 1) wakes nothing
+  (0 GPU steps, no MMIO). So no part of the completion path can be exercised live without the rootfs; tools/gfx_injsub.cjs on pre_commit.snap stays the test.
+
+r129 addendum 2 (local run kit). `tools/local_gpu_run.sh <IPSW>` runs Appendix A end to end on a machine that has the IPSW
+(place assets, Wasm build, SEP img4, ksh/kb overlays, keybag, trust cache, boot to krnl11#, `gputest clear` to gt: commit,
+then `tools/gfx_injsub.cjs`) and writes runs/local/REPORT.txt (text only, home path redacted). gfx_injsub.cjs now takes
+`+N` (N instructions past the snapshot) and runs a baseline case with nothing posted before the bit x mask cases.
+Verified here: script syntax; environment, venv and missing-asset stages; gfx_injsub `+5e7` baseline + bit 17 mask 1 on
+runs/k1e9.snap (no rootfs, so no GPU activity, as in addendum 1). Not verified here: every stage from asset placement on,
+because this host has no rootfs DMG or SEP image.
+
+## r130: the GPU completion probe on the website; the site's shell gets gputest; probe fix
+- Bug (found while porting): tools/gfx_injsub.cjs read GPU-side virtual addresses through the coprocessor's va2pa
+  export from the AP context. That disturbed the AP: from the first case on, the AP trapped at 0xfffffff008800490
+  (insn 0). Reads now happen inside m.runCoproc. Rows printed by the r129 version are not evidence.
+- build/gpu_probe.js: the probe as one async routine, used by tools/gfx_injsub.cjs (Node) and by the page's backdoor
+  command `gpuprobe [+delta] [aprun]` (embedded by build_site.mjs). From the krnl11# shell it types `gputest clear`,
+  runs to "gt: commit", +delta (3e8), snapshots (structuredClone both ways: restore() reuses the objects it is given),
+  then a baseline and bits 2,10,11,17,3,4,5 x masks 1,2,4,8, 2e8 instructions each. agx_hw.js gained
+  hw.setIrqModel(on): the page has no GFX_IRQ env, so the probe switches the irq model (and the ASC timer) on for
+  its own cases only and off again at the end. `gpureport` saves the text as fakedevice-gpu-report.txt.
+- The page's volumes patch (build/volumes.fdop, 2026-12-09) carried the pre-gputest shell (50320 B, cdhash ae99d7e8).
+  tools/fdop_swap_ksh.py puts the current shell (51040 B, cdhash 5a4bb087) into it without the IPSW image: both copies
+  (System 0x40be, Data 0x40cc; 13 blocks allocated = 53248 B) become literal blocks, and both inode dstreams (in
+  nodes 0x48b2 and 0x1c6c3, edited in place by the authoring tools, so the patch holds only their changed bytes) get
+  size 51040 with the node checksum updated from the stored one by the changed words alone (Fletcher-64 sums are
+  linear per word; self-tested on 8 patch blocks whose checksum verifies). fdop_ksh_cdhash.py: both copies OK.
+- Verified here: verify_site.mjs 20/20 on the page (incl. `gpuprobe` listed and stopping with its reason without an
+  IPSW boot); the probe on runs/k1e9.snap (baseline + 2 cases, AP stays ready). NOT verified here: an IPSW boot in the
+  page with the new patch (APFS accepting the edited nodes, krnl11# with gputest), since this host has no IPSW.
+  Note: verify_site.mjs's kernelcache-only boot section already fails on main (the page no longer boots a bare
+  kernelcache from the Boot button in the headless stub: icount stays 0); unchanged by r130.
+
+## r131: first browser run of the GPU probe (user's machine) and probe v2 (Claude, 2026-12-12)
+- Configuration (from the report header): live site after r130, Firefox 162 on Windows, fast (Wasm) engine, IPSW disk + GPU firmware + SEP
+  from the user's own IPSW, real ASC mailbox, irq model and ASC timer on for the probe cases only. Shell reached; `gputest clear` printed
+  gt: dev / queue / cmdbuf / texture / rpd / ca / tex set / clr done / encoder / commit at ic 11,317,652,717, then "gt: wait" within +3e8
+  (probe base ic 11,623,422,488, AP ready). Probe wall time 444 s. 29 cases of 2e8 AP instructions.
+- Result: in every case the retire counter (fw 0xb3390) stayed 0, both stamp objects stayed +0x30/+0x40 = 2/2, the posted status was
+  acknowledged (status left 0) and the AP stayed ready. So none of bits 2,10,11,17,3,4,5 x sub-status masks 1,2,4,8 completes the
+  gputest job by itself (hypothesis of r129, for these masks: not supported).
+- fw MMIO writes: baseline 344, 27 cases 285, bit 4 mask 2 286, bit 4 mask 4 691; the first six writes are the same in every case.
+  Only bit 4 mask 4 printed AP UART text (tail: an 8-byte-per-line memory dump whose bytes spell "com.apple.ResourceFork"); the head was
+  cut by the v1 log (last 200 chars). bits 3/4/5 go to fw 0xb934 (r129), a state machine on mode w0 = 0..3 (power path, not the scheduler).
+  Not understood yet: why the first baseline wrote 344 and later cases 285 (repeatability), and what the AP printed.
+- Probe bug found: v1's "fw->AP msgs" counted the stand-in mailbox block, which the real mailbox (coproc.js wireMailbox) shadows in the
+  firmware's address map, so the 0s in that column carry no information.
+- v2 (build/gpu_probe.js, coproc.js st.pushed/nPushed): counts both directions on the real mailbox (messages during gputest, after the
+  commit, per case, with values), prints the scheduler state (pending block fw 0xb2798 +0..+0x20, skip flag 0x68360, status mask 0xb3358,
+  retire) at the base and after each case, gives up to 3000 chars of new UART, summarises MMIO writes per address against the first baseline,
+  and runs the baseline again at the end. Default cases: bit 4 x 1,2,4,8 and bits 2,10,11,17 x 0x10,0x20,0x40,0x80 (masks above 8 are
+  untested). Checked: runs on runs/k1e9.snap (no rootfs, so no GPU activity), verify_site 20/20, agx_status_test all passed.
+- r131 addendum (panic in run 1): the user's page showed "Kernel panic: panic(cpu 0 caller 0xfffffff0081c5ea0): [data.kalloc.4096]: element
+  modified after free (off:0, val:0xf3235bdc2ffde37b, sz:4096, ptr:0xffffffe4cd38b000, …)". Reading (not yet proven): it came from the
+  bit 4 mask 4 case, the only case with any AP UART output (its 8-byte-per-line dump fits the zone panic's element dump), right after the
+  firmware's extra writes on the fw 0xb934 power path. Before the probe the UART showed only gputest output and "gt: wait". So an injected
+  event made the firmware write into a 4 KB kernel buffer the AP had already freed. The probe restores the base before each case and at the
+  end, so the running system had not panicked; the page's panic banner is sticky and kept the text. Changes: gpu_probe.js labels a case whose
+  UART shows "panic(" (PANIC line, panic text kept in the case's UART excerpt) and ends that case early; the page clears a panic that first
+  appeared during gpuprobe and says so in the backdoor. Checked with an injected fake panic line on runs/k1e9.snap. Run 2 will show which
+  case panics, with the firmware's mailbox traffic in that case.
+
+## r133: TEMPORARY GPU shortcut, jobs finished by the emulator, NOT GPU-drawn (Claude, 2026-12-13)
+- Why: probe runs 1-2 (r131/r132) found no hardware signal that makes the firmware retire a GPU job. The owner chose (2026-12-12)
+  a temporary, labelled shortcut so backboardd/SpringBoard can get past their GPU waits while the real command processor is missing.
+  Nothing produced by this path is GPU-drawn. With the switch off the emulator behaves exactly as before (real-GPU path intact).
+- Decoded completion path (static, this kernelcache + armfw_g12p):
+  - Kernel: AGXFirmware::drainFirmwareEventRing (0xfffffff009324fe4) reads a firmware-to-AP ring: state at [this+1144] (+0 AP read,
+    +16 fw write, wrap 0xff), 56-byte entries at [this+1176], +0 = type 0..9 (jump table 0xfffffff009325444). Type 1 (Flag) calls
+    0xfffffff009312b88 with a 128-bit mask at entry+4/+12; each set bit signals event slot N (0xfffffff0092ddc20), then 0x92de36c
+    compares each stamp with its expected value.
+  - Firmware: completion F at 0xffffff800000c698 walks a context list (head +0, tail +8, force +16). A context is done when
+    [ctx+12]==[ctx+8], forced, or a counter at +20/+24/+28 reaches +16. Done: unlink (next +148, back +156), clear +144, then for
+    three groups (mask/records at +36/+40, +72/+76, +108/+112, up to 4 records {+0 stamp ptr, +16 value, +20 slot}) write value to
+    the stamp, set the slot bit, clear record and mask; post a type 1 entry (0xcb40) and send 0x42000000000000 on ep 0x20.
+    Contexts are queued by the insert function 0xffffff800000cc88 (list x0, ctx x1; sets +144 = 1). F's callers (0x8100, 0xdd70,
+    0x162d4) are the per-pipe "job done" paths that the missing GPU would trigger.
+- Shortcut (build/agx_shortcut.js; coproc.js hook; page checkbox "GPU shortcut", on by default; GFX_SHORTCUT=1 in node):
+  a debug breakpoint on the firmware's insert function records each queued context. Once the firmware sits in WFI and the AP has run
+  3e6 instructions since the last insert, the emulator does F's work itself for every queued context (stamps, unlink, one type 1
+  event, mailbox 0x42 on ep 0x20) and logs "gpu shortcut: finished N GPU job(s) without running them (NOT GPU-drawn)".
+  No kernel code or kernel data structure is patched; the writes are the ones the firmware itself makes on completion. Not done:
+  the firmware's own per-pipe counters/ring bookkeeping (F's callers), so later jobs may stall; the run report will show it.
+  Backdoor `gpushortcut` saves fakedevice-shortcut-report.txt (counters, history, serial tail).
+- Checked here: tools/agx_shortcut_test.cjs 8/8 (stamps, cleared records/masks, unlink, event mask 0x8/0x100/0/0x2, write index,
+  mailbox 0x42 ep 0x20, counters, idempotent); verify_site.mjs 20 passed; breakpoint step-over on the real firmware from
+  runs/k1e9.snap (12 hits, firmware stays running, wfi). NOT checked here: a real job reaching the insert function. This host has
+  no rootfs, so k1e9.snap panics with "waitForAccelerator timed out" with the switch on or off (same as the SC=0 run).
+- Still missing for a visible screen: nothing draws pixels (no command processor), and the display's swap registers are not mapped
+  to the page screen.
+
+## r134: back to the real GPU path; `gpucapture` saves what gputest sends the GPU (Claude, 2026-12-13)
+- Owner (2026-12-13): SpringBoard must be drawn by the GPU, not the r133 shortcut. The shortcut stays as a page switch; the owner was
+  told to untick it. Plan: (1) capture the TA/3D job of `gputest clear` from a real IPSW boot, (2) write the command-stream front end
+  that turns it into build/agx_raster.js / agx_usc.js calls (S4-S6 of AGX-HW.md), (3) draw the clear colour, (4) the completion the
+  hardware would raise, (5) display swap registers -> page screen.
+- build/gpu_capture.js (page backdoor `gpucapture`, saves fakedevice-gpu-capture.txt; read back with tools/gpu_capture_read.py):
+  from krnl11# types `gputest clear`, runs to "gt: commit", watches the 12 pipe channels until the TA and 3D ring entries are consumed,
+  then dumps read-only: coprocessor TTBR0/TTBR1/TCR/SCTLR/MAIR, S and every channel's state and ring, each consumed command struct,
+  the r126 job structures and stamp objects, two levels of pointers into the shared region (0xffffffa0...; the firmware's own code
+  and data are not followed), and GPU user-context addresses found there, translated through every candidate page-table root
+  (16 KB granule, 39/40/48-bit; the firmware's TTBR1 tree is excluded as a root) and dumped 16 KB per page, up to 3 roots, 6 MB cap.
+  Nothing is written to guest memory.
+- Checked here (runs/k1e9.snap + 2.5e9, no rootfs, so S = 0 and the shared region is unmapped): the page-table walker matches the
+  core's own walk of the firmware tables (TTBR1 0x912004000, TCR 0x40198080 = 39-bit, 16 KB) at 4/4 addresses; without the TTBR1-tree
+  exclusion an L3 table of the firmware posed as a root (43/50 false hits), now excluded; block dump/readback round-trips;
+  verify_site 20/20. NOT checked: a capture with a real job (needs the owner's IPSW run).
+
+## r135: first gpucapture (owner's browser run) and capture v2 (Claude, 2026-12-13)
+- Configuration: live site at r134 (9b1d123), Firefox 162 / Windows, Wasm engine, IPSW disk + GPU firmware + SEP from the owner's
+  IPSW, GPU shortcut ticked (left on). gputest clear: commit at ic 16,771,292,576; then "status 0x5 ... Discarded (victim of GPU
+  error/recovery) (IOAF code 5)", "gt: done". Capture time 297 s, 60 blocks, 140 KB.
+- Ring entry layout (24 bytes, seen in every channel): +0 u32 kind (0 TA, 1 3D), +4 u64 command VA, +12 u32 sequence, +16 u32 (0..3),
+  +20 u32 valid 1. Pipe 0 rings held TA 0xffffffa003000000 / 3D 0xffffffa0030028c0 (seq 2,3 / 2,4: earlier work); gputest's job
+  went to pipe 2: TA 0xffffffa003005180 (consumed at ic 16,771,295,100) and 3D 0xffffffa003360000 (already consumed when "gt: commit"
+  reached the UART). The 3D command was not dumped: v1 took the channel baseline at "gt: commit" instead of before typing.
+- The TA command is sparse: +0/+8 stamp objects (0xffffffa00000d0c0, 0xffffffa00000d120), +0x18 -> cmd+0xa0, +0x28 = 4, +0x40/+0x48
+  barrier 0x3d, +0x98 -> 0xffffffa003328080. Stamp object +0x60/+0x68 -> job structures 0xffffffa003250040 and 0xffffffa003010c00.
+  Job pages 0xffffffa003010000 (0x600-byte records) and 0xffffffa003070000 (0x900-byte records) hold the real state: GPU virtual
+  addresses 0x15_000f0000, 0x15_00358000, 0x15_006382a0, ... (kernel-allocated GPU buffers), floats (0x3f800000 = 1.0).
+- GPU addresses could not be translated: none of the structures holds the user context's page-table root. v2 (this change):
+  baseline before typing; dumps the command of every filled ring entry; switches the GPU shortcut off during the capture and back on
+  after; searches DRAM 0x800000000-0x940000000 for words pointing at the firmware's root table (the GPU context table holds
+  {TTBR0, TTBR1} per context, the firmware's own entry carrying TTBR1 0x912004000) and offers the words around each hit as roots.
+  Checked on runs/k1e9.snap (+2.5e9): search 2 s, 7 hits (no GPU user contexts exist there), walker self-check 4/4, verify_site 20/20.
+
+## r136: second gpucapture (capture v2) and capture v3 (Claude, 2026-12-13)
+- Configuration: live site at r135 (51f1fd4), same browser and IPSW files; shortcut switched off by the capture. gputest clear: commit at
+  ic 18,115,186,836, "gt: wait". Capture 215 s, 66 blocks, 220 KB.
+- This time the 3D command was dumped: pipe 2 frag 0xffffffa003360000, stamps 0xffffffa0000f8000/f8060, stamp +0x60/+0x68 ->
+  0xffffffa003198080 and 0xffffffa003071200 (0x900-byte 3D record). The record names GPU buffers 0x15_00298000, 0x15_000c8000,
+  0x15_001d0000, 0x15_00160000, 0x15_00000500, the values 64/64 (+0x2b0, gputest's 64x64 texture) and 1024.0 floats.
+- Context-table search: 12 DRAM words point at the firmware root 0x912004000; the last, 0x913000008 (in the firmware carveout, next to
+  its page tables, offset 8 = TTBR1 of context 0 in a {TTBR0, TTBR1} table), was not dumped because v2 dumped only the first 8 hits.
+- v3: carveout hits first, up to 16 dumped; two rounds of GPU-side pointer chasing through the chosen root(s) (control streams ->
+  shaders, descriptors, render target); size cap 12 MB. Checked: k1e9 run unchanged, verify_site 20/20.
+
+## r137: third gpucapture (capture v3) and capture v4 (Claude, 2026-12-13)
+- Configuration: live site at r136 (b58983d), Firefox 162 / Windows, Wasm engine, owner's IPSW disk + GPU firmware + SEP; shortcut
+  switched off by the capture. gputest clear: commit at ic 12,357,580,804; pipe 2 frag cmd 0xffffffa0030028c0 consumed at ic
+  12,358,491,439, vtx cmd 0xffffffa003000000 at ic 12,358,504,119; "gt: wait". Capture 706 s, 78 blocks, 454 KB.
+- GPU context table confirmed at PA 0x913000000, 16-byte {TTBR0, TTBR1} entries, ASID in bits 63:48: ctx0 {0x80cf30001,
+  0x912004001}, ctx1 {0x000100086b238001, 0x0001000912004001}. ctx1's root 0x86b238000 (same 16 KB, 3-level format as the firmware's)
+  resolves 49 of the 67 GPU addresses found in the firmware's records; 11 GPU pages saved.
+- 3D record 0xffffffa003070000: +0x1b0 = 0x11_00000000 (also TA record 0xffffffa003010000 +0xc8): the shader heap (USC base). It
+  decodes cleanly with build/agx_isa.js (new tools/gpu_capture_shaders.cjs): allocations of {u64 size, code at +0x40}:
+  +0x000 vertex shader (st_var x5), +0x180 small store stub, +0x200 background program `mov r0,u6; mov r1,u7; st_tile u8norm` with
+  a preamble at +0x280 converting u2..u5 (the clear colour as 32-bit floats) to halves in u6/u7, +0x2c0 load program (smpf texture
+  -> st_tile), +0x380 end-of-tile program (imgwblk ts0, u8norm), +0x400 and +0x1540 larger compute programs. The instruction AGX2.xml
+  does not know (`<unknown 8 1>`, bytes 88 00) ends every program: the stop instruction.
+- Of the other saved pages, 8 are all zero (render target 64x64 BGRA8 = one 16 KB page, tiler/TVB buffers: written by the GPU, which
+  never ran) and 0x15_00000000 / 0x15_00068000 hold packed structures. The GPU addresses inside them are not plain u64 pointers
+  (e.g. 0x0000000150008c00, 0x9000000150008800), so the v3 chase found 0 pages. The clear colour (0, 0.5, 1, 1) is in none of the
+  saved pages: its uniform buffer is in a page not saved.
+- v4 (this change): walks the whole page table of every context in the context table and saves every mapped non-zero page (device
+  pages never read); traces every register read/write the firmware makes on the GPU blocks and mailbox, from before gputest to 4e8
+  instructions after the job is taken (`MMIO` lines, polling folded). Checked on runs/k1e9.snap (+2.5e9, no user context there): the
+  walk run on the firmware's own tree matches the core's translation (3 addresses), 264 device pages skipped unread; register hooks
+  count 66 accesses over 1e9 instructions of firmware start-up; verify_site 20/20; agx_shortcut_test and agx_isa_test pass.
+  NOT checked: a capture with a real job (needs the owner's run).
+
+## r138 (2026-12-13): capture 4 read; gputest's clear job run offline through the shader runner: every pixel = the clear colour
+
+Config: the owner's capture 4 (gpucapture v4, live site, gputest clear, shortcut off by the capture). Read locally, not committed.
+- Job path: frag command 0xffffffa0030028c0 +0 -> stamp 0xffffffa00000a860, stamp +0x68 -> 3D record 0xffffffa003070000
+  (vtx: 0xffffffa003000000 -> stamp 0xffffffa000008000 -> TA record 0xffffffa003010000). ctx1 TTBR0 root 0x86a1e0000 this boot;
+  206 mapped pages, 8 non-zero, all saved.
+- 3D record: +0x1b0 USC base 0x11_00000000; +0x88 = 0x00050044 -> background pipeline at USC+0x50040; +0x3c4 = 0x00050084 ->
+  end-of-tile pipeline at USC+0x50080; +0x640 = 0x00050004 -> load pipeline USC+0x50000; +0xb0/+0xb4 = 64/64;
+  +0x4c and +0x3e0 = 0x00040004 (read as 4x4 tiles of 16 px: unverified).
+- USC control words (8 bytes, G13 cmdbuf.xml start/size/address bits, G12 tags): 0x03 uniform (start half 8..15, size halves 20..25,
+  address (v>>26)<<2), 0x17 texture, 0x13 sampler, 0x1f shader (offset in bits 32..63, bit 0 a flag), then 0x01 preshader (offset in
+  bits 48..63) or 0x00 none. Background: uniforms halves 4..11 from 0x15_000a8038 = floats (0, 0.5, 1, 1) = gputest's clear colour,
+  shader +0x240, preshader +0x280. End of tile: texture descriptor 0x15_000a8048, uniform halves 4..7 = 0, shader +0x3c0.
+- G12 texture descriptor (G13 'Texture' does not fit: width 15874): word0 width-1 at bits 23..36, height-1 at bits 37..50
+  (64x64), word1 bits 0..35 = address >> 4 -> 0x15_00088000 (render target, one 16 KB page, all zero before the job), word2 ->
+  0x15_0008c000 (a page of 0x80 bytes 0xff: compression metadata? unverified). Format bits (low 0x512) not decoded.
+- Correction to r137: the end-of-program word is 0x0108 (bytes 08 01), not 88 00; Mesa's G13 stop is 0x0088. All 7 heap
+  allocations end in it. build/agx_usc.js now treats it as stop.
+- Fix in build/agx_usc.js: the execution mask was "r0l == 0" on every instruction, so the preshader's `fadd r0l, u4, -0` (r0l is a
+  plain register in a program without control flow) switched the lane off and its uniform stores never ran. The mask is now kept
+  separately and recomputed from r0l only after if/else/while/pop_exec. Also `uniform_store` (AGX2.xml alias of mov) runs as mov,
+  and `imgwblk` calls a block-store hook once per group.
+- New build/agx_job.js (runFragmentJob): record -> pipelines -> uniforms -> preshader once -> background program per pixel
+  (16-lane groups per tile row, st_tile into a tile buffer) -> end-of-tile program per tile (imgwblk writes the tile block into the
+  render target, Morton order inside 64x64, byte order BGRA8 from gputest's source since the G12 format bits are not decoded).
+  New tools/agx_job_run.cjs runs it on a capture file.
+- Result on capture 4: preshader x1, 256 background groups, 16 end-of-tile runs, 16 block stores, 4096 pixels; render target
+  0x15_00088000 = ff 80 00 ff (B G R A) for all 4096 pixels = (R 0, G 0.5, B 1, A 1). The pixels come from the captured job's own
+  shader programs on the emulated shader core; none of the colour is hard-coded. PASS.
+- Not modelled yet: how the firmware starts the hardware on a job (no job registers among the traced GPU blocks; unclaimed MMIO was not
+  traced) and how completion is signalled, so this runs offline only. Checks: agx_usc_test (3 new cases), agx_raster_test,
+  agx_isa_test 555/555, agx_shortcut_test, agx_status_test pass.
+- In the emulator (same change): new build/agx_draw.js, attached by build/coproc.js when opts.gpuDraw (page switch "GPU drawing",
+  on by default) or GFX_DRAW=1. On each m.run slice it polls the 4 frag channels (S pairs 1, 4, 7, 10; state +0 = consumed index,
+  ring entries 24 bytes, command VA at +4/+8 as agx_cp.js); for each entry the firmware takes it follows command +0 -> stamp +0x68 ->
+  3D record, picks the first context in the table at PA 0x913000000 whose TTBR0 tree maps the record's USC base, and runs
+  runFragmentJob with GPU memory read and written through that tree. Firmware VAs are walked in JS from the firmware's TTBR1/SCTLR,
+  not with krnl_debug_va2pa: smoke run on runs/k1e9.snap showed the debug walk on the not-yet-mapped fw global (early start-up)
+  leaves the coprocessor in "trap" (running false); with the JS walk the firmware stays up (wfi) after +1e9, same run time as without
+  (14.4 s), and the JS walk equals the core's for 0xffffff80000b2660 -> 0x9100b2660 once it is mapped. Completion still comes from the
+  shortcut. Jobs over 2^20 pixels are skipped and logged. Backdoor command `gpudraw` saves fakedevice-draw-report.txt (jobs drawn, the
+  last render target's pixel values read back from guest memory, serial log).
+- The page now serves agx_isa.js, agx_usc.js, agx_job.js, agx_draw.js through its require shim and Mesa's AGX2.xml through its fs shim
+  (build_site.mjs __pageFiles). Checked: the page core decodes `mov r1, u7`-style G12 words and loads agx_draw.js in a vm.
+- tools/agx_draw_test.cjs: a made-up machine (firmware tables, pipe ring, command/stamp/record, GPU context and page tables, a
+  background + end-of-tile program built with agx_isa.encode, no captured bytes): the entry is drawn once after the "firmware" takes
+  it, all 4096 pixels = bf 80 40 ff for (0.25, 0.5, 0.75, 1), in guest memory at the render target. verify_site 20/20.
+  NOT checked: a live gputest clear with GPU drawing on (needs the owner's IPSW boot on the site).
+
+## r139: `gputest tri` and `gpucapture tri` (capture tooling for the first triangle)
+
+Configuration: web page (docs/index.html), fast engine, IPSW boot, GPU shortcut and GPU drawing boxes as the user sets them.
+
+Hypothesis: a capture of one compiled-from-source draw call holds everything the emulated GPU needs to draw a triangle (vertex
+shader, tiler input, fragment shader with varyings), the way capture 4 held everything for the clear.
+
+- shell/gpu.h: `gputest tri` compiles a Metal library from source on the device (MTLCompilerService), builds a pipeline (vertex `v`,
+  fragment `f`, colour attachment BGRA8), and draws 3 vertices (MTLPrimitiveTypeTriangle) over the same 64x64 clear as `gputest clear`.
+  Vertices (-.5,-.5) red, (.5,-.5) green, (0,.5) blue, so interpolation is visible. Errors now print code and description (perr).
+- shell/out rebuilt: krnl11-sh 51040 bytes (same size, fits its blocks), cdhash d5830a82143d4894dae177521ca2f0a0f809a1f4.
+  krnl11.tc rebuilt with 2 entries (new shell + launchd cache f58dffb1c9fb34458172993315c4589c8f097207; build.sh alone made a
+  1-entry tc because runs/launchd-cache.cdhash is not in this checkout, so the tc was rebuilt with build_tc.py --cdhash).
+- build/volumes.fdop: shell swapped in with tools/fdop_swap_ksh.py; both copies' patch cdhash match the build (fdop_ksh_cdhash OK).
+- Page: `gpucapture tri` types `gputest tri` (commit wait raised to 8e10 since compiling comes before commit); plain `gpucapture`
+  unchanged. The capture header gets a `command:` line.
+- build/gpu_capture.js: a "gt: commit" from an earlier gputest run no longer stops it typing the command (only a commit after the
+  latest prompt counts), and the prompt coming back ends the wait (gputest exited early, e.g. compile failure).
+
+Checks: build_site OK, verify_site 20/20, agx_usc/agx_draw/agx_raster/agx_shortcut/agx_status tests pass.
+NOT checked: the new shell running on a booted phone (needs the user's IPSW boot), whether MTLCompilerService compiles tri_src,
+and what `gputest tri` sends the GPU. That is the user's capture 5.
+
+## r140: vertex (TA) jobs and triangles drawn by the emulated GPU (from capture 5)
+
+Configuration: web page (docs/index.html), fast engine, IPSW boot, "GPU drawing" box on; offline runs of the user's capture 5
+(`gpucapture tri`, not committed: guest memory) with tools/agx_job_run.cjs.
+
+Hypothesis: the TA record's VDM control stream, its PPP blocks and the vertex / fragment pipelines hold everything needed to shade
+`gputest tri`'s three vertices and draw the triangle in the 3D job, with the job's own compiled shaders.
+
+Found in capture 5 (byte checks, details in build/agx_ta.js header):
+- Record +0x04 is the GPU context index (context table at PA 0x913000000): ctx1 = another app's full-screen 900x1792 frame on
+  pipe 0, ctx2 = gputest tri on pipe 2. TA record +0x40 tiler buffer = 3D record +0x38, which pairs the two jobs.
+- TA record +0x88 = VDM stream (state 0x4000000e with the vertex pipeline, PPP updates, draw 0x61c00600 = triangle list, 3
+  vertices, 1 instance, end), +0xc8 = USC base. PPP blocks hold the fragment pipeline and the viewport (32, 32, 32, -32, 0, 1).
+- Pipeline shader words: tag 0x2f (vertex) as well as 0x1f, low 6 offset bits are flags; terminator tag 0x01 carries the
+  preshader in a 16-bit field inside the shader's 64 KB window (cap 5 clear: +0x28440 / +0x28480).
+- Vertex shader: vertex id r5l, instance r6; st_var writes slot 0..3 clip position, 4..7 colour. Run on 3 lanes it gives exactly
+  the Metal source's vertices and colours.
+
+Changes:
+- build/agx_ta.js (new): parseVdm + runVertexJob (vertex shader per 32-lane batch, viewport, triangles to the 3D job).
+- build/agx_usc.js: st_var through a vary hook. build/agx_job.js: parsePipeline fixes above; setupTriangle (edge functions,
+  top-left rule, perspective-correct planes) and per-tile triangle rasterisation running the fragment shader (iter/iterproj on
+  cf0..), between background and end-of-tile.
+- build/agx_draw.js: polls vertex channels too, runs TA jobs, keeps their triangles by context+tiler buffer, hands them to the
+  matching 3D job; pages chosen by the record's context. build_site loads agx_ta.js.
+- tools/agx_job_run.cjs: picks frag/TA jobs and pages per context. tools/agx_ta_test.cjs: our own VDM stream, vertex and fragment
+  programs (agx_isa.encode) on a made-up machine; checks coverage 512 px and interpolated colours.
+
+Checks: capture 5 offline: TA 1 draw, 3 vertices, 1 triangle; 3D 64x64, fragment 62 groups / 512 pixels, red/green/blue corners
+over the clear. Capture 4 --expect 0,0.5,1,1 PASS. build_site OK, verify_site 20/20, agx_isa/usc/draw/ta/raster/shortcut/status pass.
+NOT checked: the live in-browser run (needs the user's boot: `gputest tri` then `gpudraw`), varying binding decode (cf k = slot
+3+k is inferred), cull mode (both windings drawn), clipping, indexed draws, primitives other than triangle lists.

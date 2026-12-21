@@ -30,7 +30,8 @@ if (typeof Buffer === "undefined") {
 }
 if (typeof require === "undefined") {
   var require = function (name) {
-    if (name === "fs") return { existsSync: () => false, readFileSync() { throw new Error("no filesystem in the page"); }, writeFileSync() { throw new Error("no filesystem in the page"); } };
+    if (name === "fs") return { existsSync: f => typeof __pageFiles !== "undefined" && f in __pageFiles,   // data files embedded by build_site.mjs
+      readFileSync(f) { if (typeof __pageFiles !== "undefined" && f in __pageFiles) return __pageFiles[f]; throw new Error("no filesystem in the page"); }, writeFileSync() { throw new Error("no filesystem in the page"); } };
     if (name === "path") return { join: (...p) => p.join("/") };
     if (typeof __pageModules !== "undefined" && __pageModules[name]) {       // build/coproc.js, build/agx_hw.js (see build_site.mjs)
       const e = __pageModules[name]; if (!e.done) { e.done = true; const mod = { exports: {} }; e.fn(mod, mod.exports); e.exports = mod.exports; } return e.exports;

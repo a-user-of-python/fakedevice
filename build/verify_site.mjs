@@ -107,6 +107,11 @@ ok(el('uart').textContent.includes('test'), 'self-test UART output present');
 ok(evl('machine.icount') > 0, 'self-test executed instructions (icount=' + evl('machine.icount') + '; the test program is short)');
 ok(evl('machine.status') === 'halted' || evl('machine.status') !== 'ready', 'self-test machine stopped on its own (status=' + evl('machine.status') + ')');
 ok(el('tlbody').innerHTML.includes('self-test'), 'boot timeline recorded the self-test stage');
+el('bdin').value = 'help'; el('bdrun').click();
+ok(el('bdout').textContent.includes('gpuprobe') && evl('typeof gpuProbe') === 'function', 'backdoor lists gpuprobe; build/gpu_probe.js is in the page core');
+el('bdin').value = 'gpuprobe'; el('bdrun').click();
+for (let i = 0; i < 50 && !el('bdout').textContent.includes('STOP:'); i++) await sleep(100);
+ok(el('bdout').textContent.includes('STOP: the GPU coprocessor is not running'), 'gpuprobe without an IPSW boot stops with its reason');
 
 /* ---------------- 3. kernel boot ---------------- */
 if (kernelPath && existsSync(kernelPath)) {
