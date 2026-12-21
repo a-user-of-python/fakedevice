@@ -328,7 +328,7 @@
   </div>
 </div>
 <div id="dropzone">
-  <div class="row"><span class="small" id="logostatus">Boot logo: not loaded yet (read from the dropped IPSW once, then kept in this browser; or pick <code>applelogo@1792~iphone.im4p</code> here)</span> <input type="file" id="logofile" accept=".im4p,.ibootim"></div>
+  <div class="row"><span class="small" id="logostatus">Boot logo: taken from the IPSW automatically when you drop it, then kept in this browser.</span></div>
   <div class="row"><input type="file" id="kfile"><span class="small">Drop the IPSW, a <code>kernelcache.release</code> (IM4P) or an extracted <code>kernelcache.raw</code> here.</span></div>
 </div>
 
@@ -8636,10 +8636,6 @@ function showBootLogo() {
 }
 try { var saved = JSON.parse(localStorage.getItem(LOGO_KEY) || "null"); if (saved) { var raw = atob(saved.b64), lb = new Uint8Array(raw.length); for (var k2 = 0; k2 < raw.length; k2++) lb[k2] = raw.charCodeAt(k2); setBootLogo(lb, saved.name); } } catch (e) {}
 if (window.addEventListener) window.addEventListener('load', function () { if (!machine) showBootLogo(); });   // again once the page's layout scripts have run
-document.getElementById('logofile').addEventListener('change', function () {
-  var f = this.files[0]; if (!f) return;
-  f.arrayBuffer().then(function (b) { try { setBootLogo(new Uint8Array(b), f.name); } catch (e) { setupLog("boot logo FAILED: " + e.message); } });
-});
 // The IPSW the visitor dropped also holds the root filesystem (the largest .dmg, an Apple UDIF image) and the SEP
 // firmware. The page reads the filesystem out of the file on demand (makeUdifDisk) — nothing is uploaded or hosted.
 async function attachIpswMedia(reader, fname) {
