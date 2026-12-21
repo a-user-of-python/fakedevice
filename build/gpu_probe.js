@@ -108,7 +108,7 @@ async function gpuProbe(m, o) {
       ' | mailbox ' + mbSince(n0) + ' | ap status ' + m.status + (m.status === 'trap' && m.trapInfo ? ' (' + m.trapInfo + ')' : '') + ' | ' + sched() + ' | new uart ' + (nu.length ? nu.length + ' chars ' + JSON.stringify(pk > 1500 ? nu.slice(0, 1000) + ' [...] ' + nu.slice(pk - 200, pk + 1800) : nu.slice(0, 3000)) : '""'));
     await pause();
   }
-  m.restore(structuredClone(snap)); g = m.dev.gfxCpu; g.hw.setIrqModel(false); if (g.timer) g.timer.on = timer0;
+  m.restore(structuredClone(snap)); g = m.dev.gfxCpu; g.hw.setIrqModel(!!g.hwJobs); if (g.timer) g.timer.on = timer0;
   log('done; the machine is back at the probe base (icount ' + m.icount + ')');
   return lines.join('\n');
 }

@@ -5991,7 +5991,7 @@ async function gpuProbe(m, o) {
       ' | mailbox ' + mbSince(n0) + ' | ap status ' + m.status + (m.status === 'trap' && m.trapInfo ? ' (' + m.trapInfo + ')' : '') + ' | ' + sched() + ' | new uart ' + (nu.length ? nu.length + ' chars ' + JSON.stringify(pk > 1500 ? nu.slice(0, 1000) + ' [...] ' + nu.slice(pk - 200, pk + 1800) : nu.slice(0, 3000)) : '""'));
     await pause();
   }
-  m.restore(structuredClone(snap)); g = m.dev.gfxCpu; g.hw.setIrqModel(false); if (g.timer) g.timer.on = timer0;
+  m.restore(structuredClone(snap)); g = m.dev.gfxCpu; g.hw.setIrqModel(!!g.hwJobs); if (g.timer) g.timer.on = timer0;
   log('done; the machine is back at the probe base (icount ' + m.icount + ')');
   return lines.join('\n');
 }
@@ -6595,8 +6595,8 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   if (opts.gpuDraw !== undefined ? opts.gpuDraw : ENV.GFX_DRAW === '1') {
     if (g.mbox) g.draw = require('./agx_draw.js').attachGpuDraw(m, g, { log }); else log('gpu draw: needs the real mailbox (gfxMbox); off');
   }
-  // r143: job completion raised by the GPU hardware model once a job is drawn (build/agx_hw.js attachJobCompletion); opt-in.
-  if ((opts.gpuHwJob !== undefined ? opts.gpuHwJob : ENV.GFX_HWJOB === '1') && g.draw && g.hw) g.hwJobs = require('./agx_hw.js').attachJobCompletion(m, g, { log });
+  // r143: job completion raised by the GPU hardware model once a job is drawn (build/agx_hw.js attachJobCompletion). Always on with GPU drawing (opts.gpuHwJob === false / GFX_HWJOB=0 only for tests).
+  if ((opts.gpuHwJob !== undefined ? opts.gpuHwJob : ENV.GFX_HWJOB !== '0') && g.draw && g.hw) g.hwJobs = require('./agx_hw.js').attachJobCompletion(m, g, { log });
   // Display thread: show the GPU-drawn screen-sized render target in the page framebuffer (labelled "GPU render target", not scanout). build/gpu_present.js. Always on with GPU drawing (opts.gpuPresent === false / GFX_PRESENT=0 turn it off for tests).
   if ((opts.gpuPresent !== undefined ? opts.gpuPresent : ENV.GFX_PRESENT !== '0') && g.draw) g.present = require('./gpu_present.js').attachGpuPresent(m, g, { log });
   return g;
@@ -6905,7 +6905,7 @@ function attachAgxHw(m, pack, log = () => {}) {
   return hw;
 }
 
-// Job completion (r143, opt-in GFX_HWJOB=1). What the firmware does, found by tracing it (build/GPU-WAIT.md): it programs a job, writing the hardware slot to +0x100e8 (vertex) or
+// Job completion (r143, on with GPU drawing). What the firmware does, found by tracing it (build/GPU-WAIT.md): it programs a job, writing the hardware slot to +0x100e8 (vertex) or
 // +0x100e0 (3D), and starts it with a last write of 1 to +0x10100 (vertex) or +0x10040 (3D). When the job is finished the hardware sets that slot's bit in the unit's sub-status register
 // and raises the main status bit: vertex = bit 2 (+0x10a38), 3D = bit 10 (+0x10a98). Only the matching bank and slot bit make the firmware retire the job; it then writes the stamps,
 // starts the 3D job and messages the AP by itself. This model raises only those two registers, and only for a job the emulated GPU (build/agx_draw.js) has really finished: a job

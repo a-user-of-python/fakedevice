@@ -1,6 +1,6 @@
 # GPU job completion through the real firmware
 
-**Solved (r143, opt-in `GFX_HWJOB=1`).** The firmware starts, retires and reports every GPU job by itself. The model is `attachJobCompletion` in `build/agx_hw.js`. It sets status registers only,
+**Solved (r143, on whenever GPU drawing is on; `GFX_HWJOB=0` turns it off for tests).** The firmware starts, retires and reports every GPU job by itself. The model is `attachJobCompletion` in `build/agx_hw.js`. It sets status registers only,
 never stamps or messages. The older sections below are the search log; where they disagree with this one, this one is right.
 
 What was missing, in the order the firmware meets it:
