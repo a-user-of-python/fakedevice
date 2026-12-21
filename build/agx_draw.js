@@ -99,15 +99,18 @@ function attachGpuDraw(m, g, opts = {}) {
     if (r && isDram(r) && walk(r, usc) !== null) return { ctx: i, root: r };
     return findRoot(usc);
   };
-  // A pipe ring entry names a queue, not a job: {type, u32 queue lo, hi, u32 write index, ...}. The queue's first two words point at its index block (ring size at +0x50) and at its
+  // A pipe ring entry names a queue, not a job: {type, u32 queue lo, hi, u32 write index, event, first entry of a new queue}. The queue's first two words point at its index block (ring size at +0x50) and at its
   // ring of job pointers; the jobs of this entry are the pointers from the last write index seen up to this one (Asahi: CommandQueue / RunCommandQueue). A job starts with its
   // type: 0 vertex, 1 fragment; the others (4 = barrier) draw nothing. r143: this replaces searching the first 26 pointers for the next completion value, which went back to the
   // first frame's job once a record crossed a page or the queue grew past those 26.
+  // The entry's word at +0x14 is 1 for a queue's first entry. iOS frees an idle queue and makes the next one at the same address, so that flag
+  // restarts the count at 0; without it the old index was carried over and up to 1,280 leftover jobs were drawn, or a new one was missed.
   const heads = new Map();
   const isFw = v => (v >> 32n) === 0xffffffa0n;
-  const jobsOf = (cmd, head, type) => {
+  const jobsOf = (cmd, head, type, isNew) => {
     const idx = rd(cmd), ring = rd(cmd + 8n), size = idx ? Number(rd(idx + 0x50n, 4) ?? 0n) : 0;
     if (!ring || !size || head >= size) return [];
+    if (isNew) heads.delete(cmd);
     const from = heads.has(cmd) ? heads.get(cmd) : 0, out = []; heads.set(cmd, head);
     for (let k = from, n = 0; k !== head && n < size; k = (k + 1) % size, n++) {
       const rec = rd(ring + BigInt(8 * k)); if (!rec || !isFw(rec)) continue;
@@ -191,10 +194,10 @@ function attachGpuDraw(m, g, opts = {}) {
       const sp = rd(S + BigInt(16 * i)), ring = rd(S + BigInt(16 * i + 8)); if (!sp || !ring) continue;
       const wptr = Number((rd(sp + 0x10n, 4) ?? 0n) & 0xffn);
       if (!lastW.has(i)) { lastW.set(i, wptr); continue; }
-      for (let k = lastW.get(i), n = 0; k !== wptr && n < 16; k = (k + 1) & 0xff, n++) {
+      for (let k = lastW.get(i), n = 0; k !== wptr && n < 256; k = (k + 1) & 0xff, n++) {
         const e = ring + BigInt(k) * RING_STRIDE, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
         if (DEBUG_RING) H(`gpu draw: queued ring ${i} entry ${k}: ` + [0, 4, 8, 12, 16, 20].map(o => (rd(e + BigInt(o), 4) ?? 0n).toString(16)).join(' '));
-        if (lo !== null && hi !== null && (lo | hi) !== 0n) { queued.set(i + ':' + k, jobsOf((hi << 32n) | lo, Number(rd(e + 12n, 4) ?? 0n), i % 3)); }
+        if (lo !== null && hi !== null && (lo | hi) !== 0n) { queued.set(i + ':' + k, jobsOf((hi << 32n) | lo, Number(rd(e + 12n, 4) ?? 0n), i % 3, rd(e + 20n, 4) === 1n)); }
       }
       lastW.set(i, wptr);
     }
@@ -209,12 +212,12 @@ function attachGpuDraw(m, g, opts = {}) {
       const sp = rd(S + BigInt(16 * i)), ring = rd(S + BigInt(16 * i + 8)); if (!sp || !ring) continue;
       const rptr = Number((rd(sp, 4) ?? 0n) & 0xffn);
       if (!last.has(i)) { last.set(i, rptr); continue; }        // entries consumed before we attached are not ours to draw
-      for (let k = last.get(i), n = 0; k !== rptr && n < 8; k = (k + 1) & 0xff, n++) {
+      for (let k = last.get(i), n = 0; k !== rptr && n < 256; k = (k + 1) & 0xff, n++) {
         const e = ring + BigInt(k) * RING_STRIDE, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
         if (DEBUG_RING) H(`gpu draw: ring ${i} entry ${k}: ` + [0, 4, 8, 12, 16, 20].map(o => (rd(e + BigInt(o), 4) ?? 0n).toString(16)).join(' ') + ` (consumed index now ${rptr})`);
         const q = queued.get(i + ':' + k); queued.delete(i + ':' + k);
         const c0 = lo !== null && hi !== null ? (hi << 32n) | lo : 0n;
-        const jobs = q !== undefined ? q : c0 ? jobsOf(c0, Number(rd(e + 12n, 4) ?? 0n), i % 3) : [];
+        const jobs = q !== undefined ? q : c0 ? jobsOf(c0, Number(rd(e + 12n, 4) ?? 0n), i % 3, rd(e + 20n, 4) === 1n) : [];
         for (const job of Array.isArray(jobs) ? jobs : [jobs]) (i % 3 === 0 ? st.vertex : st.draw)(job);
       }
       last.set(i, rptr);

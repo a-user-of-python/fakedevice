@@ -9,7 +9,7 @@ const S = require('../build/snap.cjs'), fs = require('fs'), B = require('../buil
 const [prefix, max, every] = [process.argv[2], Number(process.argv[3]), Number(process.argv[4] || 5e9)];
 let u = '', uSeen = 0; const m = S.machine(c => u += String.fromCharCode(c));
 if (process.env.RESTORE) { const s = S.load(process.env.RESTORE); m.restore(s.snap); u = s.uart || ''; uSeen = u.length; }
-let next = process.env.RESTORE ? Math.ceil(m.icount / every) * every + every : every;
+let next = process.env.RESTORE ? (Math.floor(m.icount / every + 0.05) + 1) * every : every;
 const FB = B.FRAMEBUFFER_N104, N = FB.width * FB.height * 4;
 const lit = () => { const b = m.readBlock(BigInt(FB.base), N); let n = 0; for (let i = 0; i < N; i += 4) if (b[i] | b[i + 1] | b[i + 2]) n++; return n; };
 const g = m.dev && m.dev.gfxCpu, D = g && g.draw;
