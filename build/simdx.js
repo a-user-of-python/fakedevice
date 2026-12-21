@@ -329,6 +329,24 @@ const SIMDX = (() => {
         for (let i = 0; i < n; i++) r = setLane(r, base + i, de, lane(v[rn], i, es) & ((1n << BigInt(de)) - 1n));
         v[rd] = r; return true;
       }
+      // ---- SQXTN / UQXTN / SQXTUN (vector and (2), plus scalar forms): saturating narrow ----
+      {
+        const vec = (insn & 0xBF3FFC00) >>> 0, sca = (insn & 0xFF3FFC00) >>> 0;
+        const k = vec === 0x0E214800 ? [0, false] : vec === 0x2E214800 ? [1, false] : vec === 0x2E212800 ? [2, false]
+          : sca === 0x5E214800 ? [0, true] : sca === 0x7E214800 ? [1, true] : sca === 0x7E212800 ? [2, true] : null;
+        if (k) {
+          const de = 8 << ((insn >> 22) & 3); if (de === 64) return false;
+          const es = de * 2, scalar = k[1], n = scalar ? 1 : 64 / de, base = !scalar && Q ? n : 0;
+          const lo = k[0] === 0 ? -(1n << BigInt(de - 1)) : 0n, hi = k[0] === 0 ? (1n << BigInt(de - 1)) - 1n : (1n << BigInt(de)) - 1n;
+          let r = !scalar && Q ? (v[rd] & M64) : 0n;
+          for (let i = 0; i < n; i++) {
+            const x = lane(v[rn], i, es); let s = k[0] === 1 ? x : sext(x, es);
+            if (s < lo) s = lo; if (s > hi) s = hi;
+            r = setLane(r, base + i, de, s & ((1n << BigInt(de)) - 1n));
+          }
+          v[rd] = r; return true;
+        }
+      }
       // ---- NOT / MVN: 0 Q 101110 00 100000 010110 Rn Rd ----
       if (((insn & 0xBFFFFC00) >>> 0) === 0x2E205800) { v[rd] = clearHi(~v[rn] & M128); return true; }
       // ---- REV64: 0 Q 0 01110 size 100000 000010 Rn Rd ----

@@ -537,6 +537,30 @@ impl Machine {
             for i in 0..n { r = set_lane(r, base + i, de, lane(v[rn], i, es) & mask(de)); }
             self.vr[rd] = r; return true;
         }
+        // SQXTN / UQXTN / SQXTUN (vector, (2)) and their scalar forms: saturating narrow
+        {
+            let vec = insn & 0xBF3F_FC00;
+            let sca = insn & 0xFF3F_FC00;
+            let kind = match (vec, sca) {
+                (0x0E21_4800, _) => Some((0u32, false)), (0x2E21_4800, _) => Some((1, false)), (0x2E21_2800, _) => Some((2, false)),
+                (_, 0x5E21_4800) => Some((0, true)), (_, 0x7E21_4800) => Some((1, true)), (_, 0x7E21_2800) => Some((2, true)),
+                _ => None };
+            if let Some((k, scalar)) = kind {
+                let de = 8 << ((insn >> 22) & 3);
+                if de == 64 { return false; }
+                let es = de * 2;
+                let (lo, hi): (i128, i128) = match k { 0 => (-(1i128 << (de - 1)), (1i128 << (de - 1)) - 1), _ => (0, (1i128 << de) - 1) };
+                let n = if scalar { 1 } else { 64 / de };
+                let base = if !scalar && q != 0 { n } else { 0 };
+                let mut r = if !scalar && q != 0 { v[rd] & M64 } else { 0 };
+                for i in 0..n {
+                    let x = lane(v[rn], i, es);
+                    let s: i128 = if k == 1 { x as i128 } else { sx(x, es) };
+                    r = set_lane(r, base + i, de, (s.clamp(lo, hi) as u128) & mask(de));
+                }
+                self.vr[rd] = r; return true;
+            }
+        }
         // NOT
         if insn & 0xBFFF_FC00 == 0x2E20_5800 { self.vr[rd] = clear_hi(!v[rn]); return true; }
         // REV64

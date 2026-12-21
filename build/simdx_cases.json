@@ -620,5 +620,56 @@
 "x0": "0xfffffffe"
 },
 "wasmOnly": true
+},
+{
+"asm": "sqxtun v1.4h, v0.4s",
+"word": 778119169,
+"setup": {
+"v0": "0x7fffffff000004d200011170fffffffb"
+},
+"expect": {
+"v1": "0xffff04d2ffff0000"
+}
+},
+{
+"asm": "sqxtn v1.4h, v0.4s",
+"word": 241256449,
+"setup": {
+"v0": "0x7fffffff000004d200011170fffffffb"
+},
+"expect": {
+"v1": "0x7fff04d27ffffffb"
+}
+},
+{
+"asm": "uqxtn v1.4h, v0.4s",
+"word": 778127361,
+"setup": {
+"v0": "0x7fffffff000004d200011170fffffffb"
+},
+"expect": {
+"v1": "0xffff04d2ffffffff"
+}
+},
+{
+"asm": "sqxtn2 v1.8h, v0.4s",
+"word": 1314998273,
+"setup": {
+"v0": "0x7fffffff000004d200011170fffffffb",
+"v1": "0x1111222233334444"
+},
+"expect": {
+"v1": "0x7fff04d27ffffffb1111222233334444"
+}
+},
+{
+"asm": "sqxtun h1, s0",
+"word": 2120296449,
+"setup": {
+"v0": "0x123400010000"
+},
+"expect": {
+"v1": "0xffff"
+}
 }
 ]
