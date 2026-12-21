@@ -8,6 +8,7 @@
 // Unverified (logged in STAGE5-LOG r103): memory index scaling (index * element size << shift), while_* edge cases,
 // G12 vs G13 encoding differences.
 const { decode } = require('./agx_isa.js');
+const { makeJit } = require('./agx_jit.js');
 
 class AgxUnimplemented extends Error {}
 const LANES = 32;
@@ -31,12 +32,15 @@ const fround = Math.fround;
 
 const REGPOOL = [];                              // register files of finished groups, reused (release())
 const DECODED = new WeakMap();                   // code buffer -> pc -> decoded instruction (programs are immutable while a job runs)
+const jit = makeJit({ HALF, fToHalf, minifloat });
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
-  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, lanesActive = 0xffffffff }) {
+  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, groupHooks, lanesActive = 0xffffffff }) {
     this.sample = sample; this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
-    this.regs = REGPOOL.length ? REGPOOL.pop() : Array.from({ length: LANES }, () => new Uint16Array(256));
-    for (const r of this.regs) r.fill(0);
+    // groupHooks (optional): { iter, sample, tile } taking (G, I), which do an I/O instruction for all active lanes at once.
+    this.hooks = groupHooks;
+    if (REGPOOL.length) { this.regs = REGPOOL.pop(); this.file = this.regs.file; this.file.fill(0); }
+    else { const file = this.file = new Uint16Array(LANES * 256); this.regs = Array.from({ length: LANES }, (_, l) => file.subarray(l * 256, l * 256 + 256)); this.regs.file = file; }
     this.uni = uniforms || new Uint16Array(512);
     this.live = lanesActive >>> 0;               // lanes that exist at all (dispatch size)
     this.execMask = this.live;                       // execution mask: changed only by control-flow instructions
@@ -86,12 +90,13 @@ class SimdGroup {
   run(maxSteps = 1e6) {
     while (this.steps++ < maxSteps) {
       let dc = DECODED.get(this.code); if (!dc) { dc = new Map(); DECODED.set(this.code, dc); }
-      let I = dc.get(this.pc); if (I === undefined) { I = decode(this.code, this.pc); dc.set(this.pc, I); }   // decoded once per program
+      let I = dc.get(this.pc); if (I === undefined) { I = decode(this.code, this.pc); if (I) I.fast = jit(I); dc.set(this.pc, I); }   // decoded once per program
       // G12 (A13) ends every program with the 16-bit word 0x0108 where Mesa's G13 stop is 0x0088 (capture 4, r138:
       // all 7 shader heap allocations end in it, followed by padding). Treated as stop.
       if (!I && this.code[this.pc] === 0x08 && this.code[this.pc + 1] === 0x01) return 'stop';
       if (!I) throw new AgxUnimplemented('undecodable at ' + this.pc.toString(16));
       if (this.trace) this.trace(this.pc, I);
+      if (I.fast !== null) { I.fast(this.file, this.uni, this.execMask, this); this.pc += I.len; continue; }
       const next = this.pc + I.len;
       const r = this.exec(I);
       if (r === 'stop') return 'stop';
@@ -99,7 +104,7 @@ class SimdGroup {
     }
     return 'steps';
   }
-  release() { if (this.regs && REGPOOL.length < 8) REGPOOL.push(this.regs); this.regs = null; }   // call when the group's registers are no longer read
+  release() { if (this.regs && REGPOOL.length < 8) REGPOOL.push(this.regs); this.regs = this.file = null; }   // call when the group's registers are no longer read
   forLanes(f) { for (let l = 0; l < LANES; l++) if (this.active(l)) f(l); }
   icmp(cond, a, b, w) {
     const sa = BigInt.asIntN(w, a), sb = BigInt.asIntN(w, b);
@@ -225,15 +230,18 @@ class SimdGroup {
       // ---- fragment I/O hooks (supplied by the caller: S6) ----
       case 'iter': case 'iterproj': case 'ldcf':
         if (!this.varyings) throw new AgxUnimplemented(n + ' without varyings');
+        if (this.hooks && this.hooks.iter) { this.hooks.iter(this, I); return; }
         this.forLanes(l => this.varyings(this, l, I)); return;
       case 'smpf': case 'smpi':                          // texture sample: the caller's hook reads the texture (r141)
         if (!this.sample) throw new AgxUnimplemented(n + ' without textures');
+        if (this.hooks && this.hooks.sample) { this.hooks.sample(this, I); return; }
         this.forLanes(l => this.sample(this, l, I)); return;
       case 'st_var':                                     // vertex output: srcs[0] = 32-bit value, srcs[1] = output slot (r139)
         if (!this.vary) throw new AgxUnimplemented(n + ' without vertex outputs');
         this.forLanes(l => this.vary(this, l, I)); return;
       case 'st_tile': case 'ld_tile':
         if (!this.tile) throw new AgxUnimplemented(n + ' without tile buffer');
+        if (this.hooks && this.hooks.tile) { this.hooks.tile(this, I); return; }
         this.forLanes(l => this.tile(this, l, I)); return;
       case 'imgwblk': {                                   // block image store (end-of-tile): the whole tile block at once,
         if (!this.block) throw new AgxUnimplemented(n + ' without block store');   // so it is done once per group, for the
@@ -245,4 +253,4 @@ class SimdGroup {
   }
 }
 
-module.exports = { SimdGroup, AgxUnimplemented, halfToF, fToHalf, minifloat, bitsToF, fToBits, LANES };
+module.exports = { SimdGroup, AgxUnimplemented, HALF, halfToF, fToHalf, minifloat, bitsToF, fToBits, LANES };

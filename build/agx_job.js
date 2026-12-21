@@ -16,7 +16,7 @@
 // Everything above was read from capture 4 (gputest clear, STAGE5-LOG r138). Unverified: tile size (16 vs 32),
 // the G12 texture descriptor beyond width/height/address, twiddled layout of the target, the compression metadata
 // page the descriptor's third word points at, and what the hardware does with more than one pixel format.
-const { SimdGroup, halfToF, bitsToF, fToHalf } = require('./agx_usc.js');
+const { SimdGroup, halfToF, bitsToF, fToHalf, fToBits } = require('./agx_usc.js');
 const { G12Surface } = require('./agx_tex.js');
 const morton = (x, y) => { let r = 0; for (let i = 0; i < 16; i++) r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1); return r >>> 0; };   // as agx_tex.js
 
@@ -114,7 +114,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     for (const t of p.samplers) for (let k = 0; k < t.count; k++) smp[t.start + k] = u64(mem, t.addr + BigInt(8 * k));
     const cache = new Map();
     const surf = i => { if (!cache.has(i)) { if (tex[i] === undefined) throw new Error('texture ' + i + ' not bound'); cache.set(i, new G12Surface(mem, tex[i], 'tex')); } return cache.get(i); };
-    return (G, l, I) => {
+    const lane = (G, l, I) => {
       const [, ts, ss, coord, lod] = I.srcs, D = I.dests[0];
       if (I.mods.dim !== '2d') throw new Error('texture dim ' + I.mods.dim + ' not modelled');
       if (ts.kind !== 'ts' || ss.kind !== 'ss') throw new Error('texture/sampler from registers not modelled');
@@ -126,6 +126,22 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
       const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
       let k = 0; for (const ch of mask) { const val = c['xyzw'.indexOf(ch)]; G.writeF(l, { kind: 'reg', value: D.value + k * (d32 ? 2 : 1), size32: d32 }, val); k++; }
     };
+  // all active lanes at once (32-bit or half register coordinates); anything else goes through the per-lane version above
+    const fast = new Map(), out = new Float64Array(4);
+    const group = (G, I) => {
+      const [, ts, ss, coord] = I.srcs, D = I.dests[0];
+      if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg') { G.forLanes(l => lane(G, l, I)); return; }
+      const key = ts.value * 256 + ss.value; let f = fast.get(key);
+      if (!f) { f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
+      const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32, F = G.file, em = G.execMask, c = coord.value, c32 = coord.size32;
+      const chans = I.chans || (I.chans = Array.from(mask, ch => 'xyzw'.indexOf(ch)));
+      for (let l = 0, b = 0; l < 32; l++, b += 256) {
+        if ((em >>> l & 1) === 0) continue;
+        if (c32) f(bitsToF((F[b + c] | F[b + c + 1] << 16) >>> 0), bitsToF((F[b + c + 2] | F[b + c + 3] << 16) >>> 0), out); else f(halfToF(F[b + c]), halfToF(F[b + c + 1]), out);
+        for (let k = 0; k < chans.length; k++) { const v = out[chans[k]]; if (d32) { const w = fToBits(v), o = b + D.value + 2 * k; F[o] = w; F[o + 1] = w >>> 16; } else F[b + D.value + k] = fToHalf(v); }
+      }
+    };
+    return { lane, group };
   };
   const bgSample = samplerFor(bg);
   const tris = prims.map(t => {
@@ -138,8 +154,33 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   // Tile buffer formats (r141): u8norm stores bytes (value * 255), i16 / f16 store the register's raw 16-bit halves
   // (backboardd's shaders keep f16 colours there and its end-of-tile program writes them with imgwblk format i16), i32 raw 32-bit.
   const TFMT = { u8norm: 1, i16: 2, f16: 2, i32: 4, i8: 1 };
+  const tb = new Uint8Array(T * T * TB), tb16 = new Uint16Array(tb.buffer);
+  // st_tile / ld_tile and iter for a whole group (one tile row); the per-lane versions below are the reference
+  const tileGroup = row => (G, I) => {
+    const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format, off = I.imms.offset || 0, em = G.execMask;
+    if ((fmt !== 'i16' && fmt !== 'f16') || I.mods.explicit_coords || r.kind !== 'reg' || r.size32 || r.size64 || (off & 1)) { G.forLanes(l => G.tile(G, l, I)); return; }
+    const comps = typeof I.mods.mask === 'string' && I.mods.mask !== 'none' ? I.mods.mask.length : 4, F = G.file, h = TB >> 1;
+    for (let l = 0, b = r.value, o = (row * T * TB + off) >> 1; l < 32; l++, b += 256, o += h) {
+      if ((em >>> l & 1) === 0) continue;
+      if (st) for (let k = 0; k < comps; k++) tb16[o + k] = F[b + k]; else for (let k = 0; k < comps; k++) F[b + k] = tb16[o + k];
+    }
+  };
+  const iterGroup = (t, tx, py) => (G, I) => {
+    const d = I.dests[0], cf = I.srcs[0].value, n = d.count || 1, y = py + 0.5, persp = I.srcs[1] && I.srcs[1].kind === 'cf', P = persp ? t.persp : t.lin;
+    const q = persp ? t.persp[I.srcs[1].value] : null, F = G.file, em = G.execMask, s32 = d.size32;
+    for (let k = 0; k < n; k++) if (!P[cf + k]) throw new Error('coefficient register cf' + (cf + k) + ' has no varying');
+    for (let l = 0, b = d.value; l < 32; l++, b += 256) {
+      if ((em >>> l & 1) === 0) continue;
+      const x = tx * T + l + 0.5, w = persp ? 1 / (q.a * x + q.b * y + q.c) : 1;
+      for (let k = 0; k < n; k++) { const p = P[cf + k], v = (p.a * x + p.b * y + p.c) * w; if (s32) { const u = fToBits(v); F[b + 2 * k] = u; F[b + 2 * k + 1] = u >>> 16; } else F[b + k] = fToHalf(v); }
+    }
+  };
+  // coverage of one tile row; a tile whose four corner pixel centres are well inside all three edges is covered completely (edge functions are linear)
+  const inside = (t, tx, ty) => { const [a, b, c] = [t.a, t.b, t.c], x = tx * T + 0.5, y = ty * T + 0.5;
+    for (const [p, q] of [[b, c], [c, a], [a, b]]) for (const [i, j] of [[0, 0], [T - 1, 0], [0, T - 1], [T - 1, T - 1]]) if (!(edgeF(p, q, x + i, y + j) > 1e-3)) return false;
+    return true; };
   for (let ty = 0; ty * T < height; ty++) for (let tx = 0; tx * T < width; tx++) {
-    const tb = new Uint8Array(T * T * TB);
+    tb.fill(0);
     const tileHook = row => (G, l, I) => {
       const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format, esz = TFMT[fmt];
       if (!esz) throw new Error('tile format ' + fmt + ' not modelled');
@@ -159,17 +200,18 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     for (let row = 0; row < T; row++) {
       const py = ty * T + row; if (py >= height) break;
       const lanes = Math.min(T, width - tx * T), mask = lanes >= 32 ? 0xffffffff : (1 << lanes) - 1;
-      const g = new SimdGroup({ code: code(bg.shader), mem, uniforms: bgUni.slice(), lanesActive: mask, tile: tileHook(row), sample: bgSample,
+      const g = new SimdGroup({ code: code(bg.shader), mem, uniforms: bgUni.slice(), lanesActive: mask, tile: tileHook(row), sample: bgSample.lane, groupHooks: { sample: bgSample.group, tile: tileGroup(row) },
         sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0 });
       g.run(1e5); g.release(); stats.bgGroups++;
     }
     for (const t of tris) {                                  // triangles binned to this tile, in order
       if (t.x1 < tx * T || t.x0 > (tx + 1) * T || t.y1 < ty * T || t.y0 > (ty + 1) * T) continue;
+      const full = inside(t, tx, ty);
       for (let row = 0; row < T; row++) {
         const py = ty * T + row; if (py >= height) break;
-        let mask = 0; for (let i = 0; i < T && tx * T + i < width; i++) if (t.covers(tx * T + i + 0.5, py + 0.5)) mask |= 1 << i;
+        let mask = 0; if (full) { const n = Math.min(T, width - tx * T); mask = n >= 32 ? -1 : (1 << n) - 1; } else for (let i = 0; i < T && tx * T + i < width; i++) if (t.covers(tx * T + i + 0.5, py + 0.5)) mask |= 1 << i;
         if (!mask) continue;
-        const g = new SimdGroup({ code: t.code, mem, uniforms: t.uni.slice(), lanesActive: mask >>> 0, tile: tileHook(row), sample: t.sample,
+        const g = new SimdGroup({ code: t.code, mem, uniforms: t.uni.slice(), lanesActive: mask >>> 0, tile: tileHook(row), sample: t.sample.lane, groupHooks: { sample: t.sample.group, tile: tileGroup(row), iter: iterGroup(t, tx, py) },
           sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0,
           varyings: (G, l, I) => {
             const d = I.dests[0], cf = I.srcs[0].value, n = d.count || 1, x = tx * T + l + 0.5, y = py + 0.5;
@@ -188,6 +230,9 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
         if (I.mods.explicit_coords) throw new Error('imgwblk with explicit coordinates not modelled');
         const off = Number(G.read(l, I.srcs[0], 16)), t = textures[I.srcs[2].value], S = surfaces[I.srcs[2].value], fmt = I.mods.format;
         if (!t) throw new Error('imgwblk texture ' + I.srcs[2].value + ' not bound');
+        if ((fmt === 'i16' || fmt === 'f16') && S && T === 32 && !(off & 1) && S.w === t.width && S.h === t.height && S.writeHalfBlock(tx, ty, tb16, off >> 1, TB >> 1)) {
+          stats.pixels += Math.max(0, Math.min(T, t.width - tx * T)) * Math.max(0, Math.min(T, t.height - ty * T)); stats.blocks++; return;
+        }
         for (let row = 0; row < T; row++) for (let i = 0; i < T; i++) {
           const x = tx * T + i, y = ty * T + row; if (x >= t.width || y >= t.height) continue;
           const s0 = (row * T + i) * TB + off;
