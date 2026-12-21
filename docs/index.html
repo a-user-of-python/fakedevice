@@ -7999,10 +7999,11 @@ function attachGpuDraw(m, g, opts = {}) {
     for (let i = 0; i < len; i += 8) { const v = rdp(p + BigInt(i), 8) || 0n; for (let b = 0; b < 8 && i + b < len; b++) out[i + b] = Number((v >> BigInt(8 * b)) & 0xffn); }
     return out;
   };
-  // bytes at a firmware VA, translated page by page: job records are packed back to back, so some cross a 16 KB page whose next page is elsewhere in memory
+  // bytes at a firmware VA, translated page by page: job records are packed back to back, so some cross a 16 KB page whose next page is elsewhere in memory. We ask for more
+  // than a record's length, so for the last record of the mapped area the rest is not mapped: it reads as zeros (r143: such a vertex job used to be lost and its queue hung)
   const fwBytes = (va, len) => {
     const out = new Uint8Array(len);
-    for (let i = 0; i < len;) { const a = va + BigInt(i), k = Math.min(Number(PAGE - (a & (PAGE - 1n))), len - i), p = pa(a); if (p === null) return null; const p8 = p & ~7n, sk = Number(p & 7n); out.set(block(p8, (sk + k + 7) & ~7).subarray(sk, sk + k), i); i += k; }
+    for (let i = 0; i < len;) { const a = va + BigInt(i), k = Math.min(Number(PAGE - (a & (PAGE - 1n))), len - i), p = pa(a); if (p === null) { if (i === 0) return null; break; } const p8 = p & ~7n, sk = Number(p & 7n); out.set(block(p8, (sk + k + 7) & ~7).subarray(sk, sk + k), i); i += k; }
     return out;
   };
   const walk = (root, va) => {                                  // GPU tables: 16 KB granule, 3 levels, top index va[38:36]
