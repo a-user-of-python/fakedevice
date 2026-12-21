@@ -84,17 +84,21 @@ function attachShortcut(m, g, opts = {}) {
         ctx = next;
       }
     }
-    if (!jobs) return;
+    // r141: jobs the emulated GPU drew (build/agx_draw.js) carry their own completion stamps (JobMeta in the TA/3D record):
+    // write the value to the stamp and the firmware stamp and raise the job's event slot, as the firmware does on completion.
+    const drawn = g.draw && g.draw.completions ? g.draw.completions.splice(0) : [];
+    for (const k of drawn) { wr(k.stamp, k.value, 4); wr(k.fwStamp, k.value, 4); mask[k.slot >> 5] |= 1n << BigInt(k.slot & 31); slots.push(k.slot); recs++; }
+    if (!jobs && !drawn.length) return;
     st.jobs += jobs; st.records += recs;
     const r = recs ? postFlag(mask) : 'no records';
-    H('gpu shortcut: finished ' + jobs + ' GPU job(s) without running them (NOT GPU-drawn): ' + recs + ' completion value(s) written, event slots [' + slots.join(',') + '], signal ' + r);
+    H('gpu shortcut: completed ' + jobs + ' queued job context(s)' + (drawn.length ? `, ${drawn.length} job(s) drawn by the emulated GPU (${drawn.map(k => k.what + ' stamp 0x' + k.stamp.toString(16) + '=0x' + k.value.toString(16)).join(', ')})` : ' (NOT GPU-drawn)') + ': ' + recs + ' completion value(s) written, event slots [' + slots.join(',') + '], signal ' + r);
   }
   const run0 = m.run.bind(m);
   m.run = max => {
     const s = run0(max);
     if (st.on && g.running) {
       if (st.needArm) arm();
-      if (st.lists.length && g.status === 'wfi' && m.icount - st.lastInsert >= quietAp) { st.lastInsert = m.icount; finish(); }
+      if ((st.lists.length || (g.draw && g.draw.completions && g.draw.completions.length)) && g.status === 'wfi' && m.icount - st.lastInsert >= quietAp) { st.lastInsert = m.icount; finish(); }
     }
     return s;
   };

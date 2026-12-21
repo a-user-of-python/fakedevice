@@ -20,7 +20,7 @@ const isDram = v => v >= 0x800000000n && v < 0x1000000000n;
 function attachGpuDraw(m, g, opts = {}) {
   const log = opts.log || (() => {});
   const maxPixels = Number(opts.maxPixels || 1 << 22);
-  const st = { on: true, pending: new Map(), jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, triangles: 0, geometry: new Map() };
+  const st = { on: true, pending: new Map(), completions: [], jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, triangles: 0, geometry: new Map() };
   const H = s => { st.history.push(s); if (st.history.length > 100) st.history.shift(); log(s); };
   const rdp = (p, n = 8) => { try { return BigInt(m.readPhys(p, n)); } catch (e) { return null; } };
   // Firmware VAs are translated here from the firmware's own TTBR1 tables, not with the core's debug walk: that walk on an
@@ -92,13 +92,25 @@ function attachGpuDraw(m, g, opts = {}) {
     if (r && isDram(r) && walk(r, usc) !== null) return { ctx: i, root: r };
     return findRoot(usc);
   };
-  const recordOf = cmdVA => { const stamp = rd(cmdVA), rec = stamp ? rd(stamp + 0x68n) : null, rp = rec ? pa(rec) : null; return rp === null ? { rec } : { rec, record: block(rp, 0x800) }; };
+  // Job completion data (r141, backboardd's frames; Asahi's JobMeta layout): {u64 stamp (fw VA), u64 fw stamp (fw VA), u32 value,
+  // u32 event slot} - TA record +0x55c, 3D record +0x888 in this firmware; found by pattern so a moved field is still found.
+  const isFw = v => (v >> 32n) === 0xffffffa0n;
+  const metaOf = (record, from) => {
+    for (let o = from; o + 24 <= record.length; o += 4) {
+      const a = u64le(record, o), b = u64le(record, o + 8), val = u32le(record, o + 16), slot = u32le(record, o + 20);
+      if (isFw(a) && isFw(b) && (a & 3n) === 0n && (b & 3n) === 0n && val > 0 && slot < 128 && a !== b) return { stamp: a, fwStamp: b, value: val, slot, at: o };
+    }
+    return null;
+  };
+  const complete = (record, from, what) => { const k = metaOf(record, from); if (k) st.completions.push({ ...k, what }); else H('gpu draw: no completion stamp found in the ' + what + ' record'); };
+  const recordOf = cmdVA => { const stamp = rd(cmdVA), rec = stamp ? rd(stamp + 0x68n) : null, rp = rec ? pa(rec) : null; return rp === null ? { rec } : { rec, record: block(rp, 0x900) }; };
   const u64le = (b, o) => b.slice(o, o + 8).reduceRight((v, x) => (v << 8n) | BigInt(x), 0n);
   const u32le = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
   function vertex(cmdVA) {
     st.taJobs++;
     const { rec, record } = recordOf(cmdVA);
     if (!record) { st.taFailed++; H('gpu draw: vertex command 0x' + cmdVA.toString(16) + ': no TA record'); return; }
+    complete(record, 0x400, 'TA');                              // the hardware reports a job done even when this model failed it
     const c = ctxRoot(u32le(record, 4), u64le(record, 0xc8) & 0xffffffffffn); if (!c) { st.taFailed++; H('gpu draw: TA job: no GPU context'); return; }
     const lines = [];
     try {
@@ -116,7 +128,7 @@ function attachGpuDraw(m, g, opts = {}) {
     const stamp = rd(cmdVA), rec = stamp ? rd(stamp + 0x68n) : null;
     if (!rec) { st.failed++; H('gpu draw: frag command 0x' + cmdVA.toString(16) + ': no 3D record'); return; }
     const rp = pa(rec); if (rp === null) { st.failed++; H('gpu draw: 3D record 0x' + rec.toString(16) + ' not mapped'); return; }
-    const record = block(rp, 0x800);
+    const record = block(rp, 0x900);
     const usc = record.slice(0x1b0, 0x1b8).reduceRight((v, b) => (v << 8n) | BigInt(b), 0n);
     const w = record[0xb0] | record[0xb1] << 8, h = record[0xb4] | record[0xb5] << 8;
     if (w * h > maxPixels) { st.skipped++; H(`gpu draw: frag job ${w}x${h} skipped (over ${maxPixels} pixels)`); return; }
@@ -127,6 +139,7 @@ function attachGpuDraw(m, g, opts = {}) {
     // here for the TA job with the same context and tiler buffer (or WAIT_POLLS polls, then it is drawn without triangles).
     if (!force && !st.geometry.has(key)) { st.pending.set(key, { cmdVA, polls: 0 }); return; }
     st.pending.delete(key);
+    complete(record, 0x800, '3D');
     const prims = st.geometry.get(key) || []; st.geometry.delete(key);
     const lines = [];
     try {
@@ -152,6 +165,7 @@ function attachGpuDraw(m, g, opts = {}) {
     return counts;
   };
   const last = new Map();
+  const DEBUG_RING = typeof process !== 'undefined' && process.env && process.env.GFX_DRAW_RING === '1';
   const WAIT_POLLS = Number(opts.waitPolls || 50);
   function poll() {
     for (const [k, p] of st.pending) if (++p.polls > WAIT_POLLS) draw(p.cmdVA, true);
@@ -163,7 +177,8 @@ function attachGpuDraw(m, g, opts = {}) {
       if (!last.has(i)) { last.set(i, rptr); continue; }        // entries consumed before we attached are not ours to draw
       for (let k = last.get(i), n = 0; k !== rptr && n < 8; k = (k + 1) & 0xff, n++) {
         const e = ring + BigInt(k) * 24n, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
-        if (lo !== null && hi !== null) (i % 3 === 0 ? st.vertex : st.draw)((hi << 32n) | lo);
+        if (DEBUG_RING) H(`gpu draw: ring ${i} entry ${k}: ` + [0, 4, 8, 12, 16, 20].map(o => (rd(e + BigInt(o), 4) ?? 0n).toString(16)).join(' ') + ` (consumed index now ${rptr})`);
+        if (lo !== null && hi !== null && (lo | hi) !== 0n) (i % 3 === 0 ? st.vertex : st.draw)((hi << 32n) | lo);   // all-zero entries (seen between frames) carry no job
       }
       last.set(i, rptr);
     }
