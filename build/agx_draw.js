@@ -120,6 +120,7 @@ function attachGpuDraw(m, g, opts = {}) {
   const recordOf = cmdVA => { const rec = recVAOf(cmdVA), record = rec ? fwBytes(rec, 0x900) : null; return record ? { rec, record } : { rec }; };
   const u64le = (b, o) => b.slice(o, o + 8).reduceRight((v, x) => (v << 8n) | BigInt(x), 0n);
   const u32le = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+  const reasons = new Set(), fresh = err => { const k = err.message.replace(/0x[0-9a-f]+|\d+/g, '#'); return reasons.size < 200 && !reasons.has(k) && !!reasons.add(k); };   // a new kind of failure is always logged
   function vertex(cmdVA) {
     st.taJobs++;
     const { rec, record } = recordOf(cmdVA);
@@ -133,7 +134,7 @@ function attachGpuDraw(m, g, opts = {}) {
       if (st.pending.has(key)) draw(st.pending.get(key).cmdVA, true);
       while (st.geometry.size > 16) st.geometry.delete(st.geometry.keys().next().value);
       if (r.prims.length && st.taJobs <= 40) H(`gpu draw: TA job (context ${c.ctx}) ran its vertex shaders on the emulated GPU: ${r.prims.length} triangle(s) for the 3D job (` + lines.join('; ') + ')');
-    } catch (err) { st.taFailed++; if (st.taFailed <= 20) H(`gpu draw: TA job 0x${rec.toString(16)} not run: ${err.message} (` + lines.join('; ') + ')');
+    } catch (err) { st.taFailed++; if (st.taFailed <= 20 || fresh(err)) H(`gpu draw: TA job 0x${rec.toString(16)} not run: ${err.message} (` + lines.join('; ') + ')');
       for (const [k, p] of st.pending) if (k.startsWith(c.ctx + ':')) draw(p.cmdVA, true); }   // a failed TA job: its 3D job is drawn without it
   }
   function draw(cmdVA, force) {
@@ -161,7 +162,7 @@ function attachGpuDraw(m, g, opts = {}) {
       if (st.onFrame) { try { st.onFrame({ surface: r.surfaces && r.surfaces[0], width: r.width, height: r.height, ctx: c.ctx, rt: t ? t.addr : null }); } catch (err) { H('gpu draw: onFrame: ' + err.message); } }   // display hook (scanout of what the GPU drew)
       if (st.drawn <= 20) H(`gpu draw: frag job ${r.width}x${r.height} (context ${c.ctx}) drawn by its own shader programs on the emulated GPU: ` +
         `${r.stats.pixels} pixels to GPU VA 0x${t ? t.addr.toString(16) : '?'} (` + lines.join('; ') + ')');
-    } catch (err) { st.failed++; if (st.failed <= 20) H(`gpu draw: frag job ${w}x${h} not drawn: ${err.message} (` + lines.join('; ') + ')'); }
+    } catch (err) { st.failed++; if (st.failed <= 20 || fresh(err)) H(`gpu draw: frag job ${w}x${h} not drawn: ${err.message} (` + lines.join('; ') + ')'); }
   }
   st.debugMem = (vcmd, fcmd) => {                               // tools: GPU memory view of a frame's TA/3D records
     const r = {}; const ta = vcmd ? recordOf(vcmd).record : null, f = fcmd ? recordOf(fcmd).record : null;
