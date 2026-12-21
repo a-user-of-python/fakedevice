@@ -344,6 +344,7 @@
     <label class="small"><input type="checkbox" id="jitbox" checked> JIT (JavaScript engine only)</label>
     <label class="small" title="Temporary: the emulator marks GPU jobs as finished without running them, so apps that wait on the GPU can go on. Nothing on screen is drawn by the GPU while this is on. Takes effect at the next boot."><input type="checkbox" id="gpushortcutbox" checked> GPU shortcut (jobs finished by the emulator, not GPU-drawn)</label>
     <label class="small" title="Each frame job the GPU firmware takes runs its own clear/load and end-of-tile shader programs on the emulated GPU, and the pixels go into the phone's memory. Triangles are not drawn yet. Takes effect at the next boot."><input type="checkbox" id="gpudrawbox" checked> GPU drawing (clear colour drawn by the emulated GPU)</label>
+    <label class="small" title="Show backboardd's finished, GPU-drawn, screen-sized render target in the phone screen. This is the emulated GPU's own output read back from the phone's memory, labelled GPU render target; it is not the display scanout (the real display swap is not modelled yet). Needs GPU shortcut and GPU drawing. Takes effect at the next boot."><input type="checkbox" id="gpupresentbox" checked> Show GPU render target on the phone screen (not scanout)</label>
     <span class="small">Self-test runs a tiny built-in ARM64 program — no files needed.</span>
   </div>
   <div class="row">
@@ -5501,7 +5502,13 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     });
   }
   // DISP_PIPE=1 (opt-in): display pipe status seed. The IOMFB size query (0xfffffff0098ca44c) reads pipe regs 0x50004+idx*0x8000 (bit31 = pipe on) and +0x7c = 0x50080 (h<<16|w).
-  if (out['disp0#0'] && typeof process !== 'undefined' && process.env && process.env.DISP_PIPE === '1') { const w = out['disp0#0']; for (let i = 0; i < 4; i++) { w.write(BigInt(0x50004 + i * 0x8000), 0x80000000n, 4); w.write(BigInt(0x50080 + i * 0x8000), BigInt((1792 << 16) | 828), 4); } w.write(0x48024n, 0x40000000n, 4); w.write(0x10000n, 0x307n, 4); /* M3Hal mcpu version (APT) */ }
+  if (out['disp0#0'] && typeof process !== 'undefined' && process.env && process.env.DISP_PIPE === '1') { const w = out['disp0#0']; for (let i = 0; i < 4; i++) { w.write(BigInt(0x50004 + i * 0x8000), 0x80000000n, 4); w.write(BigInt(0x50080 + i * 0x8000), BigInt((1792 << 16) | 828), 4); } w.write(0x48024n, 0x40000000n, 4); w.write(0x10000n, 0x307n, 4); /* M3Hal mcpu version (APT) */
+    // APT M3 request/ack model (display thread, 2026-12-21): the driver writes the +0x200000 write alias of a control register (0x10030, 0x1003c) with bit0 = request and polls the
+    // register for bit17 (done; decoder 0x98e6e74 maps bit17 to its "ready" result bit 3). Model: while the last alias write had bit0 set the register reads 0x20001, else 0.
+    const rd0 = w.read.bind(w), wr0 = w.write.bind(w), m3 = { 0x10030: 0, 0x1003c: 0, log: [] }; w.m3 = m3;
+    w.read = (o, sz) => { const k = Number(o); return (k in m3 && k !== 'log') ? BigInt(m3[k]) : rd0(o, sz); };
+    w.write = (o, v, sz) => { const k = Number(o) - 0x200000; if (k === 0x10030 || k === 0x1003c) { m3[k] = (Number(v) & 1) ? 0x20001 : 0; if (m3.log.length < 64) m3.log.push([Number(m.icount), k, Number(v)]); return; } return wr0(o, v, sz); };
+  }
   if (out.aic && out['disp0#0'] && (opts.dispVsync || (typeof process !== 'undefined' && process.env && process.env.DISP_VSYNC === '1'))) { const pe = (typeof process !== 'undefined' && process.env) || {}; out.dispVsync = makeDispVsync(m, out.aic, out['disp0#0'], { period: pe.DISP_VSYNC_PERIOD ? Number(pe.DISP_VSYNC_PERIOD) : undefined, start: pe.DISP_VSYNC_START ? Number(pe.DISP_VSYNC_START) : undefined, mask: pe.DISP_VSYNC_MASK ? Number(pe.DISP_VSYNC_MASK) : undefined }); }
   // Display scanout helper (inert unless called); its register block only with opts.displayScanout / DISP_SCANOUT=1.
   out.display = makeDisplay(m, opts.framebuffer);
@@ -6576,6 +6583,8 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   if (opts.gpuDraw !== undefined ? opts.gpuDraw : ENV.GFX_DRAW === '1') {
     if (g.mbox) g.draw = require('./agx_draw.js').attachGpuDraw(m, g, { log }); else log('gpu draw: needs the real mailbox (gfxMbox); off');
   }
+  // Display thread: show the guest-completed, GPU-drawn screen-sized render target in the page framebuffer (labelled "GPU render target", not scanout). build/gpu_present.js. GFX_PRESENT=1 / opts.gpuPresent.
+  if ((opts.gpuPresent !== undefined ? opts.gpuPresent : ENV.GFX_PRESENT === '1') && g.draw && g.shortcut) g.present = require('./gpu_present.js').attachGpuPresent(m, g, { log });
   if (cfg.cp || ENV.GFX_CP === '1') g.cp = require('./agx_cp.js').attachCp(m, g, { log, runJob: opts.runJob });   // r128: command-processor stand-in + runJob hook
   return g;
 }
@@ -8183,6 +8192,59 @@ class G12Surface {
 module.exports.G12Surface = G12Surface;
 module.exports.G12_FORMATS = FORMATS;
 
+} },
+"./gpu_present.js": { fn: function (module, exports) {
+'use strict';
+// "GPU render target" presenter (display thread, 2026-12-21). NOT scanout: the real IOMFB swap path is not modelled (see build/DISPLAY.md).
+// What it does: after the guest has completed a GPU job (build/agx_shortcut.js signalled it) that build/agx_draw.js drew into a screen-sized
+// render target, it reads that target back from guest memory, converts it to 8-bit and puts it in the page framebuffer (machine.dev.display).
+// So the page shows pixels the emulated GPU pipeline really produced; nothing is painted by this file but a format conversion.
+// Limits: the target is not tied to the swap record (the swap exposes no surface address in software-completion mode), so only targets of
+// about screen size are shown (offscreen/smaller targets are ignored), and the newest such target wins.
+// Opt-in: GFX_PRESENT=1 (Node) / opts.gpuPresent (page). Needs GFX_DRAW=1 and GFX_SHORTCUT=1.
+function attachGpuPresent(m, g, opts = {}) {
+  const log = opts.log || (() => {});
+  const minW = opts.minW || 800, minH = opts.minH || 1700;
+  const st = { on: true, label: 'GPU render target (read back from guest memory; not scanout)', frames: 0, seenDraws: 0, jobsAtDraw: 0, skipped: 0, last: null };
+  function readTarget(L) {
+    const S = L.surface; if (!S) return null;
+    const bpp = S.fmt.bpp, rows = Math.ceil(S.h / S.th) * S.th, n = S.tilesX * S.tw * rows * bpp;
+    const bytes = S.mem.bytes(S.addr, n);
+    const FB = m.dev.display.fb, W = Math.min(S.w, FB.width), H = Math.min(S.h, FB.height), out = new Uint8Array(FB.width * FB.height * 4);
+    const F = S.fmt, nch = F.order.length;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const tx = (x / S.tw) | 0, ty = (y / S.th) | 0, lx = x % S.tw, ly = y % S.th;
+      let mo = 0; for (let b = 0; b < 5; b++) mo |= ((lx >> b) & 1) << (2 * b) | ((ly >> b) & 1) << (2 * b + 1);   // Morton, 32x32 tiles
+      const o = (((ty * S.tilesX + tx) * S.tw * S.th) + (S.layout === 0 ? 0 : mo)) * bpp;
+      const ch = [0, 0, 0, 1]; for (let k = 0; k < nch; k++) ch[k] = F.dec(F.bits === 16 ? bytes[o + 2 * k] | bytes[o + 2 * k + 1] << 8 : bytes[o + k]);
+      const rgb = S.swz.map(z => z < 4 ? ch[z] : z === 4 ? 1 : 0), p = (y * FB.width + x) * 4;
+      out[p] = Math.max(0, Math.min(255, Math.round(rgb[2] * 255))); out[p + 1] = Math.max(0, Math.min(255, Math.round(rgb[1] * 255))); out[p + 2] = Math.max(0, Math.min(255, Math.round(rgb[0] * 255))); out[p + 3] = 255;
+    }
+    return { out, w: S.w, h: S.h };
+  }
+  const run0 = m.run.bind(m);
+  m.run = max => {
+    const s = run0(max);
+    try {
+      const d = g.draw, sc = g.shortcut;
+      if (st.on && d && sc && m.dev && m.dev.display) {
+        if (d.drawn > st.seenDraws) { st.seenDraws = d.drawn; st.jobsAtDraw = sc.jobs; st.pendingDraw = true; }
+        if (st.pendingDraw && sc.jobs > st.jobsAtDraw) {          // a job completed (signalled to the guest) after the newest draw
+          st.pendingDraw = false; const L = d.last;
+          if (L && L.surface && L.width >= minW && L.height >= minH) {
+            const r = readTarget(L); m.dev.display.putFrame(r.out); st.frames++; st.last = { w: r.w, h: r.h, icount: m.icount, ctx: L.ctx };
+            log(`gpu present: ${r.w}x${r.h} render target (context ${L.ctx}) shown as "GPU render target" (frame ${st.frames}, AP icount ${m.icount})`);
+          } else st.skipped++;
+        }
+      }
+    } catch (e) { log('gpu present: ' + e.message); }
+    return s;
+  };
+  log('gpu present: ON. ' + st.label);
+  return st;
+}
+module.exports = { attachGpuPresent };
+
 } }
 };
 var __pageFiles = {
@@ -9205,7 +9267,7 @@ function startKernel(bytes) {
     fbStart();
     // The emulated hardware (interrupt controller, power manager, storage processor, NVMe, AES, SMC, SEP) — the
     // same device models the Node harness attaches. No root filesystem image is hosted, so the disk reads zeros.
-    machine.dev = attachDevices(machine, loadedPack || BUILTIN_PACK, function (s) { logEl.textContent += "[dev] " + s + "\n"; logEvent("dev", s); }, Object.assign(ipswDisk ? { image: null, disk: ipswDisk } : { image: null }, ipswGfxFw ? { gfxFirmware: ipswGfxFw, gfxMbox: true, gpuShortcut: !!(document.getElementById('gpushortcutbox') || {}).checked, gpuDraw: !!(document.getElementById('gpudrawbox') || {}).checked } : {}));
+    machine.dev = attachDevices(machine, loadedPack || BUILTIN_PACK, function (s) { logEl.textContent += "[dev] " + s + "\n"; logEvent("dev", s); }, Object.assign(ipswDisk ? { image: null, disk: ipswDisk } : { image: null }, ipswGfxFw ? { gfxFirmware: ipswGfxFw, gfxMbox: true, gpuShortcut: !!(document.getElementById('gpushortcutbox') || {}).checked, gpuDraw: !!(document.getElementById('gpudrawbox') || {}).checked, gpuPresent: !!(document.getElementById('gpupresentbox') || {}).checked } : {}));
     logEvent("stage", "Devices attached (" + (machine.devices || []).length + " models)", true);
     if (useLogo && machine.dev && machine.dev.display) { machine.dev.display.putFrame(IBootIm.renderBootLogo(bootLogo, machine.dev.display.fb)); logEvent("stage", "Boot logo drawn into the framebuffer (iBoot's role), graphics mode", true); }
   } catch (e) { bd("boot failed: " + e.message); logEvent("stop", "Boot failed: " + e.message, true); return; }
@@ -9394,6 +9456,7 @@ function saveDrawReport() {
     "page: " + (typeof location !== "undefined" ? location.href.split(/[?#]/)[0] : "-"), "browser: " + (typeof navigator !== "undefined" ? navigator.userAgent : "-"),
     "engine: " + (machine && machine.coproc ? "fast (WebAssembly)" : "JavaScript") + "; IPSW disk " + (ipswDisk ? "yes" : "no") + "; GPU firmware " + (ipswGfxFw ? "yes" : "no"),
     "icount " + (machine ? machine.icount : "-") + "; GPU firmware running " + !!(g && g.running) + " (" + (g && g.status) + "); shortcut " + (sc ? "ON (completion by the emulator)" : "off")];
+  lines.push("screen: " + (g && g.present ? "GPU render target (read back from guest memory after a completed job; NOT display scanout), frames shown " + g.present.frames + (g.present.last ? ", last " + g.present.last.w + "x" + g.present.last.h + " at icount " + g.present.last.icount : "") + ", ignored (offscreen/small) " + g.present.skipped : "no GPU frames are shown"));
   if (!dr) lines.push("GPU drawing: OFF (switch it on before booting, with the IPSW's GPU firmware loaded)");
   else {
     lines.push("GPU drawing: frame jobs seen " + dr.jobs + ", drawn " + dr.drawn + ", not drawn " + dr.failed + ", skipped (too big) " + dr.skipped + ", pixels written " + dr.pixels);
