@@ -6,7 +6,8 @@ const { parseVdm } = require('../build/agx_ta.js'), { parsePipeline, parseTextur
 const [base, vcmd, fcmd] = process.argv.slice(2);
 const m = S.machine(() => {}); m.restore(S.load(base + '.snap').snap);
 const D = m.dev.gfxCpu.draw; D.fwPa(0n);
-const mems = D.debugMem(BigInt(vcmd), BigInt(fcmd));
+const J = a => { if (!a) return null; const [c, r] = a.split('/'); return r ? { cmd: BigInt(c), rec: BigInt(r) } : BigInt(c); };   // cmd or cmd/record as gpu_jobsnap saves
+const mems = D.debugMem(J(vcmd), J(fcmd));
 const { mem, ta, rec3d, usc } = mems;
 const hex = v => '0x' + v.toString(16);
 const pipe = (name, off) => { try { const p = parsePipeline(mem, usc + BigInt(off & ~0x3f)); console.log(`\n== ${name} pipeline +${hex(off)}: words ${p.words.map(hex).join(' ')}`);

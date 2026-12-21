@@ -2223,3 +2223,9 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   earlier work before it renders. Next: GPU hardware completion the real firmware reacts to.
 - AdvSIMD SQXTN/UQXTN/SQXTUN added (Wasm + JS cores, simdx cases): com.apple.datamigrator crashed on SQXTUN at every launch; with it fixed
   (and the old shortcut) backboardd drew the data-migration progress bar under the logo (project file springboard-boot/progress-bar-frame-with-old-shortcut.png).
+- r142 later: without the shortcut (cold boot, kb overlay, 8e6, DISP_VSYNC=0) backboardd still submits: first frame ~1.5e10, 145 TA jobs by
+  2.4e10 (it keeps queueing with no completion). 3D jobs of the data-migration progress-bar frames failed with `jmp_incomplete`: their
+  background pipeline (texture blit at +0x28240) ends with tag-0x01 word 0x5474736501080001, whose 16-bit field 0x5474 is not a program
+  (not 64-byte aligned; the blit takes its uniforms straight from the uniform words). parsePipeline now ignores unaligned values. Replayed
+  offline (tools/gpu_jobreplay.cjs runs/fr/pj.3, cmd/record pairs): the frame draws, Apple logo + progress bar (project file
+  springboard-boot/progress-bar-frame-no-shortcut.png). gpu_jobsnap/gpu_jobreplay/gpu_jobshaders take `cmd/record` (FROM=<ic> for jobsnap).
