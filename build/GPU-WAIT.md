@@ -14,6 +14,11 @@ What was missing, in the order the firmware meets it:
 Checked in a cold boot (slice 8e6, vsync off): `tools/gfx_stampcheck.cjs` shows both stamps of each 3D job going from the old value to the job's value (0x100, then 0x200) after the event;
 the firmware sends 0x42000000000000 on endpoint 0x20 after each stage and powers the GPU down when idle.
 
+Which record a queue entry means: the pipe ring entry names a queue and its new write index (+0xc). The queue's word 0 points at its index block (ring size at +0x50), word 1 at a ring of job
+pointers; the entry's jobs are the pointers from the previous write index up to the new one. A record's first word is its type (0 vertex, 1 3D; barriers 4 and 6 draw nothing). Records can cross a
+16 KB page. The hardware tiler buffer address is in the record at +0x60 (vertex) / +0x158 (3D) and is what the firmware programs at the start (+0x10108 / +0x16060).
+`tools/gfx_pairing.cjs` compares the two: 52 vertex and 51 3D jobs in a row, all equal, each from its own record (1.5e10 to 1.81e10, `GFX_COST=1`).
+
 Limits: a job `build/agx_draw.js` could not draw gets no completion and stays stuck (counted in `g.hwJobs.stuck`). Starts and drawn jobs are paired by order per pipe. Models added here need a cold boot;
 older snapshots carry the old firmware state.
 
