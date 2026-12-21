@@ -1,15 +1,15 @@
 'use strict';
 // "GPU render target" presenter (display thread, 2026-12-21). NOT scanout: the real IOMFB swap path is not modelled (see build/DISPLAY.md).
-// What it does: after build/agx_draw.js has drawn a GPU job into a screen-sized
+// What it does: after build/agx_draw.js drew a 3D job (onFrame callback) into a screen-sized
 // render target, it reads that target back from guest memory, converts it to 8-bit and puts it in the page framebuffer (machine.dev.display).
 // So the page shows pixels the emulated GPU pipeline really produced; nothing is painted by this file but a format conversion.
 // Limits: the target is not tied to the swap record (the swap exposes no surface address in software-completion mode), so only targets of
 // about screen size are shown (offscreen/smaller targets are ignored), and the newest such target wins.
-// Opt-in: GFX_PRESENT=1 (Node) / opts.gpuPresent (page). Needs GFX_DRAW=1.
+// Needs GPU drawing (g.draw). Switch: GFX_PRESENT=1 (Node) / opts.gpuPresent (page) until the coproc.js gate is made automatic.
 function attachGpuPresent(m, g, opts = {}) {
   const log = opts.log || (() => {});
   const minW = opts.minW || 800, minH = opts.minH || 1700;
-  const st = { on: true, label: 'GPU render target (read back from guest memory; not scanout)', frames: 0, seenDraws: 0, jobsAtDraw: 0, skipped: 0, last: null };
+  const st = { on: true, label: 'GPU render target (read back from guest memory; not scanout)', frames: 0, skipped: 0, last: null };
   function readTarget(L) {
     const S = L.surface; if (!S) return null;
     const bpp = S.fmt.bpp, rows = Math.ceil(S.h / S.th) * S.th, n = S.tilesX * S.tw * rows * bpp;
@@ -26,22 +26,17 @@ function attachGpuPresent(m, g, opts = {}) {
     }
     return { out, w: S.w, h: S.h };
   }
-  const run0 = m.run.bind(m);
-  m.run = max => {
-    const s = run0(max);
+  // build/agx_draw.js calls onFrame({ surface, width, height, ctx, rt }) after every 3D job the emulated GPU drew. No completion signal is needed:
+  // the pixels are the GPU model's own output, and the page just shows the newest screen-sized one.
+  const d = g.draw; const prev = d.onFrame;
+  d.onFrame = info => {
+    if (prev) prev(info);
     try {
-      const d = g.draw;
-      if (st.on && d && m.dev && m.dev.display) {
-        if (d.drawn > st.seenDraws) {                            // the emulated GPU finished drawing a job
-          st.seenDraws = d.drawn; const L = d.last;
-          if (L && L.surface && L.width >= minW && L.height >= minH) {
-            const r = readTarget(L); m.dev.display.putFrame(r.out); st.frames++; st.last = { w: r.w, h: r.h, icount: m.icount, ctx: L.ctx };
-            log(`gpu present: ${r.w}x${r.h} render target (context ${L.ctx}) shown as "GPU render target" (frame ${st.frames}, AP icount ${m.icount})`);
-          } else st.skipped++;
-        }
-      }
+      if (!st.on || !m.dev || !m.dev.display) return;
+      if (!(info && info.surface && info.width >= minW && info.height >= minH)) { st.skipped++; return; }
+      const r = readTarget({ surface: info.surface }); m.dev.display.putFrame(r.out); st.frames++; st.last = { w: r.w, h: r.h, icount: m.icount, ctx: info.ctx };
+      log(`gpu present: ${r.w}x${r.h} render target (context ${info.ctx}) shown as "GPU render target" (frame ${st.frames}, AP icount ${m.icount})`);
     } catch (e) { log('gpu present: ' + e.message); }
-    return s;
   };
   log('gpu present: ON. ' + st.label);
   return st;
