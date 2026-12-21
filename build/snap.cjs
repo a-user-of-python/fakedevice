@@ -21,8 +21,27 @@ function machine(onUart) {
   return m;
 }
 function runTo(m, n, tick) { let last = m.icount; while (m.icount < n && m.status === 'ready') { m.run(Math.min(2000000, n - m.icount)); if (tick && m.icount - last >= 50e6) { last = m.icount; tick(m); } } }
-function save(m, file, uart) { fs.writeFileSync(file, zlib.gzipSync(v8.serialize({ snap: m.snapshot(), uart }), { level: 1 })); }
-function load(file) { return v8.deserialize(zlib.gunzipSync(fs.readFileSync(file))); }
+// Snapshot file: 'KSNP2\n', then length-prefixed gzip blocks: first the machine state without its memory, then memory chunks
+// (u32 record count, then u64 offset, u32 length, bytes). Written and read block by block, so a save needs about 100 MB on top
+// of the machine instead of two more copies of guest RAM. Files from before this format (one gzip of everything) still load.
+const MAGIC = Buffer.from('KSNP2\n'), BLOCK = 64 << 20;
+function save(m, file, uart) {
+  const snap = m.snapshot(true), { chunks, ...meta } = snap, fd = fs.openSync(file + '.part', 'w');
+  const put = raw => { const z = zlib.gzipSync(raw, { level: 1 }), h = Buffer.alloc(4); h.writeUInt32LE(z.length); fs.writeSync(fd, h); fs.writeSync(fd, z); };
+  fs.writeSync(fd, MAGIC); put(v8.serialize({ snap: meta, uart }));
+  const buf = Buffer.allocUnsafe(BLOCK); let p = 4, n = 0;
+  const flush = () => { if (!n) return; buf.writeUInt32LE(n, 0); put(buf.subarray(0, p)); p = 4; n = 0; };
+  for (const [o, c] of chunks) { if (p + 12 + c.length > BLOCK) flush(); buf.writeBigUInt64LE(BigInt(o), p); buf.writeUInt32LE(c.length, p + 8); buf.set(c, p + 12); p += 12 + c.length; n++; }
+  flush(); fs.closeSync(fd); fs.renameSync(file + '.part', file);
+}
+function load(file) {
+  const fd = fs.openSync(file, 'r'), mg = Buffer.alloc(6); fs.readSync(fd, mg, 0, 6, 0);
+  if (!mg.equals(MAGIC)) { fs.closeSync(fd); return v8.deserialize(zlib.gunzipSync(fs.readFileSync(file))); }
+  const get = at => { const h = Buffer.alloc(4); if (fs.readSync(fd, h, 0, 4, at) < 4) return null; const z = Buffer.alloc(h.readUInt32LE(0)); if (fs.readSync(fd, z, 0, z.length, at + 4) < z.length) throw new Error('snapshot is truncated: ' + file); return { raw: zlib.gunzipSync(z), next: at + 4 + z.length }; };
+  const head = get(6), s = v8.deserialize(head.raw);
+  s.snap.chunks = { *[Symbol.iterator]() { for (let at = head.next, b; (b = get(at)); at = b.next) for (let p = 4, n = b.raw.readUInt32LE(0); n--;) { const len = b.raw.readUInt32LE(p + 8); yield [Number(b.raw.readBigUInt64LE(p)), b.raw.subarray(p + 12, p + 12 + len)]; p += 12 + len; } } };
+  return s;
+}
 function report(m) {
   if (!m.dev) return;
   if (m.dev && m.dev.iop) console.log('IOP log:\n' + m.dev.iop.log.filter((e, i, a) => !(e[0] === 'r' && i > 0 && a[i - 1][0] === 'r' && a[i - 1][1] === e[1])).slice(0, 80).map(e => e.join(' ')).join('\n'));

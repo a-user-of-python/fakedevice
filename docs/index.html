@@ -8368,14 +8368,18 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     // snapshot is that memory plus the JS side (IRQ lines, UART rx, devices' own snapshot(), m.snapExtras).
     // Restore into a machine built the same way (same pack, devices and env). The page JIT's function table is not
     // saved, so snapshots require KJIT off.
-    snapshot() {
+    // lazy: chunks is an iterator over live memory instead of a copy (snap.cjs streams it to disk; don't run the core meanwhile).
+    snapshot(lazy) {
       if (jitCompiled) throw new Error('snapshot: page JIT state is not saveable (run with KJIT unset)');
-      const mem = new Uint8Array(e.memory.buffer), CH = 1 << 16, chunks = [];
-      for (let o = 0; o < mem.length; o += CH) {          // sparse: only non-zero 64 KiB chunks
-        const c = mem.subarray(o, o + CH); let nz = false;
-        for (let i = 0; i < c.length; i += 8) if (c[i] | c[i+1] | c[i+2] | c[i+3] | c[i+4] | c[i+5] | c[i+6] | c[i+7]) { nz = true; break; }
-        if (nz) chunks.push([o, c.slice()]);
-      }
+      const mem = new Uint8Array(e.memory.buffer), CH = 1 << 16;
+      const live = function* () {
+        for (let o = 0; o < mem.length; o += CH) {        // sparse: only non-zero 64 KiB chunks
+          const c = mem.subarray(o, o + CH); let nz = false;
+          for (let i = 0; i < c.length; i += 8) if (c[i] | c[i+1] | c[i+2] | c[i+3] | c[i+4] | c[i+5] | c[i+6] | c[i+7]) { nz = true; break; }
+          if (nz) yield [o, lazy ? c : c.slice()];
+        }
+      };
+      const chunks = lazy ? live() : [...live()];
       return { core: 'wasm', build: module_.hash, memLen: mem.length, chunks, irqPin, ctx, cpIrq: cp.irqPin, uartRx: uartRxQueue.slice(),
         mmioLog: [...mmioLog], devices: devices.map(d => d.snapshot ? d.snapshot() : null),
         cpDevices: cp.devices.map(d => d.snapshot ? d.snapshot() : null),
