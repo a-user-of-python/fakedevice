@@ -96,7 +96,7 @@ static char *lookup(const char *cmd) {                    /* PATH search; NULL w
 /* ---------------- built-ins ---------------- */
 static const char *const shell_builtins[] = { "cd", "exit", "export", "unset", "type", "pwd", "help",
 #ifdef KSH_DARWIN
-  "fbtest", "gputest",   /* in-process: dlopen in a fork()ed child asserted in dyld (r106) */
+  "fbtest", "gputest", "kps",   /* in-process: dlopen in a fork()ed child asserted in dyld (r106) */
 #endif
   0 };
 #ifdef KSH_DARWIN
@@ -126,6 +126,23 @@ static int b_ls(char **av) {
     for (long o = 0; o < n; o += DIRENT_RECLEN(b + o)) { const char *nm = DIRENT_NAME(b + o); if (nm[0] != '.') { out(nm); out("\n"); } if (!DIRENT_RECLEN(b + o)) break; }
   S1(SYS_close, fd); return n < 0 ? 1 : 0;
 }
+#ifdef KSH_DARWIN
+/* kps: process list without /bin/ps (which hangs reading other processes' arguments here): sysctl {CTL_KERN, KERN_PROC, KERN_PROC_ALL} -> struct kinfo_proc (648 bytes on arm64): p_stat at +36, p_pid at +40,
+   p_comm[17] at +243; eproc e_ppid at +560. */
+static int b_ps(char **av) {
+  (void)av; static char b[648 * 600]; int mib[4] = { 1, 14, 0, 0 }; size_t n = sizeof b;
+  long r = sc(202, (long)mib, 3, (long)b, (long)&n, 0, 0); if (r < 0) { errn("ps", r); return 1; }
+  static const char st[] = "?ISRTZ"; out("  PID  PPID S COMMAND\n");
+  for (size_t o = 0; o + 648 <= n; o += 648) {
+    char ln[64]; int k = 0; int pid = *(int *)(b + o + 40), pp = *(int *)(b + o + 560); unsigned char s = (unsigned char)b[o + 36];
+    char num[12]; for (int w = 0; w < 2; w++) { int v = w ? pp : pid, j = 0; do { num[j++] = (char)('0' + v % 10); v /= 10; } while (v && j < 11);
+      for (int pad = j; pad < 5; pad++) ln[k++] = ' '; while (j) ln[k++] = num[--j]; ln[k++] = ' '; }
+    ln[k++] = s < 6 ? st[s] : '?'; ln[k++] = ' '; ln[k] = 0; out(ln);
+    char cm[18]; for (int j = 0; j < 17; j++) cm[j] = b[o + 243 + j]; cm[17] = 0; out(cm); out("\n");
+  }
+  return 0;
+}
+#endif
 static int run_builtin(char **av, int *handled) {
   *handled = 1; const char *c = av[0];
   if (seq(c, "cd")) { const char *d = av[1] ? av[1] : getenv_("HOME"); if (!d) d = "/"; long r = S1(SYS_chdir, d); if (r < 0) { errn(d, r); return 1; } char cw[1024]; if (!sys_getcwd(cw, sizeof cw)) setenv_("PWD", cw); return 0; }
@@ -140,12 +157,14 @@ static int run_builtin(char **av, int *handled) {
 #ifdef KSH_DARWIN
   if (seq(c, "fbtest")) { int n = 0; while (av[n]) n++; return fb_main(n, av); }
   if (seq(c, "gputest")) { int n = 0; while (av[n]) n++; return gpu_main(n, av); }
+  if (seq(c, "kps")) return b_ps(av);
 #endif
-  if (seq(c, "help")) { out("krnl11-sh: real binaries via PATH; | < > >> 2> 2>&1 ; && || '' \"\" $VAR $?\nshell builtins: cd pwd exit export unset type help\nfallbacks (only if no binary on PATH): echo cat ls\n"); return 0; }
+  if (seq(c, "help")) { out("krnl11-sh: real binaries via PATH; | < > >> 2> 2>&1 ; && || '' \"\" $VAR $?\nshell builtins: cd pwd exit export unset type help kps\nfallbacks (only if no binary on PATH): echo cat ls ps\n"); return 0; }
   *handled = 0; return 0;
 }
 static int run_fallback(char **av) {
-  if (seq(av[0], "echo")) return b_echo(av); if (seq(av[0], "cat")) return b_cat(av); return b_ls(av); }
+  if (seq(av[0], "echo")) return b_echo(av); if (seq(av[0], "cat")) return b_cat(av);
+  return b_ls(av); }
 
 /* ---------------- execution ---------------- */
 struct cmd { char *av[128]; int ac; char *in, *outf, *errf; int app, err2out, out2err; };

@@ -2234,3 +2234,16 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   kernel managed RAM up to 0x9007fffff, over the framebuffer at 0x9_0000_0000, and handed the logo pages out as ordinary memory (first
   reuse seen at 6.514e10 by polling the framebuffer). Not a kernel free: ml_static_mfree (0xfffffff007bd88a4) never touches it. Fix:
   boot.js memSize = dramBase + DRAM size - physBase. Cold boot (kb overlay, 8e6, drawing off) to 7.5e10: logo intact, no panic.
+
+## r143: what SpringBoard waits for after launch: lsd's first-boot database (2026-12-21)
+- New offline tools. tools/proc_threads.cjs <snap> <nameRegex|pids> walks allproc in a snapshot and prints every thread of each matching
+  process (syscall in x16, arguments, user frame chain read through that process's own page table). tools/dsc_symbolize.py <dump> rewrites
+  the frames as image!symbol (needs rootfs/dsc/dsc from apfs_cat.py; the symbol index takes 30 s once, then about 5 s).
+- At 4e10 (cold boot, kb overlay, 8e6, drawing off) SpringBoard's main thread is in +[SpringBoard initializeSystemServicesBefore...] ->
+  CCSModuleRepository -> LSApplicationProxy, waiting on a lock held by its own FrontBoard queue, which waits for lsd's database. The
+  migration plugin (LSApplicationWorkspace legacyApplicationProxiesListWithType:) waits for the same reply.
+- lsd is not stuck: at 2e10 and 4e10 it is inside -[LSDatabaseBuilder createAndSeedLocalDatabase:], registering the system bundles and
+  their localized names. It got 14 % of the CPU in a 2e9 window at 4e10. The CPU never idles there; the rest goes to other first-boot work:
+  CommCenter (carrier bundles) 23 %, identityservicesd and lockdownd (RSA key generation) 7.5 % each, PowerUIAgent (Core ML model
+  compile) 7.6 %, analyticsd 7.3 %. No retry or crash loop among the profiled ones.
+- The launchers that looked stuck (kps shows 'xpcproxy') sit at dyld's first instruction or mid-launch: runnable, low priority, not blocked.
