@@ -1,11 +1,11 @@
 'use strict';
 // "GPU render target" presenter (display thread, 2026-12-21). NOT scanout: the real IOMFB swap path is not modelled (see build/DISPLAY.md).
-// What it does: after the guest has completed a GPU job (build/agx_shortcut.js signalled it) that build/agx_draw.js drew into a screen-sized
+// What it does: after build/agx_draw.js has drawn a GPU job into a screen-sized
 // render target, it reads that target back from guest memory, converts it to 8-bit and puts it in the page framebuffer (machine.dev.display).
 // So the page shows pixels the emulated GPU pipeline really produced; nothing is painted by this file but a format conversion.
 // Limits: the target is not tied to the swap record (the swap exposes no surface address in software-completion mode), so only targets of
 // about screen size are shown (offscreen/smaller targets are ignored), and the newest such target wins.
-// Opt-in: GFX_PRESENT=1 (Node) / opts.gpuPresent (page). Needs GFX_DRAW=1 and GFX_SHORTCUT=1.
+// Opt-in: GFX_PRESENT=1 (Node) / opts.gpuPresent (page). Needs GFX_DRAW=1.
 function attachGpuPresent(m, g, opts = {}) {
   const log = opts.log || (() => {});
   const minW = opts.minW || 800, minH = opts.minH || 1700;
@@ -30,11 +30,10 @@ function attachGpuPresent(m, g, opts = {}) {
   m.run = max => {
     const s = run0(max);
     try {
-      const d = g.draw, sc = g.shortcut;
-      if (st.on && d && sc && m.dev && m.dev.display) {
-        if (d.drawn > st.seenDraws) { st.seenDraws = d.drawn; st.jobsAtDraw = sc.jobs; st.pendingDraw = true; }
-        if (st.pendingDraw && sc.jobs > st.jobsAtDraw) {          // a job completed (signalled to the guest) after the newest draw
-          st.pendingDraw = false; const L = d.last;
+      const d = g.draw;
+      if (st.on && d && m.dev && m.dev.display) {
+        if (d.drawn > st.seenDraws) {                            // the emulated GPU finished drawing a job
+          st.seenDraws = d.drawn; const L = d.last;
           if (L && L.surface && L.width >= minW && L.height >= minH) {
             const r = readTarget(L); m.dev.display.putFrame(r.out); st.frames++; st.last = { w: r.w, h: r.h, icount: m.icount, ctx: L.ctx };
             log(`gpu present: ${r.w}x${r.h} render target (context ${L.ctx}) shown as "GPU render target" (frame ${st.frames}, AP icount ${m.icount})`);

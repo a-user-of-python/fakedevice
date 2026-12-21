@@ -1,7 +1,7 @@
 // gpu_capture.js: capture what `gputest clear` hands the GPU, for writing the command-stream front end (r134).
 // Web page backdoor command `gpucapture` (embedded by build_site.mjs) and Node. From the krnl11# shell it types `gputest clear`,
 // runs to "gt: commit", then watches the firmware's 12 pipe channels (fw global S = *(fw va 0xb2660), pair i at S+16*i: state, ring;
-// state +0 = rptr, +0x10 = wptr; ring entry stride 24, cmd VA at +4/+8, as build/agx_cp.js) until the firmware has consumed the
+// state +0 = rptr, +0x10 = wptr; ring entry stride 24, cmd VA at +4/+8, as the firmware's pipe rings) until the firmware has consumed the
 // TA (vtx) and 3D (frag) entries. Then it dumps, read-only:
 //   - the coprocessor's translation registers, S, every channel's state and ring entries;
 //   - each consumed command struct and the known job structures (r126: TA job 0xffffffa003000000, 3D job 0xffffffa0030028c0,
@@ -76,11 +76,7 @@ async function gpuCaptureRun(m, o, st) {
   };
   var chLine = function (c) { return c.ch.map(function (x) { return x.pipe + x.kind + ' r' + x.rptr + '/w' + x.wptr; }).join(' '); };
 
-  log('boot: icount ' + m.icount + ', gpu firmware ' + (g.fw ? 'loaded' : 'missing') + ', mailbox ' + (g.mbox ? 'real' : 'scripted') +
-      ', GPU shortcut ' + (g.shortcut && g.shortcut.on ? 'on' : 'off'));
-  // the r133 GPU shortcut edits the firmware's completion records; keep it out of the capture and put it back afterwards
-  var scWas = g.shortcut ? g.shortcut.on : undefined;
-  if (g.shortcut && g.shortcut.on) { g.shortcut.on = false; log('GPU shortcut switched off for the capture'); }
+  log('boot: icount ' + m.icount + ', gpu firmware ' + (g.fw ? 'loaded' : 'missing') + ', mailbox ' + (g.mbox ? 'real' : 'scripted'));
   var c0 = channels();
   log('channels before: S ' + hx(c0.S) + ' ' + chLine(c0));
   // r137: trace the firmware's register reads and writes on the GPU's hardware blocks (build/agx_hw.js) and its mailbox, from before
@@ -109,13 +105,13 @@ async function gpuCaptureRun(m, o, st) {
   };
   log('register trace on ' + hooked.length + ' GPU-side device(s): ' + hooked.map(function (h) { return (h[0].name || '?') + '@' + hx(h[0].base); }).join(' '));
   if (!o.skipGputest && u().lastIndexOf('gt: commit') <= u().lastIndexOf('krnl11#')) {   // r139: a commit from an earlier gputest run (before the latest prompt) doesn't count
-    if (u().indexOf('krnl11#') < 0) { log('STOP: no krnl11# shell prompt yet. Let the boot reach the shell first.'); if (scWas !== undefined) g.shortcut.on = scWas; return lines.join('\n'); }
+    if (u().indexOf('krnl11#') < 0) { log('STOP: no krnl11# shell prompt yet. Let the boot reach the shell first.'); return lines.join('\n'); }
     var cmd = o.cmd || 'gputest clear', u0 = u().length;
     log('typing `' + cmd + '` and running to "gt: commit"');
     m.queueUartRx(cmd + '\n');
     await runFor(Number(o.commitMax || 2e10), function () { var t = u().slice(u0); return t.indexOf('gt: commit') >= 0 || t.indexOf('panic(') >= 0 || t.indexOf('krnl11#') >= 0; });   // r139: the prompt coming back means gputest exited early
     log('gputest output: ' + JSON.stringify(u().slice(u0).slice(-600)));
-    if (u().slice(u0).indexOf('gt: commit') < 0) { log('STOP: gputest did not reach "gt: commit" (icount ' + m.icount + ', status ' + m.status + ')'); if (scWas !== undefined) g.shortcut.on = scWas; return lines.join('\n'); }
+    if (u().slice(u0).indexOf('gt: commit') < 0) { log('STOP: gputest did not reach "gt: commit" (icount ' + m.icount + ', status ' + m.status + ')'); return lines.join('\n'); }
   }
   log('at gt: commit, icount ' + m.icount + '; channels ' + chLine(channels()));
   // watch for the firmware to consume ring entries (rptr moving) on any channel
@@ -369,7 +365,7 @@ async function gpuCaptureRun(m, o, st) {
   });
   if (!ranked.length) log('no GPU page-table root resolved any candidate; the GPU-side buffers are not in this capture');
   log('capture: ' + blocks.length + ' blocks, ' + total + ' bytes' + (total >= maxBytes ? ' (hit the size cap)' : ''));
-  if (scWas !== undefined) g.shortcut.on = scWas;
+ 
   log('new uart since start: ' + JSON.stringify(u().slice(-400)));
   return lines.join('\n');
 }

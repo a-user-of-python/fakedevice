@@ -596,7 +596,7 @@ function stageIBoot(m, bytes, parsed, log, pack = BUILTIN_PACK, opts = {}) {
   return { entryPhys, bootArgsAddr, adtAddr };
 }
 // iPhone 11 (N104) panel: 828x1792, 32 bpp, carved out at 0x9_0000_0000 just above the kernel's memSize.
-const FRAMEBUFFER_N104 = { base: 0x900000000, width: 828, height: 1792 };
+const FRAMEBUFFER_N104 = { base: 0x900000000, width: 828, height: 1792, display: 1 };   // display 1: graphics, as iBoot hands over with its Apple logo on screen
 function bootKernel(m, bytes, log, pack = BUILTIN_PACK, opts = {}) {
   // H-CLOCK: the generic-timer rate is a pack constant (pack.timing.ticksPerInsn).
   // Set it before any stage runs — the kernel reads CNTVCT from the first instructions.

@@ -36,8 +36,9 @@ Findings:
 - The real logo is Apple's own asset from the IPSW: `Firmware/all_flash/applelogo@1792~iphone.im4p` (11,571 B via tools/ipsw_entry.py), IM4P-unwrapped
   (pyimg4) to `runs/applelogo.ibootim` (11,525 B, iBootIm, lzss, gray+alpha, 162x198). Never committed.
 - iBoot draws it into the framebuffer before the kernel runs; the emulator starts at the kernel, so this is the host-side iBoot role:
-  `BOOT_LOGO=runs/applelogo.ibootim FB_GRAPHICS=1` (snap.cjs, opt-in) draws it centred and sets boot_args.Video display=1 (graphics mode),
-  in which the kernel leaves iBoot's picture alone. Default boots (text console, v_display 0) are unchanged.
+  Since 2026-12-21 there is one mode: every boot is graphics mode (boot_args.Video display=1, FRAMEBUFFER_N104.display) and starts with the
+  logo. Node: snap.cjs reads rootfs/applelogo@1792~iphone.im4p (or BOOT_LOGO=<file>; IM4P or raw iBootIm). Page: the logo comes from the
+  dropped IPSW once and is kept in localStorage (fakedevice.bootlogo), so it is on the phone screen as soon as the page opens. FB_GRAPHICS is gone.
 - `tools/fb_png.cjs <snap|-> <ic> <out.png>` writes the framebuffer as PNG. Screenshot: project files ui-redesign/display-test/boot-logo.png.
 - Page integration (reading the logo from the visitor's IPSW) is not done.
 

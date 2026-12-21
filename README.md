@@ -318,17 +318,18 @@ navigation in agent sessions. Its index stays local (`.codegraph/`).
   environment only; results are the kernel's real behavior. Any
   boot-time policy patch would have to be logged and approved; none
   has been used.
-- **One labelled exception (owner, 2026-12-12): the GPU shortcut**
-  (build/agx_shortcut.js, page checkbox, r133). The emulator finishes
-  queued GPU jobs itself by making the firmware's own completion
-  writes; nothing it shows is GPU-drawn. Kernel code is untouched and
-  switching it off restores the real-GPU path. Remove it once the GPU
-  command processor is emulated.
+- **No GPU shortcut (owner, 2026-12-21).** The r133 shortcut that
+  finished GPU jobs from the emulator (build/agx_shortcut.js) and the
+  r128 command-processor stand-in (build/agx_cp.js) are removed. A GPU
+  job counts as done only when the real firmware says so.
 - **No milestone is declared from an instruction count alone** — a
   quiet kernel is a hypothesis, not a boot. Milestones are claimed only
   when the boot's own logs and artifacts prove them.
 - **Apple's binaries are never hosted here.** The kernel, root
-  filesystem, and SEP firmware travel Apple → device directly.
+  filesystem, and SEP firmware travel Apple → device directly. The
+  boot logo is read from the IPSW once and then kept in the visitor's
+  own browser, so later visits show it at once and every boot starts
+  with it (one mode: graphics, as iBoot hands over).
 
 ## License
 

@@ -16,6 +16,7 @@ function lzss(src, n) {
   return out;
 }
 function decode(bytes) {
+  for (let i = 0; i + 7 < Math.min(bytes.length, 4096); i++) if (bytes[i] === 0x69 && String.fromCharCode(...bytes.slice(i, i + 7)) === 'iBootIm') { bytes = bytes.subarray(i); break; }   // also inside its IM4P wrapper
   const s = String.fromCharCode(...bytes.slice(0, 7)); if (s !== 'iBootIm') throw new Error('not an iBootIm image');
   const f4 = o => String.fromCharCode(bytes[o + 3], bytes[o + 2], bytes[o + 1], bytes[o]);
   const comp = f4(12), col = f4(16), w = bytes[20] | bytes[21] << 8, h = bytes[22] | bytes[23] << 8;

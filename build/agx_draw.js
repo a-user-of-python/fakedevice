@@ -7,7 +7,7 @@
 // fragment shaders between the background and end-of-tile programs. The triangles are kept here on the emulated GPU's side,
 // not written to the tiler buffer in guest memory (the hardware's tile list format is not known). Not yet: texture sampling
 // (load programs that read a texture fail and are logged), indexed draws, clipping, the hardware kick and the completion
-// signal. Completion still comes from build/agx_shortcut.js when it is on.
+// signal: nothing here tells the guest a job is done (the real firmware has to, once a GPU hardware completion model exists).
 // GPU memory: the job's GPU virtual addresses go through the GPU context table at PA 0x913000000 (captures 3-5: 16-byte
 // {TTBR0, TTBR1} entries); the job record's +0x04 says which entry (capture 5: two apps, contexts 1 and 2). Page switch
 // "GPU drawing" (opts.gpuDraw), or GFX_DRAW=1/0 in Node.
@@ -20,7 +20,7 @@ const isDram = v => v >= 0x800000000n && v < 0x1000000000n;
 function attachGpuDraw(m, g, opts = {}) {
   const log = opts.log || (() => {});
   const maxPixels = Number(opts.maxPixels || 1 << 22);
-  const st = { on: true, pending: new Map(), completions: [], jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, triangles: 0, geometry: new Map() };
+  const st = { on: true, pending: new Map(), jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, triangles: 0, geometry: new Map() };
   const H = s => { st.history.push(s); if (st.history.length > 100) st.history.shift(); log(s); };
   const rdp = (p, n = 8) => { try { return BigInt(m.readPhys(p, n)); } catch (e) { return null; } };
   // Firmware VAs are translated here from the firmware's own TTBR1 tables, not with the core's debug walk: that walk on an
@@ -92,7 +92,7 @@ function attachGpuDraw(m, g, opts = {}) {
     if (r && isDram(r) && walk(r, usc) !== null) return { ctx: i, root: r };
     return findRoot(usc);
   };
-  // Job completion data (r141, backboardd's frames; Asahi's JobMeta layout): {u64 stamp (fw VA), u64 fw stamp (fw VA), u32 value,
+  // Job completion data, used only to tell which record a ring entry stands for (r141, backboardd's frames; Asahi's JobMeta layout): {u64 stamp (fw VA), u64 fw stamp (fw VA), u32 value,
   // u32 event slot} - TA record +0x55c, 3D record +0x888 in this firmware; found by pattern so a moved field is still found.
   const isFw = v => (v >> 32n) === 0xffffffa0n;
   const metaOf = (record, from) => {
@@ -102,7 +102,6 @@ function attachGpuDraw(m, g, opts = {}) {
     }
     return null;
   };
-  const complete = (record, from, what) => { const k = metaOf(record, from); if (k) st.completions.push({ ...k, what }); else H('gpu draw: no completion stamp found in the ' + what + ' record'); };
   // A job is a command VA, or { cmd, rec } when its record was resolved as it was queued: the kernel reuses one command struct
   // per pipe and repoints it at each new record, so reading it later can give a newer job's record (r141).
   // The command struct's first word points at a queue object whose +0x60.. lists the pipe's job records (3D: pairs {job, record}
@@ -132,7 +131,6 @@ function attachGpuDraw(m, g, opts = {}) {
     st.taJobs++;
     const { rec, record } = recordOf(cmdVA);
     if (!record) { st.taFailed++; H('gpu draw: vertex command 0x' + cmdOf(cmdVA).toString(16) + ': no TA record'); return; }
-    complete(record, 0x400, 'TA');                              // the hardware reports a job done even when this model failed it
     const c = ctxRoot(u32le(record, 4), u64le(record, 0xc8) & 0xffffffffffn); if (!c) { st.taFailed++; H('gpu draw: TA job: no GPU context'); return; }
     const lines = [];
     try {
@@ -161,7 +159,6 @@ function attachGpuDraw(m, g, opts = {}) {
     // here for the TA job with the same context and tiler buffer (or WAIT_POLLS polls, then it is drawn without triangles).
     if (!force && !st.geometry.has(key)) { st.pending.set(key, { cmdVA, polls: 0 }); return; }
     st.pending.delete(key);
-    complete(record, 0x800, '3D');
     const prims = st.geometry.get(key) || []; st.geometry.delete(key);
     const lines = [];
     try {

@@ -2208,3 +2208,18 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   is black with the white Apple logo centred (project file springboard-boot/first-gpu-frame-apple-logo.png). Nothing in the image is
   drawn by host code: every pixel comes from backboardd's compiled shaders on the emulated shader core.
 - Not done: completion is still the r133 shortcut's (now after a real draw); display scanout of this surface; speed (35 s per frame).
+
+## r142: GPU shortcut removed; one boot mode with the Apple logo; datamigrator SQXTUN fix (2026-12-21)
+- Owner's call: nothing may be faked. build/agx_shortcut.js (r133, emulator-made job completions) and build/agx_cp.js (r128 command-processor
+  stand-in) are deleted, with the page switch, the `gpushortcut` command, coproc's JS firmware-to-AP send and onBp hook. build/agx_draw.js
+  still runs each job the firmware takes off its rings on the emulated shader core, but writes no completion stamp or event.
+- One boot mode: FRAMEBUFFER_N104.display = 1 (graphics, as iBoot hands over) and every boot starts with Apple's logo. Node reads
+  rootfs/applelogo@1792~iphone.im4p (BOOT_LOGO overrides); the page keeps the logo from the first IPSW in localStorage and shows it at load.
+- Graphics mode shifts boot timing: 5e6/6e6 run slices now panic at ~1.48e9 (AGXArmFirmwareMapper::waitForAccelerator: after the 4/4
+  mailbox handshake the AP idles and skips to the deadline); 7e6 panics with RTBuddy(GFX) "No response received in 20s"; 8e6 boots. Page,
+  frame_run and long_run use 8e6. The GPU start is timing-fragile; root cause not found.
+- Result without the shortcut (cold boot, kb overlay, 8e6, vsync from 4.5e9): logo on screen the whole time, NO GPU job reaches the rings
+  through 2.2e10 (with the shortcut, backboardd's first frame came at 1.49e10). So backboardd needs a real completion from the firmware for
+  earlier work before it renders. Next: GPU hardware completion the real firmware reacts to.
+- AdvSIMD SQXTN/UQXTN/SQXTUN added (Wasm + JS cores, simdx cases): com.apple.datamigrator crashed on SQXTUN at every launch; with it fixed
+  (and the old shortcut) backboardd drew the data-migration progress bar under the logo (project file springboard-boot/progress-bar-frame-with-old-shortcut.png).
