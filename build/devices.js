@@ -1155,7 +1155,13 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     });
   }
   // DISP_PIPE=1 (opt-in): display pipe status seed. The IOMFB size query (0xfffffff0098ca44c) reads pipe regs 0x50004+idx*0x8000 (bit31 = pipe on) and +0x7c = 0x50080 (h<<16|w).
-  if (out['disp0#0'] && typeof process !== 'undefined' && process.env && process.env.DISP_PIPE === '1') { const w = out['disp0#0']; for (let i = 0; i < 4; i++) { w.write(BigInt(0x50004 + i * 0x8000), 0x80000000n, 4); w.write(BigInt(0x50080 + i * 0x8000), BigInt((1792 << 16) | 828), 4); } w.write(0x48024n, 0x40000000n, 4); w.write(0x10000n, 0x307n, 4); /* M3Hal mcpu version (APT) */ }
+  if (out['disp0#0'] && typeof process !== 'undefined' && process.env && process.env.DISP_PIPE === '1') { const w = out['disp0#0']; for (let i = 0; i < 4; i++) { w.write(BigInt(0x50004 + i * 0x8000), 0x80000000n, 4); w.write(BigInt(0x50080 + i * 0x8000), BigInt((1792 << 16) | 828), 4); } w.write(0x48024n, 0x40000000n, 4); w.write(0x10000n, 0x307n, 4); /* M3Hal mcpu version (APT) */
+    // APT M3 request/ack model (display thread, 2026-12-21): the driver writes the +0x200000 write alias of a control register (0x10030, 0x1003c) with bit0 = request and polls the
+    // register for bit17 (done; decoder 0x98e6e74 maps bit17 to its "ready" result bit 3). Model: while the last alias write had bit0 set the register reads 0x20001, else 0.
+    const rd0 = w.read.bind(w), wr0 = w.write.bind(w), m3 = { 0x10030: 0, 0x1003c: 0, log: [] }; w.m3 = m3;
+    w.read = (o, sz) => { const k = Number(o); return (k in m3 && k !== 'log') ? BigInt(m3[k]) : rd0(o, sz); };
+    w.write = (o, v, sz) => { const k = Number(o) - 0x200000; if (k === 0x10030 || k === 0x1003c) { m3[k] = (Number(v) & 1) ? 0x20001 : 0; if (m3.log.length < 64) m3.log.push([Number(m.icount), k, Number(v)]); return; } return wr0(o, v, sz); };
+  }
   if (out.aic && out['disp0#0'] && (opts.dispVsync || (typeof process !== 'undefined' && process.env && process.env.DISP_VSYNC === '1'))) { const pe = (typeof process !== 'undefined' && process.env) || {}; out.dispVsync = makeDispVsync(m, out.aic, out['disp0#0'], { period: pe.DISP_VSYNC_PERIOD ? Number(pe.DISP_VSYNC_PERIOD) : undefined, start: pe.DISP_VSYNC_START ? Number(pe.DISP_VSYNC_START) : undefined, mask: pe.DISP_VSYNC_MASK ? Number(pe.DISP_VSYNC_MASK) : undefined }); }
   // Display scanout helper (inert unless called); its register block only with opts.displayScanout / DISP_SCANOUT=1.
   out.display = makeDisplay(m, opts.framebuffer);
