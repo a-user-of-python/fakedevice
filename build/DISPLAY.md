@@ -89,3 +89,9 @@ Findings:
   most likely IOMFB builds an "AppleRegisterStream" in memory that the display hardware (or its M3 coprocessor, UPTSQManager) executes; a DART TLB flush (dart-disp0 w 0x34/0x20) appears much later (~1.2e10 insns after submit).
 - Next: find the register-stream kick (the write that hands the stream to hardware) by watching kernel stores to the stream buffer / the swap function 0xfffffff009933ed8 ("Program swap failed") which was NOT reached (0 hits),
   i.e. the swap is queued but its programming step has not run; check what gates it (power-state change queue, UnifiedPipeline::queue_power_state_change, M3 mode change waiter).
+
+## IOMFB power-on walls (2026-12-21, display thread)
+- With `DISP_PIPE=1` (opt-in, build/devices.js) the disp0#0 window gets: pipe regs 0x50004+i*0x8000 (bit31) and 0x50080+i*0x8000 (828x1792), 0x48024 bit30 (mode query, method 0x98c69c8), 0x10000=0x307 (M3Hal "mcpu version", checked at 0xfffffff0098e6b30).
+- Effects (verified in the boot UART): the device init method 0x98b13dc returns 1 (cec=1), the swap function no longer exits at 0x9936a90; the driver goes run mode 0->1->2, then 2->4 deferred, loads "APT M3 IMem 0x51bc / DMem 0x351c", programs RT bandwidth, clears M3 reset.
+- Why swaps are still not programmed: the swap path needs IOMFB power state (device obj+0x1bdc >= 2, tested at 0x98b2f5c) and that is only set by 0x98ba600 (called at boot with 1). The 2->4 run-mode change waits for the display's APT M3 coprocessor (memory at PA 0x23bc2c000 region, irqs RdIrq 2 / WrIrq 0) to start; nothing models it yet.
+- Probes: tools/kstep_cold.cjs <pc> 4.2e9 N (cold boot single-step), tools/kbp_cmd.cjs (hit counts on snapshot), /tmp-style kernel disassembly via capstone.
