@@ -37,3 +37,11 @@ tick/worker the fw expects (earlier notes: ktimer cb 0x27eec -> thread flag 0x40
 - Still open: which step sets the in-flight mask / marks bit 14 of 0x71eac (the function at 0xc5d4 inside 0xb934's mode-0 path sets it along with slot id and
   counter +0xf8, then sets event bit 3 of 0xb2770). That path is entered by 0xb934(w0=0, w1!=0) only; nothing calls it with w0=0 in the submit pass, so the
   likely trigger is the status-bit 3/4/5 handler (0x2d680 passes w0=0,w1=0) or a second caller; its inputs are the 0x1c43c resource request being answered.
+
+## Update 3 (thread event table)
+- Fw thread event table at 0x48188 (24-byte entries: mask@-0x10, fn@-8, arg@0, relative to the arg field): event word 0xb2770 bit 0 (mask 1) -> fn 0x2ddb4(arg 0) -> 0xb934(0,1) =
+  start/power path; bit 3 (mask 8) -> same fn (arg 3) -> 0xb934(3,1) = doorbell/scheduler (the only one that runs after the AP doorbells). Bit 0 is set only by the
+  scheduler tail (0x18c44 / 0x199ec) and by fn 0x87f8 (0xa698). 0x87f8 is called from the tick worker 0x2ac18 (0x2cfbc) after 0x118f0 (global run-state check:
+  [[0x68000]+0x190] == 1, pipe records at [[0x68000]+0x170/0x178/0x180] +0xc/+0x24 idle) says there is work.
+- Writing pipe state words (+0xc) to 1..7 in the held-job snapshot changes nothing; with the 1 ms timer model (GFX_TIMER=1) the fw runs 0x87f8 once and repeats the
+  0x10930/0x10938/0x10190 writes, then idles again. So the wall is still: after the resource request nothing in the model answers it.
