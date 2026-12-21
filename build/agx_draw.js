@@ -230,6 +230,11 @@ function attachGpuDraw(m, g, opts = {}) {
   const run0 = m.run.bind(m);
   m.run = max => { const s = run0(max); try { poll(); } catch (err) { H('gpu draw: ' + err.message); } return s; };
   st.poll = poll; st.draw = draw; st.vertex = vertex; st.fwPa = va => { fwRegs(); return pa(va); };
+  // Snapshots: ring positions, queued commands, and triangles / 3D jobs waiting for their other half (a restored boot would otherwise lose a frame, and wait for it forever).
+  const MAPS = { last, lastW, queued, lastVal, pending: st.pending, geometry: st.geometry }, COUNTS = ['jobs', 'drawn', 'failed', 'skipped', 'pixels', 'taJobs', 'taFailed', 'triangles'];
+  (m.snapExtras = m.snapExtras || []).push({ name: 'gpuDraw',
+    snapshot: () => ({ maps: Object.entries(MAPS).map(([k, v]) => [k, [...v]]), counts: COUNTS.map(k => st[k]) }),
+    restore: x => { for (const [k, v] of x.maps) { MAPS[k].clear(); for (const [a, b] of v) MAPS[k].set(a, b); } COUNTS.forEach((k, i) => { st[k] = x.counts[i]; }); } });
   H('gpu draw: ON. Vertex jobs run their vertex shaders and fragment jobs their clear/load, triangle and end-of-tile shader programs on the emulated GPU.');
   return st;
 }

@@ -6917,6 +6917,13 @@ const RENDER_DONE = 0x16038;
 function attachJobCompletion(m, g, opts = {}) {
   const hw = g.hw, d = g.draw, sgx = hw.blocks.find(b => b.name === 'sgx'), log = s => { d.history.push(s); if (d.history.length > 100) d.history.shift(); if (opts.log) opts.log(s); };
   const st = { kicks: { ta: 0, '3d': 0 }, done: { ta: 0, '3d': 0 }, stuck: { ta: 0, '3d': 0 }, waiting: { ta: [], '3d': [] } };
+  // GPU speed: a finished 3D job is reported after a time that grows with the pixels it shaded (GPU_COST virtual instructions each), like a slow real
+  // GPU. Without it a frame costs the guest nothing, so backboardd animates at 60 frames per guest second and the host spends over 90 % of its time drawing.
+  const GPU_COST = Number(opts.gpuCost !== undefined ? opts.gpuCost : (typeof process !== 'undefined' && process.env && process.env.GFX_COST) || 100), busy = [];
+  const now3d = () => m.vtime !== undefined ? Number(m.vtime) : m.icount;
+  st.busy = busy;
+  const raise3d = slot => { sgx.set(RENDER_DONE, sgx.get(RENDER_DONE) | 1n); raise('3d', slot); };
+  const raise = (kind, slot) => { st.done[kind]++; hw.postStatus(DONE_BIT[kind], 1n << BigInt(slot)); if (st.done[kind] <= 20) log(`gpu hw: ${kind} job in slot ${slot} finished: status bit ${DONE_BIT[kind]} raised`); };
   const results = { ta: [], '3d': [] }, seen = { taOk: 0, taBad: 0, ok: 0, bad: 0 };
   hw.setIrqModel(true);
   hw.onKick = (kind, slot) => { if (kind === '3d') sgx.set(RENDER_DONE, sgx.get(RENDER_DONE) & ~1n); st.kicks[kind]++; st.waiting[kind].push(slot); if (st.kicks[kind] <= 20) log(`gpu hw: ${kind} job started in slot ${slot}`); };
@@ -6929,13 +6936,16 @@ function attachJobCompletion(m, g, opts = {}) {
     for (const kind of ['ta', '3d']) while (st.waiting[kind].length && results[kind].length) {
       const slot = st.waiting[kind].shift();
       if (!results[kind].shift()) { st.stuck[kind]++; log(`gpu hw: ${kind} job in slot ${slot} was not drawn: no completion raised`); continue; }
-      if (kind === '3d') sgx.set(RENDER_DONE, sgx.get(RENDER_DONE) | 1n);
-      st.done[kind]++; hw.postStatus(DONE_BIT[kind], 1n << BigInt(slot));
-      if (st.done[kind] <= 20) log(`gpu hw: ${kind} job in slot ${slot} finished: status bit ${DONE_BIT[kind]} raised`);
+      const S = kind === '3d' && d.last ? d.last.stats : null, cost = S ? ((S.fragPixels || 0) + S.pixels) * GPU_COST : 0;
+      if (cost) busy.push({ slot, at: Math.max(now3d(), busy.length ? busy[busy.length - 1].at : 0) + cost }); else if (kind === '3d') raise3d(slot); else raise(kind, slot);
     }
   };
+  (m.snapExtras = m.snapExtras || []).push({ name: 'gpuHwJobs',
+    snapshot: () => ({ kicks: { ...st.kicks }, done: { ...st.done }, stuck: { ...st.stuck }, ta: st.waiting.ta.slice(), frag: st.waiting['3d'].slice(), rTa: results.ta.slice(), r3d: results['3d'].slice(), seen: { ...seen }, busy: busy.map(b => [b.slot, b.at]) }),
+    restore: x => { Object.assign(st.kicks, x.kicks); Object.assign(st.done, x.done); Object.assign(st.stuck, x.stuck); st.waiting.ta = x.ta.slice(); st.waiting['3d'] = x.frag.slice(); results.ta = x.rTa.slice(); results['3d'] = x.r3d.slice();
+      Object.assign(seen, x.seen); busy.length = 0; for (const [slot, at] of x.busy) busy.push({ slot, at }); } });
   const run0 = m.run.bind(m);
-  m.run = max => { const s = run0(max); take(); return s; };   // after agx_draw's own poll, which wraps m.run before this
+  m.run = max => { const s = run0(max); take(); while (busy.length && busy[0].at <= now3d()) raise3d(busy.shift().slot); return s; };   // after agx_draw's own poll, which wraps m.run before this
   return st;
 }
 
@@ -8160,6 +8170,11 @@ function attachGpuDraw(m, g, opts = {}) {
   const run0 = m.run.bind(m);
   m.run = max => { const s = run0(max); try { poll(); } catch (err) { H('gpu draw: ' + err.message); } return s; };
   st.poll = poll; st.draw = draw; st.vertex = vertex; st.fwPa = va => { fwRegs(); return pa(va); };
+  // Snapshots: ring positions, queued commands, and triangles / 3D jobs waiting for their other half (a restored boot would otherwise lose a frame, and wait for it forever).
+  const MAPS = { last, lastW, queued, lastVal, pending: st.pending, geometry: st.geometry }, COUNTS = ['jobs', 'drawn', 'failed', 'skipped', 'pixels', 'taJobs', 'taFailed', 'triangles'];
+  (m.snapExtras = m.snapExtras || []).push({ name: 'gpuDraw',
+    snapshot: () => ({ maps: Object.entries(MAPS).map(([k, v]) => [k, [...v]]), counts: COUNTS.map(k => st[k]) }),
+    restore: x => { for (const [k, v] of x.maps) { MAPS[k].clear(); for (const [a, b] of v) MAPS[k].set(a, b); } COUNTS.forEach((k, i) => { st[k] = x.counts[i]; }); } });
   H('gpu draw: ON. Vertex jobs run their vertex shaders and fragment jobs their clear/load, triangle and end-of-tile shader programs on the emulated GPU.');
   return st;
 }
