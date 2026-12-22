@@ -91,7 +91,8 @@ function makeJit({ HALF, fToHalf, minifloat }) {
       }
       else if (n === 'icsel') {
         const c = ICOND[M.condition]; if (!c) return null;
-        body = `{const a=${N(S[0], 32)},b_=${N(S[1], 32)};${W(`(${c.replace(/\bb\b/g, 'b_')}?${N(S[2], w)}:${N(S[3], w)})`)}}`;
+        const sg = o => (M.condition[0] === 's' || M.condition === 'nseq') && (isReg(o) || isUni(o)) && !o.size32 && !o.size64 ? { ...o, sx: 1 } : o;   // as readC() in agx_usc.js
+        body = `{const a=${N(sg(S[0]), 32)},b_=${N(sg(S[1]), 32)};${W(`(${c.replace(/\bb\b/g, 'b_')}?${N(S[2], w)}:${N(S[3], w)})`)}}`;
       }
       else return null;
     } catch (e) { if (e instanceof No) return null; throw e; }

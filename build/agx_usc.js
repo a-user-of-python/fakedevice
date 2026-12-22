@@ -36,6 +36,7 @@ const DECODED = new WeakMap();                   // code buffer -> pc -> decoded
 const jit = makeJit({ HALF, fToHalf, minifloat });
 const sinFold = a => a < 1 ? a : a < 3 ? 2 - a : a - 4;
 const STORES = new Set(['store', 'lstore', 'imgw', 'imgwblk', 'st_tile', 'st_var']);
+const signedCond = c => c[0] === 's' || c === 'nseq';
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
   constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, local = null, helpers = 0, quad = false, lanesActive = 0xffffffff }) {
@@ -110,6 +111,8 @@ class SimdGroup {
   }
   release() { if (this.regs && REGPOOL.length < 8) REGPOOL.push(this.regs); this.regs = this.file = null; }   // call when the group's registers are no longer read
   forLanes(f) { for (let l = 0; l < LANES; l++) if (this.active(l)) f(l); }
+  // Operand of an integer compare: a signed condition extends a 16-bit register by its sign (applegpu icompare_thread), without an sx flag on the operand (r168).
+  readC(l, o, cond) { const v = this.read(l, o, 32); return signedCond(cond) && (o.kind === 'reg' || o.kind === 'uniform') && !o.size32 && !o.size64 ? BigInt.asUintN(32, BigInt.asIntN(16, v)) : v; }
   icmp(cond, a, b, w) {
     const sa = BigInt.asIntN(w, a), sb = BigInt.asIntN(w, b);
     switch (cond) {
@@ -191,7 +194,7 @@ class SimdGroup {
         if (!this.quad) throw new AgxUnimplemented(n + ' outside a quad'); const bit = n === 'dfdx' ? 1 : 2, v = new Float64Array(LANES); for (let l = 0; l < LANES; l++) v[l] = this.readF(l, S[0]);
         this.forLanes(l => this.writeF(l, D, v[l | bit] - v[l & ~bit], sat)); return;
       }
-      case 'icsel': this.forLanes(l => { const w = this.dsize(D); const c = this.icmp(M.condition, this.read(l, S[0], 32), this.read(l, S[1], 32), 32);
+      case 'icsel': this.forLanes(l => { const w = this.dsize(D); const c = this.icmp(M.condition, this.readC(l, S[0], M.condition), this.readC(l, S[1], M.condition), 32);
         this.write(l, D, this.read(l, c ? S[2] : S[3], w)); }); return;
       case 'fcsel': this.forLanes(l => { const w = this.dsize(D); const c = this.fcmp(M.condition, this.readF(l, S[0]), this.readF(l, S[1]));
         this.write(l, D, this.read(l, c ? S[2] : S[3], w)); }); return;
@@ -201,7 +204,7 @@ class SimdGroup {
         for (let l = 0; l < LANES; l++) {
           if (!((this.live >>> l) & 1)) continue;
           const R = this.regs[l];
-          const cond = () => isF ? this.fcmp(M.cond, this.readF(l, S[0]), this.readF(l, S[1])) : this.icmp(M.cond, this.read(l, S[0], 32), this.read(l, S[1], 32), 32);
+          const cond = () => isF ? this.fcmp(M.cond, this.readF(l, S[0]), this.readF(l, S[1])) : this.icmp(M.cond, this.readC(l, S[0], M.cond), this.readC(l, S[1], M.cond), 32);
           if (n.startsWith('if')) { if (R[0] === 0) { if (!cond()) R[0] = nest; } else R[0] += nest; }
           else if (n.startsWith('else')) { if (R[0] === 0) R[0] = nest; else if (R[0] === nest) R[0] = cond() ? 0 : nest; }
           else { if (R[0] === 0 && !cond()) R[0] = nest; }                    // while: lanes failing the test leave

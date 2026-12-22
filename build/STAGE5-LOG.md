@@ -2527,3 +2527,7 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - The tiler's region clip (state words 0x0c00: tiles 0..n, enable bit 31) was read but not applied. CoreAnimation redraws only the changed part of the screen and leaves the clipping to the GPU, so the wallpaper
   spilled past the changed area on the "Hello" screen. Test in tools/agx_ta_test.cjs.
 - The varying table's entries may stand in any order, and 1/w is an ordinary entry (r167 took the first word for a header word): backboardd's jobs at 5.15e10 have it last and were refused, which stops the vertex queue for good.
+- Signed integer compares (`if_icmp`, `icsel`, ...) extend 16-bit registers by their sign; ours needed an sx flag on the operand, which these forms do not have. CoreAnimation's general shader tests 0xffff < 0, took the
+  wrong branch and gave NaN as the color of empty pixels: a dark patch behind the "swipe up / press home to open" label. Test in tools/agx_usc_test.cjs.
+- With these fixes the look-ahead boot shows iOS's setup lock screen as it should be: "Hola" / "Hallo" ... in the middle, label, info button and status bar. (Its device tree is the one from before r155, which had no
+  home-button-type, so that boot says "Press home to open" and has the status bar of a phone with a home button.)

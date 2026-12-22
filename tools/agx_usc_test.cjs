@@ -18,4 +18,8 @@ let fails = 0; const eq = (what, got, want) => { const ok = got === want; if (!o
 { const g = new SimdGroup({ code: Buffer.from('0e014aa6e4000000' + '0e0d446658000000' + '0801' + '0800', 'hex'), lanesActive: 1 });
   g.regs[0][10] = 7; g.regs[0][4] = 10; g.uni[6] = 5;
   const r = g.run(); eq('r0 = 21 written first', g.regs[0][0], 21); eq('then r3 = r2 + u3 still runs', g.regs[0][6], 15); eq('G12 stop word ends the program', r, 'stop'); }
+// r168: a signed compare of 16-bit registers extends them by their sign (CoreAnimation's general shader tests 0xffff < 0)
+{ const A = require('../build/agx_isa.js'), reg = v => ({ kind: 'reg', value: v, size32: 0 }), imm = v => ({ kind: 'imm', value: v });
+  const code = c => Buffer.concat([A.encode('icsel', { dests: [reg(4)], srcs: [reg(2), imm(0), imm(1), imm(2)], mods: { condition: c } }), Buffer.from('08010800', 'hex')]);
+  for (const [c, want] of [['slt', 1], ['ult', 2], ['sgt', 2], ['ugt', 1]]) { const g = new SimdGroup({ code: code(c), lanesActive: 1 }); g.regs[0][2] = 0xffff; g.run(); eq('16-bit 0xffff ' + c + ' 0', g.regs[0][4], want); } }
 console.log(fails ? fails + ' failures' : 'all ok'); process.exit(fails ? 1 : 0);
