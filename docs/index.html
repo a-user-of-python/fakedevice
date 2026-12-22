@@ -4855,12 +4855,13 @@ function sepOS(cfg, lg, m, pack) {
     while (o < top.e) {
       const sq = rd(o); if (sq.t !== 0x30) return null;
       const k = rd(sq.s), v = rd(k.e), key = new TextDecoder().decode(b.subarray(k.s, k.e)), raw = b.subarray(v.s, v.e);
+      (out.$ || (out.$ = {}))[key] = b.slice(k.e, v.e);      // the value as sent, tag included
       out[key] = v.t === 0x02 ? raw.reduce((n, x) => n * 256 + x, 0) : v.t === 0x0C ? new TextDecoder().decode(raw) : raw.slice();
       o = sq.e;
     }
     return out;
   }
-  function refkeyCreate(bc, kt) {
+  function refkeyCreate(bc, kt, ed) {
     const n = rkCounter++, id = kdf(te('rk'), new Uint8Array([n & 0xFF, n >> 8])).subarray(0, 16);
     const key = kdf(te('key'), id), nonce = kdf(te('nonce'), id).subarray(0, 16), ks = kdf(te('wrap'), nonce);
     const ct = key.map((x, i) => x ^ ks[i]), mac = kdf(te('mac'), nonce, ct).subarray(0, 16);
@@ -4871,7 +4872,55 @@ function sepOS(cfg, lg, m, pack) {
     state.refkeys = (state.refkeys || 0) + 1;
     // "rk" is the refkey's public half, itself a dictionary: get-pub (0x…9053888) looks up "pub" and "kt" inside it.
     const pubHalf = derSet([['kt', derInt(kt)], ['kid', derTLV(0x04, id)], ['pub', derTLV(0x04, be32(Q[0]))]]);
-    return derSet([['bc', derInt(bc)], ['kt', derInt(kt)], ['rk', pubHalf], ['ed', derTLV(0x04, cat(nonce, ct, mac))]]);
+    // "ed" is the caller's external data (r151): setoken stores the key's access rules in it and reads them back as a dictionary, so it is returned as sent.
+    // The model's own sealed scalar goes under a name of its own, "krnl".
+    return derSet([['bc', derInt(bc)], ['kt', derInt(kt)], ['rk', pubHalf], ...(ed ? [['ed', ed]] : []), ['krnl', derTLV(0x04, cat(nonce, ct, mac))]]);
+  }
+  // The other refkey operations (r151; names from libaks' request table in setoken): a request carries the refkey under "rk", the caller's credential context
+  // under "acmh" and the operation under "o". -> [status, bytes]. Private scalars are derived again from the refkey, after its seal is checked.
+  const RK_REFUSED = 0xe00002e2, RK_BAD = 0xe00002bc, RK_UNSUPPORTED = 0xe00002c7;
+  const modN = v => ((v % P256.n) + P256.n) % P256.n, invN = v => { let q = 1n, b = modN(v), e = P256.n - 2n; while (e) { if (e & 1n) q = q * b % P256.n; b = b * b % P256.n; e >>= 1n; } return q; };
+  function refkeyScalar(rk) {
+    const pub = rk && rk.rk instanceof Uint8Array ? derDict(rk.$.rk) : null, k = rk && rk.krnl; if (!pub || !(pub.kid instanceof Uint8Array) || !(k instanceof Uint8Array) || k.length !== 64) return null;
+    const nonce = k.subarray(0, 16), ct = k.subarray(16, 48), mac = kdf(te('mac'), nonce, ct), ks = kdf(te('wrap'), nonce), key = kdf(te('key'), pub.kid);
+    if (!k.subarray(48).every((x, i) => x === mac[i]) || !ct.every((x, i) => (x ^ ks[i]) === key[i])) return null;      // not a refkey this model made
+    const d = fromBE(kdf(te('ec'), pub.kid)) % (P256.n - 1n) + 1n, Q = p256mul(d);
+    return { d: Q[1] > P256.p - Q[1] ? P256.n - d : d, x: be32(Q[0]), pub: pub.pub };
+  }
+  function refkeyPoint(b) {   // a peer's public key: 04 x y, or the compact form (x; y is the smaller root)
+    const p = P256.p, sq = x => (((x * x + p - 3n) % p) * x + P256.b) % p;
+    if (b.length === 65 && b[0] === 4) { const x = fromBE(b.subarray(1, 33)), y = fromBE(b.subarray(33)); return x < p && y < p && y * y % p === sq(x) ? [x, y] : null; }
+    if (b.length !== 32) return null;
+    const x = fromBE(b); if (x >= p) return null; let y = 1n, a = sq(x), e = (p + 1n) / 4n; while (e) { if (e & 1n) y = y * a % p; a = a * a % p; e >>= 1n; }
+    return y * y % p === sq(x) ? [x, y > p - y ? p - y : y] : null;
+  }
+  function refkeyOp(q) {
+    const rk = q.rk instanceof Uint8Array ? derDict(q.$.rk) : null, key = refkeyScalar(rk), none = new Uint8Array(0); if (!key) return [RK_BAD, none];
+    const ed = rk.$.ed && rk.$.ed[0] === 0x31 ? derDict(rk.$.ed) : null, acl = ed && ed.$ && ed.$.acl && ed.$.acl[0] === 0x31 ? derDict(ed.$.acl) : null;
+    if (acl) { const v = acl.$ && acl.$[q.o]; if (!v || v.length !== 3 || v[0] !== 1 || !v[2]) return [RK_REFUSED, none]; }   // the key's own rules: only a constant TRUE can be met here
+    if (q.o === 'odel') return [0, none];
+    if (rk.kt !== 4) return [RK_UNSUPPORTED, none];                                          // type 4 = P-256
+    if (q.o === 'osgn' && q.d instanceof Uint8Array && q.d.length === 32) {                  // ECDSA over the caller's digest "d", DER as the callers expect; the nonce is derived, never repeated for another digest
+      const z = fromBE(q.d); for (let i = 0; ; i++) {
+        const k = fromBE(kdf(te('k'), be32(key.d), q.d, new Uint8Array([i]))) % P256.n, R = k ? p256mul(k) : null, rr = R ? modN(R[0]) : 0n, ss = rr ? modN(invN(k) * (z + rr * key.d)) : 0n;
+        if (!ss) continue;
+        const int = v => { let b = be32(v), n = 0; while (n < 31 && !b[n]) n++; b = b.subarray(n); return derTLV(2, b[0] & 0x80 ? cat(new Uint8Array(1), b) : b); };
+        return [0, derTLV(0x30, cat(int(rr), int(ss)))];
+      }
+    }
+    const other = Object.keys(q).filter(k => !['$', 'o', 'rk', 'acmh', 'pub'].includes(k));
+    if (q.o === 'ock' && q.pub instanceof Uint8Array && !other.length) { const P = refkeyPoint(q.pub), S = P && p256mul(key.d, P[0], P[1]); return S ? [0, be32(S[0])] : [RK_BAD, none]; }   // ECDH: the shared x
+    return [RK_UNSUPPORTED, none];                                                             // attestation needs Apple's keys, so it is refused
+  }
+  // Class key wrap (r151): 32 bytes in, 40 out as AES key wrap would give: an 8-byte tag over the key and its class, then the key under a stream made from that tag.
+  function classWrap(cls, key) {
+    const tag = kdf(te('cw'), le32(cls), key).subarray(0, 8), out = new Uint8Array(8 + key.length); out.set(tag);
+    for (let i = 0; i < key.length; i++) { if (!(i & 31)) classWrap.ks = kdf(te('cws'), le32(cls, i), tag); out[8 + i] = key[i] ^ classWrap.ks[i & 31]; } return out;
+  }
+  function classUnwrap(cls, w) {
+    if (w.length < 9) return null; const tag = w.subarray(0, 8), key = new Uint8Array(w.length - 8);
+    for (let i = 0; i < key.length; i++) { if (!(i & 31)) classUnwrap.ks = kdf(te('cws'), le32(cls, i), tag); key[i] = w[8 + i] ^ classUnwrap.ks[i & 31]; }
+    return kdf(te('cw'), le32(cls), key).subarray(0, 8).every((x, i) => x === tag[i]) ? key : null;
   }
   // Lock state (r145). The model's phone has no passcode, as after an erase, so nothing was ever locked: bit 0 locked, bit 1 no passcode, bit 2 unlocked since
   // boot (iOS: MKBDeviceUnlockedSinceBoot reads bit 2 of AppleSEPKeyStore selector 7). Device state (selector 17, decoder _decode_extended_state in MobileKeyBag):
@@ -4899,12 +4948,31 @@ function sepOS(cfg, lg, m, pack) {
     if (tag === 34 && raw && outPa && raw.length >= 108 && u32(raw, 84) === 0) {
       const dlen = u32(raw, 104), dict = dlen <= raw.length - 108 ? derDict(raw.subarray(108, 108 + dlen)) : null;
       if (dict && dict.o === 'oc') {
-        const rk = refkeyCreate(dict.bc ?? 0, dict.kt ?? 0);
+        const rk = refkeyCreate(dict.bc ?? 0, dict.kt ?? 0, dict.$.ed);
         const rep = sksEncode(raw.subarray(4, 84), 0, null, rk); wrBytes(outPa, rep);
         L('sks-reply', tag, 'status 0', 'refkey', rk.length);
         state.lastSks = 'cmd 34 refkey create (bc ' + dict.bc + ', kt ' + dict.kt + ') -> ' + rk.length + '-byte refkey';
         send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
       }
+      if (dict) {
+        const [status, b] = refkeyOp(dict), rep = status ? sksEncode(raw.subarray(4, 84), status, null, null) : sksEncode(raw.subarray(4, 84), 0, null, b); wrBytes(outPa, rep);
+        L('sks-reply', tag, 'status ' + status.toString(16), 'refkey ' + dict.o, b.length);
+        state.lastSks = 'cmd 34 refkey ' + dict.o + ' -> ' + (status ? 'refused' : b.length + ' bytes');
+        send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
+      }
+    }
+    // cmd 8 (wrap a key under a class key, r151; codec 0x…90709f8): [0][u64 client][u32 bag][u32 class][u32 len + key][u32] -> [0][u32 len + wrapped][u32 class].
+    // cmd 9 (unwrap; codec 0x…9070c80), layout 1: [1][u64 client][u32 bag][u32 len + wrapped][u32 class][u32 len + data][u32] -> [1][u32 len + key][u32 len 0][u32 class];
+    // layout 0 (also cmd 69, sender 0x…906eb64): [0][u64][u32 bag][u32 class][u32 len + wrapped][u32] -> [0][u32 len + key][u32 len 0][u32 class]. No passcode, so every class key is available.
+    if ((tag === 8 || tag === 9 || tag === 69) && raw && outPa && raw.length >= 112) {
+      const lay = u32(raw, 84), at = tag === 9 && lay === 1 ? 100 : 104, len = u32(raw, at), d = raw.slice(at + 4, at + 4 + len), after = at + 4 + ((len + 3) & ~3);
+      const cls = at === 104 ? u32(raw, 100) : after + 4 <= raw.length ? u32(raw, after) : 0, known = lay === 0 || (tag === 9 && lay === 1);
+      const out = !known || d.length !== len || !len ? null : tag === 8 ? classWrap(cls, d) : classUnwrap(cls, d);
+      const item = b => cat(le32(b.length), b, new Uint8Array(-b.length & 3));
+      const rep = out ? sksEncodeRaw(raw.subarray(4, 84), cat(le32(lay), item(out), tag === 8 ? new Uint8Array(0) : le32(0), le32(cls))) : sksEncode(raw.subarray(4, 84), RK_BAD, null, null); wrBytes(outPa, rep);
+      L('sks-reply', tag, out ? 'status 0' : 'refused', (tag === 8 ? 'wrap' : 'unwrap') + ' layout ' + lay + ' class ' + cls + ' ' + len + ' -> ' + (out ? out.length : 0));
+      state.lastSks = (tag === 8 ? 'cmd 8 wrap' : 'cmd ' + tag + ' unwrap') + ' key, class ' + cls + (out ? '' : ' -> refused');
+      send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
     // cmd 3 (load bag, kernel AppleSEPKeyStore sel 6, r48): item [u64 client][u32 len][bag]. The bag is one this model
     // made (tools/author_keybag.py --bag: DER {v, uuid, mac}, mac = kdf("bag", uuid)[0:16]); anything else is refused

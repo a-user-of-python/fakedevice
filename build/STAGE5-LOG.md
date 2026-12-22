@@ -2333,5 +2333,19 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   `acm` / `scrd` in build/devices.js. Contexts, credentials and data are kept; access rules that are a constant TRUE / FALSE are answered; any other rule, policy checks and
   unknown commands return -3, so nothing is ever reported as authenticated.
 - Inferred, not read from a real device: requirement type 4 with no members and state 2 / 1 as the answer to a constant rule, and the state numbers.
-- Test: tools/scrd_test.cjs. Same boot continued from 3.3e11 (the endpoint announced late): four rule checks pass and the location step is over by 3.4e11.
+- Test: tools/scrd_test.cjs. Same boot continued from 3.3e11 (the endpoint announced late): four rule checks pass and coreauthd no longer waits. The location
+  step itself is NOT over: identityservicesd then retries -[TKClientToken withError:invoke:] forever (see the next entry). The commit message of r150 is wrong about that.
 - Needs a cold boot: endpoints are announced at about 1.5e9.
+
+## r151 (2026-12-22): secure keys keep the caller's data, sign and agree; keychain class keys are wrapped
+
+- After r150 the location step still waited: identityservicesd made a secure key again and again. `setoken` (CryptoTokenKit's SEP token) died at every start with
+  "-[_NSInlineData objectForKeyedSubscript:]": it stores a key's access rules in the refkey field "ed" (external data) and the model put its own sealed scalar there. "ed" now comes
+  back as sent; the sealed scalar is under "krnl". Keys made before this do not open.
+- cmd 34 operations other than create had a reply without content. Now: `osgn` (ECDSA P-256, DER), `ock` (ECDH), `odel`. A key's own rules are applied; attestation (`oa`) and
+  anything unknown is refused with an error. Names and meanings come from libaks' request table inside setoken.
+- cmds 8 (wrap), 9 and 69 (unwrap) under a class key also had an empty reply, so the keychain could not store anything in any boot so far. They now use authenticated
+  wrapping under a key derived from the model's device key. Formats: codecs 0x…90709f8 and 0x…9070c80, senders 0x…906a3ac, 0x…906a53c, 0x…906eb64.
+- Tests: tools/sks_test.cjs (signatures and shared secrets checked with OpenSSL). In the boot: one key is made instead of one after another, its signature is accepted, and an item is
+  wrapped and read back.
+- Boots from before this have an empty keychain; start from power-on.
