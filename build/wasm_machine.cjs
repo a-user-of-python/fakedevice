@@ -17,6 +17,35 @@ const i64 = v => BigInt.asIntN(64, BigInt(v));
 const WASM = process.env.KRNL_WASM || path.join(__dirname, "../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm");
 let module_ = null;
 
+// Compiles page modules away from the emulator's thread. V8 compiles a wasm function when it is first called, about a millisecond for a
+// page, and the code belongs to the module, whichever thread it runs on: so the worker calls every function once, over a memory of its own
+// and with nothing to do, before the module comes back. That memory must reach as far as such a call looks (krnl_jit_span): a trap in a
+// worker crashes the renderer (Chromium 159).
+const JIT_WORKER = `(port, post) => { port(({ id, bytes, span }) => {
+  try {
+    const mod = new WebAssembly.Module(bytes), mem = new WebAssembly.Memory({ initial: span + 65535 >>> 16 }), no = () => 0;
+    const x = new WebAssembly.Instance(mod, { env: { mem, step: no, cond: no, simd: no, go: no } }).exports;
+    for (const k in x) try { x[k](0, 0); } catch (_) {}
+    post({ id, mod });
+  } catch (e) { post({ id, err: String(e) }); }
+}); }`;
+let compiler;                                      // { post(message), poll() }, or null where there are no workers
+let lastJob = 0; const jobs = new Map();         // id -> done(module or null)
+function startCompiler() {
+  const done = r => { const f = jobs.get(r.id); if (f) { jobs.delete(r.id); f(r.mod || null, r.err); } };
+  const lost = () => { compiler = null; for (const [id, f] of [...jobs]) { jobs.delete(id); f(null); } };
+  try {
+    if (typeof Worker === "function") {
+      const url = URL.createObjectURL(new Blob(["(" + JIT_WORKER + ")(f => { onmessage = e => f(e.data); }, m => postMessage(m))"], { type: "text/javascript" }));
+      const w = new Worker(url); w.onmessage = e => done(e.data); w.onerror = lost;
+      return { post: m => w.postMessage(m, [m.bytes.buffer]), poll() {} };          // the answers come between run slices
+    }
+    if (process.env.KJIT_WORKER !== "0") return nodeCompiler(done, lost);   // Node only
+  } catch (_) {}
+  return null;
+}
+function nodeCompiler(done, lost) { const { Worker, MessageChannel, receiveMessageOnPort } = require("worker_threads"), { port1, port2 } = new MessageChannel(); const w = new Worker("const p = require('worker_threads').workerData; (" + JIT_WORKER + ")(f => p.on('message', f), m => p.postMessage(m))", { eval: true, workerData: port2, transferList: [port2], execArgv: [] }); w.on("error", lost); w.unref(); port1.unref(); return { post: m => port1.postMessage(m, [m.bytes.buffer]), poll() { let r; while ((r = receiveMessageOnPort(port1))) done(r.message); } }; }
+
 // Host side of the page JIT (wasm/src/jit.rs). Batches of compiled pages arrive as one module over the core's memory; its functions go
 // into the core's function table, where the core calls them by index. exports: () => the core's exports.
 function pageJit(exports) {
@@ -26,19 +55,36 @@ function pageJit(exports) {
     3, 2, 1, 1, 7, 6, 1, 2, 0x67, 0x6f, 0, 0, 10, 13, 1, 11, 0, 0x20, 0, 0x20, 1, 0x20, 2, 0x13, 0, 0, 0x0b]);
   let tailCalls = false; try { tailCalls = WebAssembly.validate(HUB); } catch (_) {}
   let env = null;
+  function put(mod, slots) {
+    const e = exports(), t = e.__indirect_function_table;
+    if (!env) env = { mem: e.memory, step: e.krnl_jit_step, cond: e.krnl_jit_cond, simd: e.krnl_jit_simd,
+      go: tailCalls ? new WebAssembly.Instance(new WebAssembly.Module(HUB), { env: { tab: t } }).exports.go : () => 0 };
+    const x = new WebAssembly.Instance(mod, { env }).exports;
+    slots.forEach((s, i) => t.set(s, x[i]));
+    stats.compiled++;
+  }
+  function failed(err) { if (!stats.failed++) console.warn("page JIT: " + (err && err.message || err) + " (those pages stay interpreted)"); }
   const imports = {
     host_jit_table: n => exports().__indirect_function_table.grow(n),
+    // 0: failed, 1: the functions are in their slots, 2: krnl_jit_ready will say when they are
     host_jit: (ptr, len, at, n) => {
-      const t0 = performance.now(), e = exports(), t = e.__indirect_function_table;
+      const t0 = performance.now(), e = exports();
+      const bytes = new Uint8Array(e.memory.buffer, ptr >>> 0, len).slice(), slots = [...new Uint32Array(e.memory.buffer, at >>> 0, n)];
+      stats.bytes += len;
+      if (compiler === undefined) compiler = startCompiler();
       try {
-        if (!env) env = { mem: e.memory, step: e.krnl_jit_step, cond: e.krnl_jit_cond, simd: e.krnl_jit_simd,
-          go: tailCalls ? new WebAssembly.Instance(new WebAssembly.Module(HUB), { env: { tab: t } }).exports.go : () => 0 };
-        const x = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr >>> 0, len).slice()), { env }).exports;
-        const slots = new Uint32Array(e.memory.buffer, at >>> 0, n);
-        for (let i = 0; i < n; i++) t.set(slots[i], x[i]);
-      } catch (err) { if (!stats.failed++) console.warn("page JIT: " + err.message + " (those pages stay interpreted)"); return 0; }
-      stats.bytes += len; stats.compiled++; stats.ms += performance.now() - t0;
-      return 1;
+        if (!compiler) { put(new WebAssembly.Module(bytes), slots); return 1; }
+        const id = ++lastJob;
+        jobs.set(id, (mod, err) => {
+          const t1 = performance.now(); let ok = 0;
+          try { if (mod) { put(mod, slots); ok = 1; } else failed(err || "the compiler thread stopped"); } catch (x) { failed(x); }
+          for (const s of slots) e.krnl_jit_ready(s, ok);
+          stats.ms += performance.now() - t1;
+        });
+        compiler.post({ id, bytes, span: e.krnl_jit_span() });
+        return 2;
+      } catch (err) { failed(err); return 0; }
+      finally { stats.ms += performance.now() - t0; }
     },
     host_jit_drop: f => exports().__indirect_function_table.set(f, null),   // a module's code goes once all its functions are dropped
   };
@@ -247,6 +293,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     run(max) {
       const s = this.status;
       if (s !== "ready") return s;
+      if (compiler && jobs.size) compiler.poll();
       return STATUS[e.krnl_run(BigInt(Math.max(0, Math.floor(max))))];
     },
     resume() { if (this.status === "wfi") e.krnl_set_status(0); },

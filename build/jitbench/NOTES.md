@@ -127,3 +127,6 @@ Boot code is bound by the host's caches, not by operations: a compiled page is ~
 - One wasm function per run of a page, joined by tail calls: time in compiled code doubled.
 - Lower TurboFan tiering budget: no change.
 - JIT_WAIT (install finished pages inside a slice): was no gain with the old interpreter, +3 % now; kept.
+- r171, with compiling on a worker: threshold 2048-8192 still not better than 16384 (4 cores: background compiling takes memory bandwidth and shares cores), calling each function 300-400 times in the worker so that
+  TurboFan takes it at once: slower or equal.
+- Interpreter: 16 fused pairs (LDP+LDP, CMP+B.cond, ... 26 % fewer dispatches): +2 % at most, inside the noise, not kept. The dispatch costs ~14 ns an instruction on cold code because of cache misses.

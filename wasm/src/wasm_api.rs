@@ -30,7 +30,7 @@ impl Host for JsHost {
     #[cfg(target_arch = "wasm32")]
     fn jit_table(&mut self, n: u32) -> u32 { unsafe { imports::host_jit_table(n) } }
     #[cfg(target_arch = "wasm32")]
-    fn jit(&mut self, wasm: &[u8], at: &[u32]) -> bool { unsafe { imports::host_jit(wasm.as_ptr(), wasm.len() as u32, at.as_ptr(), at.len() as u32) != 0 } }
+    fn jit(&mut self, wasm: &[u8], at: &[u32]) -> u32 { unsafe { imports::host_jit(wasm.as_ptr(), wasm.len() as u32, at.as_ptr(), at.len() as u32) } }
     #[cfg(target_arch = "wasm32")]
     fn jit_drop(&mut self, f: u32) { unsafe { imports::host_jit_drop(f) } }
 }
@@ -52,6 +52,10 @@ pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BU
 /// Interpreter fallback for compiled pages (called through the function table; see jit.rs).
 #[no_mangle] pub extern "C" fn krnl_jit_step(mp: *mut Machine, insn: u32, at: u32, left: u32) -> u32 { unsafe { (*mp).jit_step(&mut JsHost, insn, at, left) } }
 /// Pages compiled so far.
+/// The page the host compiled for function-table slot `f` is there (`ok`), or cannot be compiled. Only between runs.
+#[no_mangle] pub extern "C" fn krnl_jit_ready(f: u32, ok: u32) { m().jit_ready(f, ok != 0); }
+/// Memory a compiled page looks at when it is called with a machine at 0 and nothing to run: the machine, and Machine::jumps.
+#[no_mangle] pub extern "C" fn krnl_jit_span() -> u32 { (m().jumps_ptr() as usize + crate::VC * std::mem::size_of::<crate::Jump>()).max(std::mem::size_of::<Machine>()) as u32 }
 #[no_mangle] pub extern "C" fn krnl_jit_pages() -> u32 { m().jit_id }
 /// The same for a SIMD&FP data-processing word.
 #[no_mangle] pub extern "C" fn krnl_jit_simd(mp: *mut Machine, insn: u32, at: u32, left: u32) -> u32 { unsafe { (*mp).jit_simd(&mut JsHost, insn, at, left) } }

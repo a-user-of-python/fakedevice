@@ -415,10 +415,11 @@ impl Machine {
         #[cfg(feature = "prof")] if checks { crate::prof::ev(6); }
         let mut n = 0u64;
         self.in_step = true;
+        let mut away = false;                                       // a compiled page stopped at a word for the interpreter (jit.rs: hit)
         loop {
             let Some((func, recs)) = self.page_at(h) else { break };
             // Compiled page (jit.rs) first: runs as far as it can; k == 0 means it could not even start.
-            if func != 0 && !(irq_live && self.irq_pin) {
+            if func != 0 && !std::mem::take(&mut away) && !(irq_live && self.irq_pin) {
                 let jb = (budget - n).min(lim.saturating_sub(self.icount)).min(i32::MAX as u64) as u32;
                 #[cfg(feature = "prof")] crate::prof::ev(10);
                 let ic0 = self.icount;
@@ -429,7 +430,7 @@ impl Machine {
                 #[cfg(feature = "prof")] unsafe { crate::prof::EV[11] += k; }
                 n += k;
                 if self.jit_exit != 0 { let keep = self.jit_exit == 2; self.jit_exit = 0; self.in_step = false; return Some((n, keep)); }
-                if self.jit_miss != 0 { self.jit_miss = 0; self.region_missed(); }
+                match std::mem::take(&mut self.jit_miss) { 0 => {} 1 => self.region_missed(), _ => away = k > 0 }
                 if k > 0 {
                     if n >= budget || self.idle_pc == Some(self.pc) { break; }
                     if checks && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
@@ -653,11 +654,21 @@ impl Machine {
         if !self.jit_grown { self.jit_grown = true; let base = h.jit_table(JIT_SLOTS); if base != 0 { self.jit_slots.extend((base..base + JIT_SLOTS).rev()); } }
         let (keys, fns): (Vec<_>, Vec<_>) = q.into_iter().map(|(s, id, f)| ((s, id), f)).unzip();
         let at: Vec<u32> = if self.jit_slots.len() < fns.len() { Vec::new() } else { self.jit_slots.split_off(self.jit_slots.len() - fns.len()) };
-        let ok = !at.is_empty() && h.jit(&crate::jit::module(&fns), &at);
+        let how = if at.is_empty() { 0 } else { h.jit(&crate::jit::module(&fns), &at) };
+        if how == 2 { self.jit_wait.extend(keys.iter().zip(&at).map(|(k, f)| (*f, k.0, k.1))); return; }
+        let ok = how != 0;
         if !ok { self.jit_slots.extend(&at); }
-        for (i, (s, id)) in keys.into_iter().enumerate() {
-            let r = &mut self.regions[s as usize];
-            if r.func == QUEUED && r.id == id { r.func = if ok { at[i] } else { NONE }; self.jumps[crate::vslot(r.page)] = crate::Jump::EMPTY; } else if ok { self.jit_dead.push(at[i]); }
-        }
+        for (i, (s, id)) in keys.into_iter().enumerate() { self.jit_place(s, id, if ok { at[i] } else { NONE }); }
+    }
+    /// Gives the queued region its function, unless the page changed meanwhile.
+    fn jit_place(&mut self, s: u32, id: u32, func: u32) {
+        let r = &mut self.regions[s as usize];
+        if r.func == QUEUED && r.id == id { r.func = func; self.jumps[crate::vslot(r.page)] = crate::Jump::EMPTY; } else if func != NONE { self.jit_dead.push(func); }
+    }
+    pub(crate) fn jit_ready(&mut self, f: u32, ok: bool) {
+        let Some(i) = self.jit_wait.iter().position(|w| w.0 == f) else { return };
+        let (_, s, id) = self.jit_wait.swap_remove(i);
+        if !ok { self.jit_slots.push(f); }
+        self.jit_place(s, id, if ok { f } else { NONE });
     }
 }

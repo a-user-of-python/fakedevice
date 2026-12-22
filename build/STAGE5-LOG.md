@@ -2561,3 +2561,13 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Same host, one after another, old core -> new core: from 8e9 43 -> 75 MIPS, from 3e11 44 -> 57 MIPS. State hashes identical at 3e9, 8e9 and 4e10, GPU frames identical at 2.15e10.
 - The machine's memory layout changed (Jump, decoded pages). Portable snapshots restore on it; whole-memory snapshots need their own .wasm.
 - Test for the paths a word can take: tools/paths_test.cjs.
+
+## r171 (2026-12-22): pages compile on a worker, and compiled code without calls around memory accesses
+
+- build/wasm_machine.cjs sends page modules to a worker, which calls every function once and sends the module back: V8's compile time (about 1 ms a page) no longer stops the emulator. The host answers `host_jit` with 2 and
+  calls krnl_jit_ready between run slices. Node: worker_threads, KJIT_WORKER=0 = off. Without workers the page compiles as before.
+- A memory access of a compiled page that misses the cache (about 1 in 1000) now leaves the page and the interpreter runs to the next branch. Before, every access had a call to the interpreter next to it, so V8 kept
+  the registers around all of them on the stack. Accesses that share a lookup need no check of their own any more.
+- pages.rs: the loop's handlers call nothing; everything else goes through one place at the end.
+- Same host: from 8e9 about 53 -> 78 MIPS, from 3e11 57 -> 65. State hashes identical to the core before r170 at 3e9, 8e9, 4e10, 3e11; frames identical at 2.15e10; lockstep to 1.2e9.
+- TRAP: the worker's calls must not trap. An out-of-bounds trap there crashes Chromium 159's renderer (Node does not mind), so its memory reaches as far as such a call looks (krnl_jit_span). Test changes of the JIT host in a browser.

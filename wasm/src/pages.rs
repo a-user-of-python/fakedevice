@@ -43,6 +43,9 @@ const P_SAFE: u8 = 53;                                                          
 
 const P_VEC: u8 = 54;                                                                                        // SIMD&FP data processing: vec_fast, else as P_SAFE
 
+/// Not a next word: the PC has been set; the word is a system word / not decoded; the flags need working out first; the general decoder's.
+const T_LEFT: i32 = i32::MIN; const T_SLOW: i32 = T_LEFT + 1; const T_NEW: i32 = T_LEFT + 2; const T_FLAGS: i32 = T_LEFT + 3; const T_EXEC: i32 = T_LEFT + 4;
+
 /// Pages of records kept, 8 KB each.
 const PAGES: usize = 2048;
 pub(crate) struct Decoded {
@@ -158,9 +161,9 @@ impl Machine {
             if r.op & 0x7F != P_NEW { seen[o] = true; if r.op & ENTERED != 0 { entry[o] = true; } }
         }
     }
-    /// Decodes word `i` of the page at the PC. None: the run loop has to look at this PC first (idle PC, breakpoint).
+    /// Decodes word `i` of the page at the PC, and says whether the record was kept. None: the run loop has to look at this PC first (idle PC, breakpoint).
     #[inline(never)]
-    fn new_record(&mut self, k: usize, i: usize, first: bool) -> Option<R> {
+    fn new_record(&mut self, k: usize, i: usize, first: bool) -> Option<(R, bool)> {
         #[cfg(feature = "prof")] crate::prof::ev(1);
         let at = self.pc & !0xFFF | (i as u64) << 2; let here = Some(at) == self.idle_pc || at == self.bp;
         if here && !first { return None; }
@@ -168,7 +171,7 @@ impl Machine {
         let w = unsafe { std::ptr::read_unaligned((d.host[k] as usize + 4 * i) as *const u32) };
         let r = record(w, &mut d.masks, &mut d.mask_of);
         if !here { let p = &mut d.recs[k << 10 | i]; *p = R { op: r.op | p.op & ENTERED, ..r }; }
-        Some(r)
+        Some((r, !here))
     }
 
     /// Runs code of the page at the PC from page of records `k`, at most `room` (> 0) instructions, until it leaves the page.
@@ -184,45 +187,43 @@ impl Machine {
         unsafe { if i == 0 || (*recs.add(i as usize - 1)).op & 0x7F != P_SLOW { (*recs.add(i as usize)).op |= ENTERED; } }
         let room = room.min(1 << 20) as u32; let ic0 = self.icount; let cep = self.code_epoch;
         let (daif0, fat0) = (self.daif, self.fire_at_vt.to_bits());
-        let mut left = room; let mut hits = 0u32;
-        let mut to = 0u64;
+        let mut left = room;
+        let most = if short { 1 } else { 256 }; self.page_hits = most;
         // SAFETY (r!, w!): register slots are at most 33 by construction.
         macro_rules! r { ($i:expr) => { unsafe { *self.r.get_unchecked($i as usize) } } }
         macro_rules! w { ($i:expr, $v:expr) => { { let v: u64 = $v; unsafe { *self.r.get_unchecked_mut($i as usize) = v; } } } }
         macro_rules! wm { ($sf:expr) => { u64::MAX >> ((!($sf as u32) & 1) << 5) } }
-        // before anything that may look at the PC or the time
-        macro_rules! sync { () => { self.pc = page + 4 * i as u64; self.icount = ic0 + (room - left) as u64; } }
+        // The loop keeps only `i` and `left`: a value needed across a call would be written to the stack at every instruction, so the
+        // handlers call nothing. They give the next word's index; what they cannot do goes through one of the T_ codes to the end of the loop.
         let end = 'run: loop {
-            if left == 0 { break End::Go; }
-            let mut x = unsafe { *recs.add(i as usize) };
-            if x.op & 0x7F == P_NEW { match self.new_record(k, i as usize, left == room) { Some(n) => x = n, None => break End::Go } }
-            left -= 1;
+            if left == 0 { self.pc = page + 4 * i as u64; break End::Go; }
+            let x = unsafe { *recs.add(i as usize) };
             #[cfg(feature = "prof")] crate::prof::hit(0, 0);
-            let mut slow = false;                                   // something ran that the run loop may have to look at
+            let t: i32 = 'op: {
             // a branch: to word i + $d of this page
             macro_rules! jump { ($d:expr) => { {
                 let t = i.wrapping_add($d);
-                if t as u32 >= 1024 { to = page.wrapping_add((t as i64 * 4) as u64); i = -1; break 'run End::Go; }
-                i = t; hits += 1;
-                if short || hits >= 256 { break 'run End::Go; }
-                continue 'run;
+                if t as u32 >= 1024 { self.pc = page.wrapping_add((t as i64 * 4) as u64); break 'op T_LEFT; }
+                self.page_hits -= 1; if self.page_hits == 0 { self.pc = page + 4 * t as u64; break 'op T_LEFT; }
+                break 'op t;
             } } }
-            macro_rules! far { ($t:expr) => { { let t: u64 = $t; if t & !0xFFF == page && t & 3 == 0 { jump!(((t & 0xFFF) as i32 >> 2) - i); } to = t; i = -1; break 'run End::Go; } } }
+            macro_rules! far { ($t:expr) => { { let t: u64 = $t; if t & !0xFFF == page && t & 3 == 0 { jump!(((t & 0xFFF) as i32 >> 2) - i); } self.pc = t; break 'op T_LEFT; } } }
             macro_rules! next { () => { page + 4 * i as u64 + 4 } }
-            macro_rules! fault { () => { break 'run End::Fault } }
             macro_rules! load { ($addr:expr, $size:expr) => { {
                 let (a, s): (u64, u32) = ($addr, $size); let e = unsafe { *self.vrc.get_unchecked(crate::vslot(a)) };
                 // the entry of the first byte's page with the last byte's tag: a page-crossing access never hits
-                if e.tag == self.vtag(a.wrapping_add(s as u64 - 1)) { unsafe { crate::load_n(e.delta.wrapping_add(a as usize) as *const u8, s) } }
-                else { slow = true; sync!(); match self.read_mem(h, a, s) { Ok(v) => v, Err(()) => fault!() } }
+                if e.tag != self.vtag(a.wrapping_add(s as u64 - 1)) { break 'op T_EXEC; }
+                unsafe { crate::load_n(e.delta.wrapping_add(a as usize) as *const u8, s) }
             } } }
             macro_rules! store { ($addr:expr, $v:expr, $size:expr) => { {
                 let (a, v, s): (u64, u64, u32) = ($addr, $v, $size); let e = unsafe { *self.vwc.get_unchecked(crate::vslot(a)) };
-                if e.tag == self.vtag(a.wrapping_add(s as u64 - 1)) { unsafe { crate::store_n(e.delta.wrapping_add(a as usize) as *mut u8, v, s) } }
-                else { slow = true; sync!(); if self.write_mem(h, a, v, s).is_err() { fault!() } }
+                if e.tag != self.vtag(a.wrapping_add(s as u64 - 1)) { break 'op T_EXEC; }
+                unsafe { crate::store_n(e.delta.wrapping_add(a as usize) as *mut u8, v, s) }
             } } }
+            macro_rules! cond { ($c:expr) => { match self.cond_quick($c) { Some(c) => c, None => break 'op T_FLAGS } } }
             match x.op & 0x7F {
-                P_NEW | P_SLOW => { left += 1; break End::Slow; }
+                P_NEW => break 'op T_NEW,
+                P_SLOW => break 'op T_SLOW,
                 P_ADDI => { let m = wm!(x.c); w!(x.a, (r!(x.b) & m).wrapping_add(x.imm as u64) & m); }
                 P_SUBI => { let m = wm!(x.c); w!(x.a, (r!(x.b) & m).wrapping_sub(x.imm as u64) & m); }
                 P_ADDSI => { let m = wm!(x.c); let a = r!(x.b) & m; let b = x.imm as u64; self.flags_add(a, b, 32 << (x.c & 1)); w!(x.a, a.wrapping_add(b) & m); }
@@ -256,7 +257,7 @@ impl Machine {
                 P_MOVW => w!(x.a, r!(x.c) & 0xFFFF_FFFF),
                 P_CSEL => {
                     let b = r!(x.c);
-                    let v = if self.cond_holds(x.imm as u32 >> 4) { r!(x.b) } else { match x.imm >> 1 & 3 { 0 => b, 2 => b.wrapping_add(1), 1 => !b, _ => b.wrapping_neg() } };
+                    let v = if cond!(x.imm as u32 >> 4) { r!(x.b) } else { match x.imm >> 1 & 3 { 0 => b, 2 => b.wrapping_add(1), 1 => !b, _ => b.wrapping_neg() } };
                     w!(x.a, v & wm!(x.imm));
                 }
                 P_MADD => { let p = r!(x.b).wrapping_mul(r!(x.c)); let a = r!(x.imm >> 8); w!(x.a, (if x.imm & 2 != 0 { a.wrapping_sub(p) } else { a.wrapping_add(p) }) & wm!(x.imm)); }
@@ -268,7 +269,7 @@ impl Machine {
                 P_UBFIZ => w!(x.a, ((r!(x.b) & (u64::MAX >> (64 - (x.imm >> 8)))) << (x.c & 63)) & wm!(x.imm)),
                 P_B => jump!(x.imm),
                 P_BL => { w!(30u8, next!()); jump!(x.imm) }
-                P_BCOND => if self.cond_holds(x.c as u32) { jump!(x.imm) },
+                P_BCOND => if cond!(x.c as u32) { jump!(x.imm) },
                 P_CBZX => if r!(x.a) == 0 { jump!(x.imm) },
                 P_CBNZX => if r!(x.a) != 0 { jump!(x.imm) },
                 P_CBZW => if r!(x.a) as u32 == 0 { jump!(x.imm) },
@@ -308,32 +309,67 @@ impl Machine {
                     let size = x.imm as u32 >> 16 & 0xFF; let mode = x.imm >> 24; let base = r!(x.b);
                     let moved = base.wrapping_add(x.imm as i16 as i64 as u64); let a0 = if mode == 1 { base } else { moved };
                     if op == P_LDP {
-                        let v = load!(a0, size); w!(x.a, v);
-                        let v = load!(a0.wrapping_add(size as u64), size); w!(x.c, v);
+                        let (v1, v2) = (load!(a0, size), load!(a0.wrapping_add(size as u64), size));
+                        w!(x.a, v1); w!(x.c, v2);
                     } else {
                         let (v1, v2) = (r!(x.a), r!(x.c));
                         store!(a0, v1, size); store!(a0.wrapping_add(size as u64), v2, size);
                     }
                     if mode & 1 != 0 { w!(x.b, moved); }
                 }
-                P_CALL => { sync!(); self.icount -= 1; match self.exec_word(h, x.imm as u32) { Ok(true) => {} Ok(false) => { to = self.pc; i = -1; break End::Halt; } Err(()) => fault!() } slow = true; }
-                P_VEC if self.vec_fast(x.imm as u32) => {}
-                _ => {
-                    sync!(); self.icount -= 1;
-                    #[cfg(feature = "prof")] crate::prof::hit(2, x.imm as u32);
-                    match self.exec_r(h, x.imm as u32) { Ok(true) => {} Ok(false) => { to = self.pc; i = -1; break End::Halt; } Err(()) => fault!() }
-                    if self.pc != next!() { to = self.pc; i = -1; break End::Stop; }                // an exception entry
-                    slow = true;
-                }
+                _ => break 'op T_EXEC,
             }
+            i + 1
+            };
+            if (t as u32) < 1024 { i = t; left -= 1; continue; }
+            let at = page + 4 * i as u64;
+            match t {
+                T_LEFT => { left -= 1; break End::Go; }
+                1024 => { left -= 1; self.pc = at + 4; break End::Go; }
+                T_FLAGS => { let f = self.nzcv(); self.set_nzcv(f); continue; }
+                T_SLOW => { self.pc = at; break End::Slow; }
+                T_NEW => match self.new_record(k, i as usize, left == room) {
+                    None => { self.pc = at; break End::Go; }
+                    Some((r, true)) if r.op != P_SLOW => continue,
+                    Some((r, _)) => if r.op == P_SLOW { self.pc = at; break End::Slow; }
+                },
+                _ => {}
+            }
+            // the word at i, by the general decoder
+            self.pc = at; self.icount = ic0 + (room - left) as u64; left -= 1;
+            match self.exec_at(h, k, i as usize) { Ok(true) => {} Ok(false) => break End::Halt, Err(()) => break End::Fault }
+            if self.pc != at + 4 { break End::Stop; }                                       // an exception entry
+            if self.status != Status::Ready || self.code_epoch != cep || (live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0 { break 'run End::Stop; }
             i += 1;
-            if i == 1024 { to = page.wrapping_add(4096); }
-            if slow && (self.status != Status::Ready || self.code_epoch != cep || (live && self.irq_pin) || self.daif != daif0 || self.fire_at_vt.to_bits() != fat0) { break End::Stop; }
             if i == 1024 { break End::Go; }
         };
         let n = (room - left) as u64;
         self.icount = ic0 + n;
-        self.pc = if i as u32 >= 1024 { to } else { page + 4 * i as u64 };
-        (n, end, hits)
+        (n, end, most - self.page_hits)
+    }
+    /// Runs word `i` of page of records `k`; the PC is on it.
+    #[inline(never)]
+    fn exec_at<H: Host>(&mut self, h: &mut H, k: usize, i: usize) -> Result<bool, crate::sys::Exc> {
+        let w = unsafe { std::ptr::read_unaligned((self.decoded.host[k] as usize + 4 * i) as *const u32) };
+        let op = self.decoded.recs[k << 10 | i].op & 0x7F;
+        if op == P_CALL { return self.exec_word(h, w); }
+        if op == P_VEC && self.vec_fast(w) { self.pc += 4; return Ok(true); }
+        #[cfg(feature = "prof")] crate::prof::hit(2, w);
+        self.exec_r(h, w)
+    }
+    /// cond_holds where it takes no call: after a comparison or a logical operation, or with the flags spelled out.
+    #[inline(always)]
+    fn cond_quick(&self, cond: u32) -> Option<bool> {
+        let (a, b) = (self.fa, self.fb);
+        let r = match (self.fk, cond >> 1) {
+            (_, 7) => return Some(true),
+            (1, 0) => a == b, (1, 1) => a >= b, (1, 2) => (a.wrapping_sub(b) as i64) < 0, (1, 3) => ((a ^ b) & (a ^ a.wrapping_sub(b))) >> 63 != 0,
+            (1, 4) => a > b, (1, 5) => a as i64 >= b as i64, (1, _) => a as i64 > b as i64,
+            (3, 0) => a == 0, (3, 2) => (a as i64) < 0, (3, 5) => a as i64 >= 0, (3, 6) => a as i64 > 0, (3, _) => false,
+            (0, 0) => self.zf != 0, (0, 1) => self.cf != 0, (0, 2) => self.nf != 0, (0, 3) => self.vf != 0,
+            (0, 4) => self.cf > self.zf, (0, 5) => self.nf == self.vf, (0, _) => self.nf == self.vf && self.zf == 0,
+            _ => return None,
+        };
+        Some(r ^ (cond & 1 != 0))
     }
 }

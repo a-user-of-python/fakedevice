@@ -22,6 +22,7 @@ let host = readFileSync(new URL('./wasm_machine.cjs', import.meta.url), 'utf8')
   .replace('new WebAssembly.Module(fs.readFileSync(WASM))', 'new WebAssembly.Module(KRNL_WASM_BYTES)')
   .replace(/^  if \(!module_\) \{ const bin = fs\.readFileSync\(WASM\);[^\n]*\n/m, '  if (!module_) { module_ = new WebAssembly.Module(KRNL_WASM_BYTES); module_.hash = "page"; }\n')   // no fs/crypto in the page
   .replace(/^  if \(process\.env\.KJIT[^\n]*\n/m, '')       // the switch that turns the page JIT off: Node only
+  .replace(/^    if \(process\.env\.KJIT_WORKER[^\n]*\n/m, '').replace(/^function nodeCompiler[^\n]*\n/m, '')       // the page has the browser's own workers
   .replace(/^  if \(process\.env\.POLLSKIP\)[^\n]*\n/m, '');   // poll fast-forward: opt-in, Node-only
 for (const bad of ['process.', 'fs.', 'require(']) if (host.replace(/\/\/[^\n]*/g, '').includes(bad)) throw new Error('wasm host still uses ' + bad);
 const fast = 'var WasmCore = (function () {\n  var module = { exports: {} };\n  var KRNL_WASM_BYTES = Uint8Array.from(atob("' +

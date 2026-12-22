@@ -34,7 +34,7 @@ pub trait Host {
     /// Reserves `n` consecutive function-table slots for compiled pages (jit.rs); returns the first (0 = no JIT).
     fn jit_table(&mut self, _n: u32) -> u32 { 0 }
     /// Instantiates a JIT module, which installs its functions in the table itself.
-    fn jit(&mut self, _wasm: &[u8], _at: &[u32]) -> bool { false }
+    fn jit(&mut self, _wasm: &[u8], _at: &[u32]) -> u32 { 0 }
     /// Nothing calls table function `f` any more.
     fn jit_drop(&mut self, _f: u32) {}
 }
@@ -187,6 +187,8 @@ pub struct Machine {
     pub bp_hit: bool,
     /// Compiled pages not yet handed to the host: (region slot, id, function).
     pub(crate) jit_queue: Vec<(u32, u32, Vec<u8>)>, pub(crate) jit_id: u32,
+    /// Pages the host is still compiling: function-table slot, region, Region::id.
+    pub(crate) jit_wait: Vec<(u32, u32, u32)>,
     pub(crate) regions: Box<[fast::Region]>,
     /// Per compiled page (VA page, host page): its write count, the instructions reached and the block starts seen, kept for recompiling.
     pub(crate) reached: HashMap<(u64, usize), Box<(u32, [bool; 1024], [bool; 1024])>, BuildHasherDefault<PageHasher>>,
@@ -197,6 +199,8 @@ pub struct Machine {
     pub poll_chunk: u64,
     pub(crate) poll_addr: u64, pub(crate) poll_val: u64, pub(crate) poll_n: u32,
     pub(crate) decoded: pages::Decoded,
+    /// run_page: branches inside the page still allowed.
+    pub(crate) page_hits: u32,
     /// Debug counters (page API machine.mmuStats): TLB hits, misses, walks, walk faults, invalidations.
     pub mmu_stat: [u64; 5],
     /// Last PCs where the run loop dispatched: a block entry (fast path) or a single interpreted step.
@@ -319,8 +323,8 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tbi: [0; 2], mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![(u32::MAX, fast::D_EMPTY); fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), tagk: [1 << 52 | 1 << 62, 2 << 52 | 1 << 62], jumps: vec![Jump::EMPTY; VC].into_boxed_slice(), code_bits: vec![0; 1 << 14].into_boxed_slice(), code_gen: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_miss: 0, jit_dead: Vec::new(), jit_slots: Vec::new(), jit_grown: false, jit_threshold: fast::JIT_THRESHOLD, jit_since: 0, jit_left: 0, jit_end: 0, bp: 0, bp_hit: false, jit_queue: Vec::new(), jit_id: 0, regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), reached: Default::default(), jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
-            decoded: pages::Decoded::new(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), tagk: [1 << 52 | 1 << 62, 2 << 52 | 1 << 62], jumps: vec![Jump::EMPTY; VC].into_boxed_slice(), code_bits: vec![0; 1 << 14].into_boxed_slice(), code_gen: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_miss: 0, jit_dead: Vec::new(), jit_slots: Vec::new(), jit_grown: false, jit_threshold: fast::JIT_THRESHOLD, jit_since: 0, jit_left: 0, jit_end: 0, bp: 0, bp_hit: false, jit_queue: Vec::new(), jit_wait: Vec::new(), jit_id: 0, regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), reached: Default::default(), jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
+            decoded: pages::Decoded::new(), page_hits: 0,
         }
     }
 

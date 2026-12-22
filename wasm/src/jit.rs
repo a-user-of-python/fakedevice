@@ -114,7 +114,7 @@ fn plan(acc: &[Acc]) -> Vec<Place> {
 /// `have`: registers whose local is current; `fl`: what LFA / LFB hold (Machine::fk), if known; `rest`: instructions of the run after this one.
 /// `org`: what each register is relative to: a value (by number) plus a constant, so accesses off one base can be told.
 /// `acc`: the run's memory accesses with a known base, in order; `plan`: how to do them, once they are all known.
-struct G<'a> { org: [(u32, i64); NREG as usize], vals: u32, acc: Vec<Acc>, plan: Vec<Place>, e: E, a: &'a Addrs, page: u64, depth: u32, have: u64, fl: Option<u8>, rest: u32, run: usize, nrun: usize, entry_of: &'a [u32] }
+struct G<'a> { org: [(u32, i64); NREG as usize], vals: u32, acc: Vec<Acc>, plan: Vec<Place>, e: E, a: &'a Addrs, page: u64, depth: u32, have: u64, fl: Option<u8>, rest: u32, off: u32, run: usize, nrun: usize, entry_of: &'a [u32] }
 
 impl<'a> G<'a> {
     // ---- guest state through the machine pointer ----
@@ -129,12 +129,6 @@ impl<'a> G<'a> {
         self.have |= 1 << slot; self.new_val(slot);
         self.e.get(LBASE); self.e.get(l); self.e.b(LTEE); self.e.u((LRC + slot as u32) as u64); self.e.mem(I64_STORE, 3, self.a.r + 8 * slot as u32);
     }
-    /// Brings a register's local up to date after a fallback changed the register.
-    fn reload(&mut self, slot: u8) {
-        if slot >= 33 || slot == 31 { return; }
-        self.have |= 1 << slot;
-        self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * slot as u32); self.e.set(LRC + slot as u32);
-    }
     fn new_val(&mut self, slot: u8) { self.vals += 1; self.org[slot as usize] = (self.vals, 0); }
     /// Nothing is known about any register any more.
     fn forget(&mut self) { self.have = 0; self.fl = None; for i in 0..NREG as u8 { self.new_val(i); } }
@@ -143,12 +137,12 @@ impl<'a> G<'a> {
     fn open_if(&mut self) { self.e.b(IF); self.e.b(VOID); self.depth += 1; }
     fn else_(&mut self) { self.e.b(ELSE); }
     fn close(&mut self) { self.e.b(END); self.depth -= 1; }
-    // Labels outside the current run k: the starts of runs k+1.., then MISS, RET, OUT, STOP, LOOP.
+    // Labels outside the current run k: the starts of runs k+1.., then MISS, RET, OUT, STOP, AWAY, LOOP.
     fn br(&mut self, outer: usize) { self.e.b(BR); self.e.u((self.depth as usize + outer) as u64); }
     fn miss(&self) -> usize { self.nrun - 1 - self.run }
     fn br_ret(&mut self) { let l = self.miss() + 1; self.br(l); }
     fn br_out(&mut self) { let l = self.miss() + 2; self.br(l); }
-    fn br_loop(&mut self) { let l = self.miss() + 4; self.br(l); }
+    fn br_loop(&mut self) { let l = self.miss() + 5; self.br(l); }
     /// Gives back the instructions of the run that will not run.
     fn give_back(&mut self, n: u32) { if n != 0 { self.e.get(LLEFT); self.e.i32c(n); self.e.b(I32_ADD); self.e.set(LLEFT); } }
     /// Leaves for `target`, a VA known now.
@@ -180,8 +174,16 @@ impl<'a> G<'a> {
         e.b(I64_OR); e.b(I64_EQ);
     }
     fn host_addr(&mut self, cache: u32) { let e = &mut self.e; e.get(LE); e.mem(I32_LOAD, 2, cache + 8); e.get(LADDR); e.b(I32_WRAP); e.b(I32_ADD); }
-    /// Opens the `if` for an access of `size` bytes at `base` (register, offset; without one, at LADDR) that the caches can serve.
-    /// Inside, the bytes are at the returned offset from the returned local.
+    /// Goes on only if the access is in the cache (see probe). Else the page returns, with the PC at this word, which has changed nothing yet, and
+    /// the interpreter goes on to the next branch. (Running just this word and coming back would cost every access a call, and so the
+    /// host registers around it, for one access in a thousand.)
+    fn hit(&mut self, size: u32, cache: u32, hi: bool) {
+        self.e.i32c(self.off | (self.rest + 1) << 12); self.e.set(LS);
+        self.probe(size, cache, hi);
+        let away = self.depth as usize + self.miss() + 4;
+        self.e.b(I32_EQZ); self.e.b(BR_IF); self.e.u(away as u64);
+    }
+    /// Finds the host address of `size` bytes at `base` (register, offset; without one, at LADDR): the returned local plus the returned offset.
     fn reach(&mut self, base: Option<(u8, u64)>, size: u32, store: bool) -> (u32, u32) {
         let cache = if store { self.a.vwc } else { self.a.vrc };
         let mut hi = false;
@@ -194,16 +196,14 @@ impl<'a> G<'a> {
             if p.l != 0 {
                 if p.first {
                     at(self, p.lo.wrapping_sub(d) as u64);
-                    self.probe((p.hi - p.lo) as u32, cache, hi);
-                    self.e.b(IF); self.e.b(T_I32); self.host_addr(cache); self.e.b(ELSE); self.e.i32c(0); self.e.b(END); self.e.b(LTEE); self.e.u(p.l as u64);
-                } else { self.e.get(p.l); }
-                self.open_if();
+                    self.hit((p.hi - p.lo) as u32, cache, hi);
+                    self.host_addr(cache); self.e.set(p.l);
+                }
                 return (p.l, (lo - p.lo) as u32);
             }
             at(self, off);
         }
-        self.probe(size, cache, hi);
-        self.open_if();
+        self.hit(size, cache, hi);
         self.host_addr(cache); self.e.set(LP);
         (LP, 0)
     }
@@ -273,7 +273,7 @@ impl<'a> G<'a> {
         self.e.set(LB);
     }
     /// Loads (opc != 0) or stores r[rt] at `base` (see reach), as the interpreter's single LDR/STR. `wb`: the base register to set to LB.
-    fn ldst_body(&mut self, base: Option<(u8, u64)>, rt_read: u8, rt_write: u8, bytes: u32, opc: u8, sf: bool, wb: Option<u8>, wb_by: u64, insn: u32, off: u32) {
+    fn ldst_body(&mut self, base: Option<(u8, u64)>, rt_read: u8, rt_write: u8, bytes: u32, opc: u8, sf: bool, wb: Option<u8>, wb_by: u64) {
         if opc == 0 { self.ld_reg(rt_read); self.e.set(LR); }
         let org = wb.map(|b| self.moved(b, wb_by));
         let (l, at) = self.reach(base, bytes, opc == 0);
@@ -287,11 +287,6 @@ impl<'a> G<'a> {
             let _ = sf; self.e.set(LR); self.st_reg(rt_write, LR);
         }
         if let Some(b) = wb { self.st_reg(b, LB); }
-        self.else_();
-        self.step(insn, off);
-        if opc != 0 { self.reload(rt_write); }
-        if let Some(b) = wb { self.reload(b); }
-        self.close();
         if let (Some(b), Some(o)) = (wb, org) { self.org[b as usize] = o; }
     }
     /// What register `b` is relative to once `by` is added to it.
@@ -310,7 +305,7 @@ impl<'a> G<'a> {
             return true;
         }
         match crate::fast::jit_kind(x) {
-            J::None => { return self.simd_op(w, off) || self.hcall(x, w, off) || self.vector(w, off) || self.sync_op(w, off) || self.other(w, off); }
+            J::None => { return self.simd_op(w) || self.hcall(x, w) || self.vector(w, off) || self.sync_op(w) || self.other(w, off); }
             J::AddI(sub, flags) => {
                 self.ld_reg(rn); self.mask(w64); self.e.set(LA); self.e.i64c(x.imm()); self.e.set(LB);
                 self.e.get(LA); self.e.get(LB); self.e.b(if sub { I64_SUB } else { I64_ADD }); self.e.set(LR);
@@ -364,7 +359,7 @@ impl<'a> G<'a> {
             J::Nop => {}
             J::LdSt(bytes, opc, mode, sf) => {
                 let wb = if mode == 1 || mode == 3 { self.ld_reg(rn); self.e.i64c(x.imm()); self.e.b(I64_ADD); self.e.set(LB); Some(rn) } else { None };
-                self.ldst_body(Some((rn, if mode != 1 { x.imm() } else { 0 })), rd, rd, bytes, opc, sf, wb, x.imm(), w, off);
+                self.ldst_body(Some((rn, if mode != 1 { x.imm() } else { 0 })), rd, rd, bytes, opc, sf, wb, x.imm());
             }
             J::Pair(load, size, mode) => {
                 let wb = mode == 1 || mode == 3;
@@ -379,11 +374,6 @@ impl<'a> G<'a> {
                     self.e.get(l); self.e.get(LA); self.store_n(size, at); self.e.get(l); self.e.get(LR); self.store_n(size, at + size);
                 }
                 if wb { self.st_reg(rn, LB); }
-                self.else_();
-                self.step(w, off);
-                if load { self.reload(rd); self.reload(rm); }
-                if wb { self.reload(rn); }
-                self.close();
                 if wb { self.org[rn as usize] = org; }
             }
             J::Branch(kind) => {
@@ -416,7 +406,7 @@ impl<'a> G<'a> {
     /// SIMD&FP register loads/stores (S, D, Q: single and pair, unsigned offset, unscaled, pre/post
     /// index) and vector MOV (ORR Vd.16B, Vn.16B, Vn.16B), on the vector file in Machine::vr.
     /// A scalar load zeroes the rest of the register, as simd.rs does.
-    fn simd_op(&mut self, w: u32, off: u32) -> bool {
+    fn simd_op(&mut self, w: u32) -> bool {
         let vr = self.a.vr;
         let rt = w & 31; let rn = (w >> 5) & 31;
         if w & 0xFFE0_FC00 == 0x4EA0_1C00 && (w >> 16) & 31 == rn {
@@ -467,16 +457,12 @@ impl<'a> G<'a> {
             }
         }
         if wb { self.st_reg(base, LB); }
-        self.else_();
-        self.step(w, off);
-        if wb { self.reload(base); }
-        self.close();
         if wb { self.org[base as usize] = org; }
         true
     }
 
     /// The decoder arms reached through HCALL records, where they are plain integer operations.
-    fn hcall(&mut self, x: &D, insn: u32, off: u32) -> bool {
+    fn hcall(&mut self, x: &D, insn: u32) -> bool {
         let Some(hid) = x.hcall() else { return false };
         let rd = (insn & 31) as u8; let rn = ((insn >> 5) & 31) as u8; let rm = ((insn >> 16) & 31) as u8;
         let w64 = insn >> 31 != 0; let bits: u32 = if w64 { 64 } else { 32 };
@@ -539,7 +525,7 @@ impl<'a> G<'a> {
                 if sh != 0 { self.e.i64c(sh as u64); self.e.b(I64_SHL); }
                 self.ld_reg(sp(rn)); self.e.b(I64_ADD); self.e.set(LADDR);
                 let rt_write = wz(rd);
-                self.ldst_body(None, rd, rt_write, bytes, opc, w64, None, 0, insn, off);
+                self.ldst_body(None, rd, rt_write, bytes, opc, w64, None, 0);
             }
             crate::fast::H_ADDX => {
                 let sub = (insn >> 30) & 1 != 0; let flags = (insn >> 29) & 1 != 0;
@@ -723,7 +709,7 @@ impl<'a> G<'a> {
     }
 
     /// Load-acquire / store-release, exclusives (this CPU is alone, so they always succeed), compare-and-swap, the LSE atomics and DC ZVA.
-    fn sync_op(&mut self, w: u32, off: u32) -> bool {
+    fn sync_op(&mut self, w: u32) -> bool {
         let rd = (w & 31) as u8; let rn = ((w >> 5) & 31) as u8; let rs = ((w >> 16) & 31) as u8;
         let bytes = 1u32 << (w >> 30); let base = if rn == 31 { 32 } else { rn };
         let discard = |r: u8| if r == 31 { 33 } else { r };
@@ -732,13 +718,12 @@ impl<'a> G<'a> {
             self.ld_reg(rd); self.e.i64c(!63); self.e.b(I64_AND); self.e.set(LADDR);
             self.reach(None, 64, true);
             for i in 0..8 { self.e.get(LP); self.e.i64c(0); self.e.mem(I64_STORE, 0, 8 * i); }
-            self.else_(); self.step(w, off); self.close();
             return true;
         }
         if w & 0x3F20_0000 == 0x0800_0000 {                         // one register: LDXR, STXR, LDAR, STLR
             let load = w >> 22 & 1 != 0; let plain = w >> 23 & 1 != 0;
             if plain && (rs != 31 || (w >> 10) & 31 != 31) { return false; }
-            self.ldst_body(Some((base, 0)), rd, discard(rd), bytes, load as u8, true, None, 0, w, off);
+            self.ldst_body(Some((base, 0)), rd, discard(rd), bytes, load as u8, true, None, 0);
             if !load && !plain && rs != 31 { self.e.i64c(0); self.e.set(LR); self.st_reg(rs, LR); }
             return true;
         }
@@ -766,7 +751,6 @@ impl<'a> G<'a> {
             self.store_n(bytes, 0);
         }
         self.st_reg(out, LA);
-        self.else_(); self.step(w, off); self.reload(out); self.close();
         true
     }
 
@@ -830,10 +814,10 @@ pub(crate) fn compile_page(m: &Machine, page: u64, host: *const u8, seen: &[bool
     let mut entry_of = [NO_RUN as u32; 1024];
     for (k, &o) in runs.iter().enumerate() { entry_of[o] = k as u32; }
     // 2. code
-    let mut g = G { org: [(0, 0); NREG as usize], vals: 0, acc: Vec::new(), plan: Vec::new(), e: E { c: Vec::new() }, a: &a, page, depth: 0, have: 0, fl: None, rest: 0, run: 0, nrun: n, entry_of: &entry_of };
+    let mut g = G { org: [(0, 0); NREG as usize], vals: 0, acc: Vec::new(), plan: Vec::new(), e: E { c: Vec::new() }, a: &a, page, depth: 0, have: 0, fl: None, rest: 0, off: 0, run: 0, nrun: n, entry_of: &entry_of };
     g.e.get(LBASE); g.e.mem(I64_LOAD, 3, a.pc); g.e.set(LPC);
     g.e.b(LOOP); g.e.b(VOID);
-    for _ in 0..n + 4 { g.e.b(BLOCK); g.e.b(VOID); }                // STOP, OUT, RET, MISS, then the runs, last first
+    for _ in 0..n + 5 { g.e.b(BLOCK); g.e.b(VOID); }                // AWAY, STOP, OUT, RET, MISS, then the runs, last first
     // dispatch: (LPC - page) rotated right by 2 is below 1024 only for an aligned PC in this page
     g.e.get(LPC); g.e.i64c(page); g.e.b(I64_SUB); g.e.i64c(2); g.e.b(I64_ROTR); g.e.b(LTEE); g.e.u(LA as u64);
     g.e.i64c(1024); g.e.b(I64_GE_U); g.e.b(BR_IF); g.e.u(n as u64 + 2);
@@ -853,7 +837,7 @@ pub(crate) fn compile_page(m: &Machine, page: u64, host: *const u8, seen: &[bool
         for pass in 0..2 {
             g.acc.clear(); g.forget();
             for o in o0..end {
-                g.rest = (end - 1 - o) as u32;
+                g.rest = (end - 1 - o) as u32; g.off = 4 * o as u32;
                 let (at, acc) = (g.e.c.len(), g.acc.len());
                 let w = word(o);
                 if !g.insn(&ds[o], w, page + 4 * o as u64) {
@@ -883,6 +867,8 @@ pub(crate) fn compile_page(m: &Machine, page: u64, host: *const u8, seen: &[bool
     }
     e.get(LLEFT); e.b(RETURN);
     e.b(END); e.get(LBASE); e.mem(I32_LOAD, 2, a.left); e.b(RETURN);                                     // STOP: a fallback said so and left everything ready
+    e.b(END); e.get(LBASE); e.i64c(page); e.get(LS); e.i32c(0xFFF); e.b(I32_AND); e.b(I64_EXT_U); e.b(I64_OR); e.mem(I64_STORE, 3, a.pc);   // AWAY: see hit
+    e.get(LBASE); e.i32c(2); e.mem(I32_STORE, 2, a.miss); e.get(LLEFT); e.get(LS); e.i32c(12); e.b(I32_SHR_U); e.b(I32_ADD); e.b(RETURN);
     e.b(END); e.i32c(0); e.b(END);                                  // end of the loop, never reached; end of the function
     let code = std::mem::take(&mut g.e.c);
     let mut f = E { c: Vec::new() };
