@@ -2385,3 +2385,17 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   old and the r153 core stay equal for 1.5e9 instructions, and with this fix the path differs within 5e8. Seen by the speed thread.
 - Old whole-memory snapshots were moved to the portable format by building the r152 core with r153's save function (same static layout, port_core.sh) and saving again. Checked: registers and
   exception count equal at 5e7, 5e8 and 1.5e9 instructions after the move, r149 against r153.
+
+## r155 (2026-12-22): a clock chip, the chip's name, buttons on
+
+- mediaserverd crashed at every start, about once per 5e9 instructions: CoreVideo's pixel format table compares MobileGestalt's HardwarePlatform with a constant and does not expect null.
+  That answer is the root property platform-name, which iBoot fills in ("t8030"); our tree had none. Compared our tree with Apple's (DeviceTree.n104ap.im4p of the IPSW) and added what
+  programs read: platform-name, target-type, manufacturer, device_type, secure-root-prefix; /chosen board-id, firmware-version and three made-up network addresses; /buttons home-button-type = 2
+  (no home button) and opposed-power-vol-buttons.
+- The new entries moved the timing and three of eight cold boots panicked at 3.8e9 ("GFX not started?", waitForAccelerator): the old slice-size fragility (r120, r142). Two causes:
+  1. The AP switched the GPU's core on and went idle in the same slice, so its clock jumped 20 s ahead before the firmware had run. The slice now ends at power-on, as it did for a mailbox message.
+  2. The kernel waits for IORTC up to 30 s, twice, before BSD starts; IOSurface needs BSD, the GPU driver needs IOSurface, and the firmware mapper gives the GPU driver 20 s. We had no clock.
+- New: SPMI bus 0 and the power chip's clock (makeSpmi in build/devices.js, node mirrored from Apple's tree). The first program now runs at 2.5 s of guest time, not 60, and iOS knows the date:
+  the visitor's in the page, 2021-09-13 in Node so that boots repeat (RTC_NOW).
+- Cold boots to 5e9 with slices of 5e6, 6e6, 7e6 and 8e6, buttons on and off: 8 of 8 without a panic (before: 5 of 8). Test: tools/spmi_test.cjs.
+- The buttons model is on by default in Node too. Snapshots from before this have another device list and need the code they were made with.

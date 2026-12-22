@@ -1072,7 +1072,7 @@ function makeGptDisk(inner, gpt, lbaShift = 12) {
   });
 }
 
-// ---------------- GPIO controller + hardware buttons (opt-in: pack.buttonsModel.enabled) ----------------
+// ---------------- GPIO controller + hardware buttons (pack.buttonsModel.enabled) ----------------
 // Layout of Apple's GPIO block as AppleGPIOIC / Asahi apple-gpio use it: CFG(pin) at 4*pin (bit0 DATA, bits3:1 MODE:
 // 0 in, 1 out, 2 irq-high, 3 irq-low, 4 irq-up, 5 irq-down, 6 irq-any, 7 irq-off; bits18:16 interrupt GROUP); per-group
 // IRQ status words at 0x800 + 0x40*group + 4*word (bit = pin&31, write-1-to-clear). The group's AIC line is high while
@@ -1131,6 +1131,50 @@ function makeGpio(m, aic, base, size, bm, log) {
     },
   };
   return dev;
+}
+
+// ---------------- SPMI bus 0 with the power chip (PMU): the real-time clock ----------------
+// The kernel waits up to 30 s, twice, for a clock ("IORTC") before BSD starts; without one the GPU driver's own 20 s wait could run out first.
+// Request word: opcode 7:0, slave 14:8, more-commands 15 (final = 1), address 31:16. Reads are answered with a header (the request's low 16 bits,
+// a parity-good bit per byte in 23:16) and the data, writes with a header.
+// The chip's registers are plain memory except its clock; the counter holds the time since 1970, so the offset iOS adds to it is 0.
+function makeSpmi(m, aic, base, size, sm, epoch) {
+  const chip = new Map(), log = [], rsp = [], RTC = Number(sm.rtc); let req = [], bank = new Uint32Array(9), mask = new Uint32Array(9);
+  const ticks = () => (m.icount + m.idleSkip) * (m.ticksPerInsn || 1) / (m.tickDiv || 1) / 24e6;      // seconds since power-on, by the generic timer
+  let latched = 0n;
+  const rd = a => { if (a >= RTC && a < RTC + 6) { if (a === RTC) latched = BigInt(Math.floor((epoch + ticks()) * 32768)); return Number(latched >> BigInt(8 * (a - RTC)) & 0xFFn); } return chip.get(a) || 0; };
+  const line = () => { let on = 0; for (let i = 0; i < 9; i++) on |= bank[i] & mask[i]; aic.raise(sm.irq, on ? 1 : 0); };
+  const note = (...e) => { if (log.length < 2048) log.push(e); };
+  const run = () => {
+    const c = req[0], op = c & 0xFF, sl = c >>> 8 & 0x7F, addr = c >>> 16; let n = 0, w = false, ad = addr;
+    if (op < 0x10) { n = (op & 15) + 1; w = true; }                              // extended write
+    else if (op >= 0x20 && op < 0x30) n = (op & 15) + 1;                         // extended read
+    else if (op >= 0x30 && op < 0x38) { n = (op & 7) + 1; w = true; }            // extended write long
+    else if (op >= 0x38 && op < 0x40) n = (op & 7) + 1;                          // extended read long
+    else if (op >= 0x40 && op < 0x60) { n = 0; w = true; if (req.length) chip.set(op & 31, addr & 0xFF); }
+    else if (op >= 0x60 && op < 0x80) { n = 1; ad = op & 31; }
+    if (w && req.length < 1 + Math.ceil(n / 4)) return;                          // its data words follow
+    if (w) for (let i = 0; i < n; i++) chip.set(ad + i, req[1 + (i >> 2)] >>> (8 * (i & 3)) & 0xFF);
+    note(w ? 'w' : 'r', sl, op.toString(16), addr.toString(16), w ? req.slice(1).map(x => (x >>> 0).toString(16)).join(',') : '');
+    const here = sl === sm.slave;
+    rsp.push(((c & 0xFFFF) | (here ? (w ? 1 : (1 << n) - 1) << 16 : 0)) >>> 0);
+    if (!w) for (let i = 0; i < n; i += 4) { let v = 0; for (let k = 0; k < 4 && i + k < n; k++) v |= (here ? rd(ad + i + k) : 0) << (8 * k); rsp.push(v >>> 0); }
+    req = []; bank[sm.rspInt >> 5] |= 1 << (sm.rspInt & 31); line();                // one event per answer, latched until acknowledged
+  };
+  return { name: 'spmi0#0', base, size, log, chip, unknown: new Set(),
+    read(off) { const o = Number(off);
+      if (o === 0) return BigInt((rsp.length ? 0 : 1 << 24) | (req.length ? 0 : 1 << 8) | Math.min(rsp.length, 255) << 16 >>> 0);
+      if (o === 8) { const v = rsp.length ? rsp.shift() : 0; line(); return BigInt(v); }
+      if (o >= 0x20 && o < 0x44) return BigInt(mask[(o - 0x20) >> 2]);
+      if (o >= 0x60 && o < 0x84) return BigInt(bank[(o - 0x60) >> 2]);
+      this.unknown.add('r' + o.toString(16)); return 0n; },
+    write(off, val) { const o = Number(off), v = Number(BigInt.asUintN(32, BigInt(val)));
+      if (o === 4) { req.push(v); run(); }
+      else if (o >= 0x20 && o < 0x44) { mask[(o - 0x20) >> 2] = v; line(); }
+      else if (o >= 0x60 && o < 0x84) { bank[(o - 0x60) >> 2] &= ~v; line(); }  // write 1 to clear
+      else this.unknown.add('w' + o.toString(16) + '=' + v.toString(16)); },
+    snapshot: () => ({ chip: [...chip], rsp: rsp.slice(), req: req.slice(), bank: bank.slice(), mask: mask.slice(), latched, epoch }),
+    restore: s => { chip.clear(); for (const [k, v] of s.chip) chip.set(k, v); rsp.length = 0; rsp.push(...s.rsp); req = s.req.slice(); bank = Uint32Array.from(s.bank); mask = Uint32Array.from(s.mask); latched = s.latched; epoch = s.epoch; } };
 }
 
 function nodeRegs(pack, name, armIoBase) {
@@ -1244,6 +1288,11 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const r = nodeRegs(pack, 'aes', armIoBase);
     if (r) { out.aes = makeAes(out.aic, r[0][0], r[0][1], pack.aesModel.irq, resets['aes#0']); m.addDevice(out.aes); claimed.add('aes#0'); }
   }
+  if (pack.spmiModel && out.aic) {
+    const sm = pack.spmiModel, r = nodeRegs(pack, sm.node, armIoBase), env = (typeof process !== 'undefined' && process.env) || {};
+    // The date at power-on: the visitor's clock in the page. Node boots start on a fixed day (iOS 14.8's release) so that they repeat; RTC_NOW=<unix time> changes it.
+    if (r) { out.spmi = makeSpmi(m, out.aic, r[0][0], r[0][1], sm, opts.now !== undefined ? opts.now : Number(env.RTC_NOW || 1631556000)); m.addDevice(out.spmi); claimed.add(sm.node + '#0'); }
+  }
   if (pack.nvmeModel && out.aic) {
     const nm = pack.nvmeModel, r = nodeRegs(pack, nm.node, armIoBase), w = nm.window ?? nm.regIndex;
     const imgPath = opts.image !== undefined ? opts.image : (nm.image ? require('path').join(__dirname, '..', nm.image) : null);
@@ -1347,3 +1396,4 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
 if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk, packBlocks, unpackBlocks };
 if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };
 if (typeof module !== 'undefined') module.exports.__sepOS = sepOS;
+if (typeof module !== 'undefined') module.exports.__makeSpmi = makeSpmi;

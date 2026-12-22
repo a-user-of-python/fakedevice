@@ -169,6 +169,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     lastPcs(n) { const k = Math.min(n === undefined ? 64 : n, 64), out = []; for (let i = 0; i < k; i++) { const v = BigInt.asUintN(64, e.krnl_pc_ring(i)); if (v) out.push(v); } return out.reverse(); },   // run-loop dispatch PCs: block entries + single steps
     caps: { lastPcs: true, lastPcsGranularity: 'dispatch (block entry or single step)', snapshot: true, excTrace: false, execTrace: false },
     get ticksPerInsn() { return Number(st(11)); },
+    get tickDiv() { return Number(st(16)); },
     setTicksPerInsn(n) { e.krnl_set_state(11, BigInt(n)); },
     setTickDiv(n) { e.krnl_set_state(16, BigInt(n)); },
     setIdlePc(v) { if (v === null || v === undefined) e.krnl_set_idle_pc(0n, 0); else e.krnl_set_idle_pc(i64(v), 1); },

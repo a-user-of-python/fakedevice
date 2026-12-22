@@ -129,7 +129,9 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   asc.cpuControl = () => g.cpuControl | (g.running ? 0x10n : 0n);
   asc.onCpuControl = (val) => {
     g.cpuControl = val & ~0x10n;
-    if ((val & 0x10n) && !g.running) start(); else if (!(val & 0x10n) && g.running) { g.running = false; g.status = 'halted-by-ap'; }
+    // End the AP slice at power-on, as for a mailbox message: otherwise the AP can go idle in the same slice and jump over the 20 s it gives the
+    // firmware to say hello, before the firmware has run at all ("GFX not started?", waitForAccelerator; whether it did depended on the slice size).
+    if ((val & 0x10n) && !g.running) { start(); if (m.hostStop) m.hostStop(); } else if (!(val & 0x10n) && g.running) { g.running = false; g.status = 'halted-by-ap'; }
   };
   function start() {
     m.resetCoproc();
@@ -180,7 +182,14 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   // Time slicing: wrap run() (outermost, after attachDevices' tick wrapper).
   const apRun = m.run.bind(m), BURST = Number(cfg.burst || 5e6), IDLE_CAP = Number(cfg.idleCap || 5e7);
   m.run = max => {
-    if (!g.running) return apRun(max);
+    if (!g.running) {
+      let st = apRun(max);
+      if (g.running) {                                                 // just powered on: it runs until it idles, then the AP goes on
+        if (m.__hostStopped) { m.__hostStopped = false; m.resume(); st = m.status; }
+        for (let burst = 0; g.running && g.status === 'ready' && burst < BURST; burst += 100000) g.step(100000);
+      }
+      return st;
+    }
     // A busy GPU core runs ahead until it idles (WFI) or a burst cap, before the AP slice: the AP's WFI/idle-loop skip
     // jumps guest time to its next timer deadline in one instruction, so a core paced only by AP instructions starved
     // while the AP slept on a firmware deadline (r93: RTBuddy's 20 s HELLO wait expired before the HELLO was sent).

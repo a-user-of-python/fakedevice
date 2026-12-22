@@ -170,9 +170,9 @@ Node + wasm core only; skipped cleanly when `firmware` is absent (the website ne
 The core starts at the LC_UNIXTHREAD pc's physical address, EL1, MMU off, DAIF masked, when the AP writes RUN (bit 4)
 to gfx-asc CPU_CONTROL (+0x44). Its MMIO goes to its own device map (`m.coproc.devices`, empty: every access is logged).
 
-## buttonsModel (opt-in hardware buttons)
+## buttonsModel (hardware buttons)
 
-`buttonsModel.enabled` (default `false`) adds the root ADT node `buttons` (phandle `0xf2`, the target of smc-pmu's
+`buttonsModel.enabled` (default `true` since r155; BUTTONS=0 in Node, ?buttons=0 in the page) adds the root ADT node `buttons` (phandle `0xf2`, the target of smc-pmu's
 `function-pmu_button`) that the kernel's `AppleM68Buttons` matches by name, and replaces the logged `gpio` window with a
 GPIO model (`makeGpio` in `devices.js`): CFG at `4*pin` (bit0 DATA, bits 3:1 MODE, bits 18:16 group), per-group IRQ status
 at `0x800 + 0x40*group + 4*word` (write 1 to clear), group IRQ = `gpioIrqs[group]`. `buttons[]` lists `{name, pin}`;
@@ -186,3 +186,9 @@ as pressed and re-arms it. Not modelled: SMC-PMU delivery of Power on silicon (`
 SMC op-0x18 notification reaches AppleSMC's message handler; the AppleSMCPMU HID callout was not confirmed), and any
 consumer above the kernel (SpringBoard/backboardd do not run yet). Caveat: with `GFX_MBOX=1` (GPU coprocessor) the extra
 driver start shifts timing and the existing 20 s `AGXArmFirmwareMapper::waitForAccelerator` timeout fires at ~1.47e9.
+
+## spmiModel (power chip's bus and clock)
+
+`spmiModel` drives the mirrored node `spmi0` (from Apple's N104 device tree) as an SPMI controller with the PMU at slave 15: `irq` is the bus's AIC
+line, `rspInt` the controller's own event for a waiting answer, `rtc` the address of the 48-bit, 32768 Hz clock counter. All other PMU registers are
+plain memory, zero at power-on. The clock starts at `opts.now` (the page passes the visitor's clock) or, in Node, 2021-09-13 (`RTC_NOW=<unix time>`).
