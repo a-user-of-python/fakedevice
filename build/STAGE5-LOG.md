@@ -2415,3 +2415,13 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - How to find such a thing: read pv_head_table for the page (x21 + 1480 at the panic), follow the entry to the PTE that maps it, then look at the whole range that table maps.
 - The page loads translator-pack-iphone11.json in place of the pack inside boot.js, and that file was old: no r146 maxvnodes and no r147 clock rate (tickDiv 16, now 64), so boots on the site
   ran with a guest clock 4 times too fast for the instruction rate. build_site.mjs now writes both JSON files from boot.js.
+
+## r158 (2026-12-22): unchanged screen tiles keep their pixels: a progress-bar frame costs 0.2 s instead of 0.84 s
+
+- With the faster core, about half the time of a cold boot went into drawing the progress bar: bursts of some 36 frames, 26M instructions apart, about 500 frames by 1.8e11.
+  Each frame ran the clear/load, triangle and end-of-tile programs for all 1.48M pixels, though only the bar changes.
+- A tile (32x32) follows from its programs, uniforms, textures, samplers and triangles, and from the tile's old pixels where the frame starts by loading them. agx_job.js hashes these; the
+  same key as the last time gives the bytes that were stored then. Everything is still drawn by the job's own programs the first time, and after any change.
+- Not reused: a tile whose programs load or store GPU memory, or sample the target outside the tile. The tile's counters are added as if it had run, because the GPU's timing uses them.
+- The page's read-back (gpu_present.js) uses a table per format: 38 ms instead of 156 ms a frame, same bytes.
+- Checked: tools/frame_check.cjs from 1.40e11 to 1.418e11, with and without (GFX_TILECACHE=0): 24 frames and the final state (registers, RAM) are identical; 32,706 of 34,944 tiles reused.
