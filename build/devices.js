@@ -1614,7 +1614,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
           // CPU idle (WFI) with nothing scheduled to wake it: refresh the display on wall-clock so
           // its vsync IRQ wakes the CPU and rendering continues. Bounded per call so the host loop
           // yields; the outer run loop re-enters and keeps the panel refreshing.
-          if (st === 'wfi' && out.dispVsync && idleKicks < (m.__idleKickCap ?? 256)) { idleKicks++; out.dispVsync.idleRefresh(); m.resume(); continue; }
+          if (st === 'wfi' && out.dispVsync && idleKicks < (m.__idleKickCap ?? 256) && (m.__idleRefreshMax === undefined || (m.__idleRefreshCount = (m.__idleRefreshCount || 0)) < m.__idleRefreshMax)) { idleKicks++; m.__idleRefreshCount = (m.__idleRefreshCount || 0) + 1; out.dispVsync.idleRefresh(); m.resume(); continue; }
           break;
         }
       }
