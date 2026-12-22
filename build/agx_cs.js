@@ -3,8 +3,8 @@
 //   record +0x00 u32 3 (job type), +0x08 u32 GPU context, +0x70 u64 control stream, +0x80 u64 USC base (shader heap), +0x220 u64 end of the stream
 // The stream is a list of CDM words as in Mesa's build/agx/cmdbuf.xml; the G12 job read here (VideoToolbox's YCbCr to BGRA kernel, which SpringBoard's
 // wallpaper goes through) fits it without a change: launch = {word 0, pipeline, global size x y z in threads, threadgroup size x y z}, then a barrier and the end.
-// Kernels run group by group, 32 threads at a time, and launches one after another, so barriers in the stream have nothing to wait for. Threadgroup memory and
-// indirect launches are not modelled: they throw, and the job is then reported as failed and never as done.
+// Kernels run group by group, 32 threads at a time, and launches one after another, so barriers in the stream have nothing to wait for. Inside a threadgroup
+// (r165) every SIMD group runs up to the next `barrier` instruction before any goes on, and all of them share its 64 KB of threadgroup memory. Indirect launches are not modelled: they throw, and the job is then reported as failed and never as done.
 const { SimdGroup } = require('./agx_usc.js');
 const { parsePipeline, loadUniforms, samplerFor, tileAccess, storeTexel } = require('./agx_job.js');
 const { G12Surface } = require('./agx_tex.js');
@@ -64,7 +64,7 @@ function runComputeJob({ mem, record, log = () => {} }) {
       for (let y = 0; y < h && y0 + y < S.h; y++) for (let x = 0; x < w && x0 + x < S.w; x++) { storeTexel(S, I.mods.format, tb, (y * T + x) * TB + off, x0 + x, y0 + y); stats.imageWrites++; }
     };
     for (let z0 = 0; z0 < gz; z0 += lz) for (let y0 = 0; y0 < gy; y0 += ly) for (let x0 = 0; x0 < gx; x0 += lx) {
-      const nx = Math.min(lx, gx - x0), ny = Math.min(ly, gy - y0), nz = Math.min(lz, gz - z0), total = nx * ny * nz; if (tb) tb.fill(0);   // the last groups of a grid can be smaller
+      const nx = Math.min(lx, gx - x0), ny = Math.min(ly, gy - y0), nz = Math.min(lz, gz - z0), total = nx * ny * nz, local = new Uint8Array(65536); let waiting = []; if (tb) tb.fill(0);   // the last groups of a grid can be smaller
       for (let s = 0; s < total; s += 32) {
         const n = Math.min(32, total - s), px = l => (s + l) % nx, py = l => Math.floor((s + l) / nx) % ny, pz = l => Math.floor((s + l) / (nx * ny));
         const sr = (name, l) => {
@@ -78,9 +78,10 @@ function runComputeJob({ mem, record, log = () => {} }) {
           }
           throw new Error('system register ' + name + ' not modelled for compute');
         };
-        const g = new SimdGroup({ code, mem, uniforms: uni.slice(), lanesActive: n >= 32 ? 0xffffffff : (1 << n) - 1, sr, sample: sampler.lane, groupHooks: { sample: sampler.group }, imageWrite, tile: tileMem, block: blockStore });
-        if (g.run(1e6) !== 'stop') throw new Error('kernel did not end'); g.release(); stats.groups++; stats.threads += n;
+        const g = new SimdGroup({ code, mem, uniforms: uni.slice(), lanesActive: n >= 32 ? 0xffffffff : (1 << n) - 1, sr, sample: sampler.lane, groupHooks: { sample: sampler.group }, imageWrite, tile: tileMem, block: blockStore, local });
+        waiting.push(g); stats.groups++; stats.threads += n;
       }
+      while (waiting.length) waiting = waiting.filter(g => { const r = g.run(1e6); if (r === 'steps') throw new Error('kernel did not end'); if (r === 'stop') g.release(); return r === 'barrier'; });
     }
     stats.launches++;
   }

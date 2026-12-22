@@ -2487,3 +2487,12 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Needs a boot from power-on: the command goes out once, early.
 - Scout boot, past the icons: SpringBoard reaches the end of applicationDidFinishLaunching at 4.92e11, goes into setup mode (SBSetupManager, SBDashBoardSetupViewController), and asks CommCenter for the SIM's language.
   So the first screen of an erased phone will be the setup lock screen, not the home screen.
+## r165 (2026-12-22): threadgroup memory, mip levels, and a misread conversion
+
+- First job refused in the clean first boot: a compute job at 2.46e11 (2304 threads in groups of 128) that blurs a 144x108 picture and fills its six smaller mip levels. It needed four things:
+- Threadgroup memory: `lload` / `lstore`, address = base (bytes) + index * unit; bits 40..46 are the unit in components (not named in agx/AGX2.xml; read from this kernel, which reads the same pixels in two ways).
+- `barrier` in a threadgroup: every SIMD group runs up to it before any goes on.
+- Mip levels: texture word 0 bits 55..58 (first) and 59..62 (last), PBE word 1 bits 36..39 (level) and 40..43 (levels - 1). Places in memory as Mesa's ail_initialize_gpu_tiled. Until now every level was read and written
+  at level 0. A picture with several levels is sampled with the instruction's level, or an automatic one taken from the step to the next pixel to the side only (our lanes are a row of pixels; hardware uses 2x2 quads).
+- Conversion mode 5 with rounding to nearest even is s16_to_f on A13, where Mesa and applegpu call mode 5 f_to_s16. Every texture coordinate of the kernel was 0 before.
+- Check: the real job on a test picture against a separately written 7x7 box filter: 20,648 values, largest difference 0.71 of 1/255. Tests: tools/agx_cs_test.cjs.

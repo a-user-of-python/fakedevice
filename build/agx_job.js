@@ -112,6 +112,15 @@ function samplerFor(mem, p) {
   for (const t of p.samplers) for (let k = 0; k < t.count; k++) smp[t.start + k] = u64(mem, t.addr + BigInt(8 * k));
   const cache = new Map();
   const surf = i => { if (!cache.has(i)) { if (tex[i] === undefined) throw new Error('texture ' + i + ' not bound'); cache.set(i, new G12Surface(mem, tex[i], 'tex')); } return cache.get(i); };
+  // Level of detail of one lane: the instruction's own (lod_min in AGX2.xml: an explicit level), or the automatic one from how far the coordinates move to the next pixel. Lanes are a row of pixels here, so the
+  // step down is not known and is taken to be as long as the step across; right for pictures scaled the same both ways.
+  const lodOf = (G, l, I, S, sw) => {
+    const coord = I.srcs[3], lod = I.srcs[4], type = I.mods.lod_type;
+    if (type === 'lod_min') return G.readF(l, lod);
+    if (type !== 'auto_lod') throw new Error('level of detail ' + type + ' not modelled');
+    const m = l ^ 1; if (!(G.live >>> m & 1)) return 0; const c = (n, k) => G.readF(n, { kind: coord.kind, value: coord.value + k * (coord.size32 ? 2 : 1), size32: coord.size32 }), px = sw >> 38n & 1n;
+    const du = (c(m, 0) - c(l, 0)) * (px ? 1 : S.w), dv = (c(m, 1) - c(l, 1)) * (px ? 1 : S.h); return Math.log2(Math.hypot(du, dv));
+  };
   const lane = (G, l, I) => {
     const [, ts, ss, coord, lod] = I.srcs, D = I.dests[0];
     if (I.mods.dim !== '2d') throw new Error('texture dim ' + I.mods.dim + ' not modelled');
@@ -122,20 +131,29 @@ function samplerFor(mem, p) {
       const c = G.regs[l], v0 = coord.value; if (coord.kind !== 'reg') throw new Error('smpi coordinates from ' + coord.kind + ' not modelled');
       if (coord.size32) { u = (c[v0] | c[v0 + 1] << 16) >>> 0; v = (c[v0 + 2] | c[v0 + 3] << 16) >>> 0; } else { u = c[v0]; v = c[v0 + 1]; }
     } else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
+    if (S.levels > 1) {                                      // several mip levels (r165)
+      if (S.fmt.uint) throw new Error('integer texture with mip levels not modelled');
+      let c; if (I.name === 'smpi') { const T = S.level(lod.kind === 'none' || lod.kind === undefined ? 0 : Number(G.read(l, lod, 16))); c = T.read(Math.min(T.w - 1, u), Math.min(T.h - 1, v)); }
+      else c = S.sampleLod(sw, u, v, lodOf(G, l, I, S, sw));
+      put(G, l, I, c); return;
+    }
     if (S.fmt.uint) {                                        // integers come back as they are
       const t = I.name === 'smpi' ? S.readUint(Math.min(S.w - 1, u), Math.min(S.h - 1, v)) : S.sampleUint(sw, u, v), r = G.regs[l], mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw'; let k = 0;
       for (const ch of mask) { const w = t['xyzw'.indexOf(ch)]; if (D.size32) { r[D.value + 2 * k] = w; r[D.value + 2 * k + 1] = w >>> 16; } else r[D.value + k] = w; k++; }
       return;
     }
     const c = I.name === 'smpi' ? S.read(Math.max(0, Math.min(S.w - 1, u)), Math.max(0, Math.min(S.h - 1, v))) : S.sample(sw, u, v);
-    const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
+    put(G, l, I, c);
+  };
+  const put = (G, l, I, c) => {
+    const D = I.dests[0], mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
     let k = 0; for (const ch of mask) { const val = c['xyzw'.indexOf(ch)]; G.writeF(l, { kind: 'reg', value: D.value + k * (d32 ? 2 : 1), size32: d32 }, val); k++; }
   };
 // all active lanes at once (32-bit or half register coordinates); anything else goes through the per-lane version above
   const fast = new Map(), out = new Float64Array(4);
   const group = (G, I) => {
     const [, ts, ss, coord] = I.srcs, D = I.dests[0];
-    if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg' || surf(ts.value).fmt.uint) { G.forLanes(l => lane(G, l, I)); return; }
+    if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg' || surf(ts.value).fmt.uint || surf(ts.value).levels > 1) { G.forLanes(l => lane(G, l, I)); return; }
     const key = ts.value * 256 + ss.value; let f = fast.get(key);
     if (!f) { f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
     const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32, F = G.file, em = G.execMask, c = coord.value, c32 = coord.size32;
@@ -202,6 +220,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const eotUni = new Uint16Array(512); loadUniforms(mem, eot, eotUni);
   const textures = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => parseTexture(mem, t.addr + BigInt(24 * k))));
   const surfaces = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => { try { return new G12Surface(mem, t.addr + BigInt(24 * k), 'pbe'); } catch (e) { log('render target: ' + e.message); return null; } }));
+  surfaces.forEach((S, i) => { if (S && S.first) Object.assign(textures[i], { width: S.w, height: S.h, addr: S.addr }); });   // drawing into a smaller mip level (r165)
   for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)}, words ${t.words.map(x => x.toString(16)).join(' ')})`);
 
   // reuse: the tiles of the last job with a target of this shape (null: this job is drawn without the cache)
@@ -218,7 +237,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   // everything a program can sample through a pipeline: descriptors, samplers and the texels themselves
   const hashSampled = ({ tex, smp, surf }, h) => {
     tex.forEach((va, i) => {
-      const S = surf(i); h.word(i);
+      const S = surf(i); h.word(i); if (S.levels > 1) { reuse = null; return; }   // its other levels are not part of the key
       if (!S.luma && S.addr === target.addr && S.w === target.w && S.h === target.h && S.layout === target.layout && S.key === target.key) {
         // the target itself: its address does not matter, only the tile's old pixels do (added per tile)
         h.text('own' + S.swz.join('')); loadsOwn = true;

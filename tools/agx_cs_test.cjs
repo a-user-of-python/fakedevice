@@ -58,6 +58,25 @@ ok('ASTC 4x4: void extent, a two-colour block, reserved modes; y is the lowest b
   assert.equal(partition(5, 0, 0, 1, true), 0);
   const S = at(0xffe3ffb440c12n, 0x400000054003a000n, 0n, 'tex'); assert.deepEqual([S.key, S.w, S.h, S.tw, S.th, S.tilesX], ['30:0', 2048, 2048, 32, 32, 16]); assert.deepEqual([[0, 1], [1, 0], [0, 2], [32, 0], [0, 32]].map(([x, y]) => S.blockOffset(x, y) / 16), [1, 2, 4, 1024, 16384]);
 });
+ok('threadgroup memory: two SIMD groups swap values across a barrier (r165)', () => {
+  // lstore i16 x4 r26l.. -> u6l + 8 * r10l; barrier; lload i16 x4 r26l.. <- u6l + 8 * r26l; stop. The second group's slots are only filled if the barrier waits for it.
+  const code = Uint8Array.from(Buffer.from('29684c41f184' + '6800' + '69684c41f384' + '0801' + '00'.repeat(16), 'hex')), local = new Uint8Array(65536), uni = new Uint16Array(512); uni[12] = 16;
+  const G = [0, 1].map(() => new SimdGroup({ code, mem, uniforms: uni, local }));
+  G.forEach((g, i) => { for (let l = 0; l < 32; l++) { const t = i * 32 + l; g.regs[l][20] = t; for (let k = 0; k < 4; k++) g.regs[l][52 + k] = k ? 1000 * k + t : 63 - t; } });
+  assert.deepEqual(G.map(g => g.run(10)), ['barrier', 'barrier']); assert.deepEqual(G.map(g => g.run(10)), ['stop', 'stop']);
+  for (let t = 0; t < 64; t++) assert.deepEqual([...G[t >> 5].regs[t & 31].subarray(52, 56)], [t, 1063 - t, 2063 - t, 3063 - t]);
+  assert.equal(new SimdGroup({ code: code.subarray(6), mem }).exec({ name: 'barrier', dests: [], srcs: [], mods: {}, imms: {}, len: 2 }), undefined, 'no threadgroup memory: nothing to wait for');
+  const I = require('../build/agx_isa.js').decode, d = h => I(Buffer.from(h + '00'.repeat(10), 'hex'), 0).name; assert.deepEqual([d('be8905240c00'), d('be8908402c00')], ['s16_to_f', 'f_to_u32'], 'rounding tells the direction');
+});
+ok('mip levels: descriptors of the blur that fills them, places in memory, reading between levels (r165)', () => {
+  const T = at(0x8880d6047b440512n, 0x400000054048e000n, 0n, 'tex'), P = at(0x80d6047f20512n, 0x1000062150123800n, 0n, 'pbe');
+  assert.deepEqual([T.first, T.levels, T.w, T.h, T.addr], [1, 1, 72, 54, 0x1501250000n]); assert.deepEqual([P.first, P.w, P.h, P.addr], [2, 36, 27, 0x1501258000n]);
+  const all = at(0x8880d6047b440512n & ~(0xffn << 55n) | 6n << 59n, 0x400000054048e000n, 0n, 'tex'); assert.deepEqual([all.levels, all.w], [7, 144]);
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => { const L = all.level(n); return [L.w, L.h, Number(L.addr - all.addr)]; }), [[72, 54, 0x18000], [36, 27, 0x20000], [18, 13, 0x22000], [9, 6, 0x22800], [4, 3, 0x22a00], [2, 1, 0x22a80]]);
+  assert.equal(all.level(9).w, 2, 'beyond the last level');
+  all.level = n => ({ sample: () => [n, 0, 0, 1] }); const s = (mip, lod, hi = 1023n) => all.sampleLod(hi << 10n | BigInt(mip) << 27n, 0, 0, lod)[0];
+  assert.deepEqual([s(0, 3), s(1, 2.6), s(2, 2.25), s(2, -4), s(2, 5, 64n)], [0, 3, 2.25, 0, 1]);
+});
 ok('scratch: u8norm x4 stored, read back as one i32, separate per lane', () => {   // two instructions of the kind the kernel uses, then the G12 stop word
   const code = Uint8Array.from('4512001500c0f000' .match(/../g).concat('0549001500c01200'.match(/../g), ['08', '01']), h => parseInt(h, 16)), g = new SimdGroup({ code, mem, lanesActive: 3 });
   for (let l = 0; l < 2; l++) for (let k = 0; k < 4; k++) g.regs[l][4 + k] = fToHalf(l ? 1 : k / 3); g.run(10);

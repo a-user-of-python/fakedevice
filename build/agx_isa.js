@@ -141,6 +141,9 @@ function decode(buf, off = 0) {
       out.imms[im.name] = Number(v);
     }
     for (const m of I.mods) { const v = Number(m.bits.extract(x)); out.mods[m.name] = (isa().enums[m.kind] && isa().enums[m.kind][v]) || v; }
+    // r165: modes 4 and 5 are f_to_u16 / f_to_s16 in Mesa and applegpu (no reference case has them). A13 kernels use mode 5 with rounding to nearest even on integers made from thread numbers and take the
+    // 32-bit result as a texture coordinate, so with that rounding it is the conversion to float; every float to integer conversion seen rounds toward zero.
+    if (out.mods.round === 'rte' && (out.name === 'f_to_s16' || out.name === 'f_to_u16')) out.name = out.display = out.name === 'f_to_s16' ? 's16_to_f' : 'u16_to_f';
     return out;
   }
   return null;

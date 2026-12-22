@@ -37,8 +37,8 @@ const jit = makeJit({ HALF, fToHalf, minifloat });
 const sinFold = a => a < 1 ? a : a < 3 ? 2 - a : a - 4;
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
-  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, lanesActive = 0xffffffff }) {
-    this.imageWrite = imageWrite; this.scratch = null;
+  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, local = null, lanesActive = 0xffffffff }) {
+    this.imageWrite = imageWrite; this.scratch = null; this.local = local;
     this.sample = sample; this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
     // groupHooks (optional): { iter, sample, tile } taking (G, I), which do an I/O instruction for all active lanes at once.
     this.hooks = groupHooks;
@@ -102,7 +102,7 @@ class SimdGroup {
       if (I.fast !== null) { I.fast(this.file, this.uni, this.execMask, this); this.pc += I.len; continue; }
       const next = this.pc + I.len;
       const r = this.exec(I);
-      if (r === 'stop') return 'stop';
+      if (r === 'stop' || r === 'barrier') return r;
       this.pc = typeof r === 'number' ? r : next;
     }
     return 'steps';
@@ -210,7 +210,8 @@ class SimdGroup {
         return;
       }
       case 'call': case 'jmp_incomplete': throw new AgxUnimplemented(n);
-      case 'wait': case 'barrier': case 'memory_barrier': case 'memory_barrier_2': case 'memory_barrier_3': case 'device_barrier_1': case 'device_barrier_2':
+      case 'barrier': if (this.local) { this.pc += I.len; return 'barrier'; } return;   // threadgroup barrier: the caller runs the other SIMD groups up to it first (r165)
+      case 'wait': case 'memory_barrier': case 'memory_barrier_2': case 'memory_barrier_3': case 'device_barrier_1': case 'device_barrier_2':
       case 'image_barrier_1': case 'image_barrier_2': case 'image_barrier_3': case 'image_barrier_4': case 'flush_memory_to_texture':
       case 'unknown_barrier_1': case 'unknown_barrier_2': case 'pixwait': case 'pixrel': case 'no_var':
         return;                                         // single group, in-order memory: nothing to wait for
@@ -243,6 +244,23 @@ class SimdGroup {
             if (n === 'load') { let v = this.mem.read(a, esz); if (fmt === 'u8norm') v = BigInt(fToHalf(Number(v) / 255)); this.write(l, r, v); }
             else { let v = this.read(l, r, 32); if (fmt === 'u8norm') v = BigInt(Math.round(Math.min(1, Math.max(0, halfToF(Number(v)))) * 255)); this.mem.write(a, esz, v & ((1n << BigInt(8 * esz)) - 1n)); }
           });
+        }); return;
+      }
+      // ---- threadgroup memory (r165) ----
+      // base (bytes) + index * unit. Bits 40..46 hold the unit in components, which build/agx/AGX2.xml does not name. Read from the framework's 7-tap blur kernel (first boot, 2.46e11), which reads
+      // two half4 at once in both ways: i32 x4 with unit 2 at base u6 and pixel index i (8 bytes a pixel), and i32 x4 with unit 4 at base u6 + 8i and index 1 (pixels i+2 and i+3).
+      case 'lload': case 'lstore': {
+        const M8 = this.local; if (!M8) throw new AgxUnimplemented(n + ' without threadgroup memory');
+        const fmt = M.format, esz = { i8: 1, i16: 2, i32: 4 }[fmt]; if (!esz) throw new AgxUnimplemented(n + ' format ' + fmt);
+        const ld = n === 'lload', reg = ld ? D : S[0], base = S[ld ? 0 : 1], idx = S[ld ? 1 : 2], comps = [...M.mask].map(c => 'xyzw'.indexOf(c)), rsz = esz === 4 ? 2 : 1, unit = (this.code[this.pc + 5] & 0x7f) * esz;
+        if (!unit) throw new AgxUnimplemented(n + ' index unit 0');
+        this.forLanes(l => {
+          const F = this.regs[l], at = Number(this.read(l, base, 16)) + Number(BigInt.asIntN(16, this.read(l, idx, 16))) * unit;
+          for (let k = 0; k < comps.length; k++) {
+            const o = at + comps[k] * esz, r = reg.value + k * rsz; if (o < 0 || o + esz > M8.length) throw new AgxUnimplemented('threadgroup memory offset ' + o);
+            if (ld) { let v = 0; for (let b = esz - 1; b >= 0; b--) v = (v << 8 | M8[o + b]) >>> 0; F[r] = v; if (rsz === 2) F[r + 1] = v >>> 16; }
+            else { const v = rsz === 2 ? (F[r] | F[r + 1] << 16) >>> 0 : F[r]; for (let b = 0; b < esz; b++) M8[o + b] = v >>> (8 * b); }
+          }
         }); return;
       }
       // ---- fragment I/O hooks (supplied by the caller: S6) ----

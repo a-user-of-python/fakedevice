@@ -7417,6 +7417,9 @@ function decode(buf, off = 0) {
       out.imms[im.name] = Number(v);
     }
     for (const m of I.mods) { const v = Number(m.bits.extract(x)); out.mods[m.name] = (isa().enums[m.kind] && isa().enums[m.kind][v]) || v; }
+    // r165: modes 4 and 5 are f_to_u16 / f_to_s16 in Mesa and applegpu (no reference case has them). A13 kernels use mode 5 with rounding to nearest even on integers made from thread numbers and take the
+    // 32-bit result as a texture coordinate, so with that rounding it is the conversion to float; every float to integer conversion seen rounds toward zero.
+    if (out.mods.round === 'rte' && (out.name === 'f_to_s16' || out.name === 'f_to_u16')) out.name = out.display = out.name === 'f_to_s16' ? 's16_to_f' : 'u16_to_f';
     return out;
   }
   return null;
@@ -7638,8 +7641,8 @@ const jit = makeJit({ HALF, fToHalf, minifloat });
 const sinFold = a => a < 1 ? a : a < 3 ? 2 - a : a - 4;
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
-  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, lanesActive = 0xffffffff }) {
-    this.imageWrite = imageWrite; this.scratch = null;
+  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, local = null, lanesActive = 0xffffffff }) {
+    this.imageWrite = imageWrite; this.scratch = null; this.local = local;
     this.sample = sample; this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
     // groupHooks (optional): { iter, sample, tile } taking (G, I), which do an I/O instruction for all active lanes at once.
     this.hooks = groupHooks;
@@ -7703,7 +7706,7 @@ class SimdGroup {
       if (I.fast !== null) { I.fast(this.file, this.uni, this.execMask, this); this.pc += I.len; continue; }
       const next = this.pc + I.len;
       const r = this.exec(I);
-      if (r === 'stop') return 'stop';
+      if (r === 'stop' || r === 'barrier') return r;
       this.pc = typeof r === 'number' ? r : next;
     }
     return 'steps';
@@ -7811,7 +7814,8 @@ class SimdGroup {
         return;
       }
       case 'call': case 'jmp_incomplete': throw new AgxUnimplemented(n);
-      case 'wait': case 'barrier': case 'memory_barrier': case 'memory_barrier_2': case 'memory_barrier_3': case 'device_barrier_1': case 'device_barrier_2':
+      case 'barrier': if (this.local) { this.pc += I.len; return 'barrier'; } return;   // threadgroup barrier: the caller runs the other SIMD groups up to it first (r165)
+      case 'wait': case 'memory_barrier': case 'memory_barrier_2': case 'memory_barrier_3': case 'device_barrier_1': case 'device_barrier_2':
       case 'image_barrier_1': case 'image_barrier_2': case 'image_barrier_3': case 'image_barrier_4': case 'flush_memory_to_texture':
       case 'unknown_barrier_1': case 'unknown_barrier_2': case 'pixwait': case 'pixrel': case 'no_var':
         return;                                         // single group, in-order memory: nothing to wait for
@@ -7844,6 +7848,23 @@ class SimdGroup {
             if (n === 'load') { let v = this.mem.read(a, esz); if (fmt === 'u8norm') v = BigInt(fToHalf(Number(v) / 255)); this.write(l, r, v); }
             else { let v = this.read(l, r, 32); if (fmt === 'u8norm') v = BigInt(Math.round(Math.min(1, Math.max(0, halfToF(Number(v)))) * 255)); this.mem.write(a, esz, v & ((1n << BigInt(8 * esz)) - 1n)); }
           });
+        }); return;
+      }
+      // ---- threadgroup memory (r165) ----
+      // base (bytes) + index * unit. Bits 40..46 hold the unit in components, which build/agx/AGX2.xml does not name. Read from the framework's 7-tap blur kernel (first boot, 2.46e11), which reads
+      // two half4 at once in both ways: i32 x4 with unit 2 at base u6 and pixel index i (8 bytes a pixel), and i32 x4 with unit 4 at base u6 + 8i and index 1 (pixels i+2 and i+3).
+      case 'lload': case 'lstore': {
+        const M8 = this.local; if (!M8) throw new AgxUnimplemented(n + ' without threadgroup memory');
+        const fmt = M.format, esz = { i8: 1, i16: 2, i32: 4 }[fmt]; if (!esz) throw new AgxUnimplemented(n + ' format ' + fmt);
+        const ld = n === 'lload', reg = ld ? D : S[0], base = S[ld ? 0 : 1], idx = S[ld ? 1 : 2], comps = [...M.mask].map(c => 'xyzw'.indexOf(c)), rsz = esz === 4 ? 2 : 1, unit = (this.code[this.pc + 5] & 0x7f) * esz;
+        if (!unit) throw new AgxUnimplemented(n + ' index unit 0');
+        this.forLanes(l => {
+          const F = this.regs[l], at = Number(this.read(l, base, 16)) + Number(BigInt.asIntN(16, this.read(l, idx, 16))) * unit;
+          for (let k = 0; k < comps.length; k++) {
+            const o = at + comps[k] * esz, r = reg.value + k * rsz; if (o < 0 || o + esz > M8.length) throw new AgxUnimplemented('threadgroup memory offset ' + o);
+            if (ld) { let v = 0; for (let b = esz - 1; b >= 0; b--) v = (v << 8 | M8[o + b]) >>> 0; F[r] = v; if (rsz === 2) F[r + 1] = v >>> 16; }
+            else { const v = rsz === 2 ? (F[r] | F[r + 1] << 16) >>> 0 : F[r]; for (let b = 0; b < esz; b++) M8[o + b] = v >>> (8 * b); }
+          }
         }); return;
       }
       // ---- fragment I/O hooks (supplied by the caller: S6) ----
@@ -7993,6 +8014,15 @@ function samplerFor(mem, p) {
   for (const t of p.samplers) for (let k = 0; k < t.count; k++) smp[t.start + k] = u64(mem, t.addr + BigInt(8 * k));
   const cache = new Map();
   const surf = i => { if (!cache.has(i)) { if (tex[i] === undefined) throw new Error('texture ' + i + ' not bound'); cache.set(i, new G12Surface(mem, tex[i], 'tex')); } return cache.get(i); };
+  // Level of detail of one lane: the instruction's own (lod_min in AGX2.xml: an explicit level), or the automatic one from how far the coordinates move to the next pixel. Lanes are a row of pixels here, so the
+  // step down is not known and is taken to be as long as the step across; right for pictures scaled the same both ways.
+  const lodOf = (G, l, I, S, sw) => {
+    const coord = I.srcs[3], lod = I.srcs[4], type = I.mods.lod_type;
+    if (type === 'lod_min') return G.readF(l, lod);
+    if (type !== 'auto_lod') throw new Error('level of detail ' + type + ' not modelled');
+    const m = l ^ 1; if (!(G.live >>> m & 1)) return 0; const c = (n, k) => G.readF(n, { kind: coord.kind, value: coord.value + k * (coord.size32 ? 2 : 1), size32: coord.size32 }), px = sw >> 38n & 1n;
+    const du = (c(m, 0) - c(l, 0)) * (px ? 1 : S.w), dv = (c(m, 1) - c(l, 1)) * (px ? 1 : S.h); return Math.log2(Math.hypot(du, dv));
+  };
   const lane = (G, l, I) => {
     const [, ts, ss, coord, lod] = I.srcs, D = I.dests[0];
     if (I.mods.dim !== '2d') throw new Error('texture dim ' + I.mods.dim + ' not modelled');
@@ -8003,20 +8033,29 @@ function samplerFor(mem, p) {
       const c = G.regs[l], v0 = coord.value; if (coord.kind !== 'reg') throw new Error('smpi coordinates from ' + coord.kind + ' not modelled');
       if (coord.size32) { u = (c[v0] | c[v0 + 1] << 16) >>> 0; v = (c[v0 + 2] | c[v0 + 3] << 16) >>> 0; } else { u = c[v0]; v = c[v0 + 1]; }
     } else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
+    if (S.levels > 1) {                                      // several mip levels (r165)
+      if (S.fmt.uint) throw new Error('integer texture with mip levels not modelled');
+      let c; if (I.name === 'smpi') { const T = S.level(lod.kind === 'none' || lod.kind === undefined ? 0 : Number(G.read(l, lod, 16))); c = T.read(Math.min(T.w - 1, u), Math.min(T.h - 1, v)); }
+      else c = S.sampleLod(sw, u, v, lodOf(G, l, I, S, sw));
+      put(G, l, I, c); return;
+    }
     if (S.fmt.uint) {                                        // integers come back as they are
       const t = I.name === 'smpi' ? S.readUint(Math.min(S.w - 1, u), Math.min(S.h - 1, v)) : S.sampleUint(sw, u, v), r = G.regs[l], mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw'; let k = 0;
       for (const ch of mask) { const w = t['xyzw'.indexOf(ch)]; if (D.size32) { r[D.value + 2 * k] = w; r[D.value + 2 * k + 1] = w >>> 16; } else r[D.value + k] = w; k++; }
       return;
     }
     const c = I.name === 'smpi' ? S.read(Math.max(0, Math.min(S.w - 1, u)), Math.max(0, Math.min(S.h - 1, v))) : S.sample(sw, u, v);
-    const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
+    put(G, l, I, c);
+  };
+  const put = (G, l, I, c) => {
+    const D = I.dests[0], mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
     let k = 0; for (const ch of mask) { const val = c['xyzw'.indexOf(ch)]; G.writeF(l, { kind: 'reg', value: D.value + k * (d32 ? 2 : 1), size32: d32 }, val); k++; }
   };
 // all active lanes at once (32-bit or half register coordinates); anything else goes through the per-lane version above
   const fast = new Map(), out = new Float64Array(4);
   const group = (G, I) => {
     const [, ts, ss, coord] = I.srcs, D = I.dests[0];
-    if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg' || surf(ts.value).fmt.uint) { G.forLanes(l => lane(G, l, I)); return; }
+    if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg' || surf(ts.value).fmt.uint || surf(ts.value).levels > 1) { G.forLanes(l => lane(G, l, I)); return; }
     const key = ts.value * 256 + ss.value; let f = fast.get(key);
     if (!f) { f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
     const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32, F = G.file, em = G.execMask, c = coord.value, c32 = coord.size32;
@@ -8083,6 +8122,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const eotUni = new Uint16Array(512); loadUniforms(mem, eot, eotUni);
   const textures = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => parseTexture(mem, t.addr + BigInt(24 * k))));
   const surfaces = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => { try { return new G12Surface(mem, t.addr + BigInt(24 * k), 'pbe'); } catch (e) { log('render target: ' + e.message); return null; } }));
+  surfaces.forEach((S, i) => { if (S && S.first) Object.assign(textures[i], { width: S.w, height: S.h, addr: S.addr }); });   // drawing into a smaller mip level (r165)
   for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)}, words ${t.words.map(x => x.toString(16)).join(' ')})`);
 
   // reuse: the tiles of the last job with a target of this shape (null: this job is drawn without the cache)
@@ -8099,7 +8139,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   // everything a program can sample through a pipeline: descriptors, samplers and the texels themselves
   const hashSampled = ({ tex, smp, surf }, h) => {
     tex.forEach((va, i) => {
-      const S = surf(i); h.word(i);
+      const S = surf(i); h.word(i); if (S.levels > 1) { reuse = null; return; }   // its other levels are not part of the key
       if (!S.luma && S.addr === target.addr && S.w === target.w && S.h === target.h && S.layout === target.layout && S.key === target.key) {
         // the target itself: its address does not matter, only the tile's old pixels do (added per tile)
         h.text('own' + S.swz.join('')); loadsOwn = true;
@@ -8387,8 +8427,8 @@ module.exports = { runVertexJob, parseVdm };
 //   record +0x00 u32 3 (job type), +0x08 u32 GPU context, +0x70 u64 control stream, +0x80 u64 USC base (shader heap), +0x220 u64 end of the stream
 // The stream is a list of CDM words as in Mesa's build/agx/cmdbuf.xml; the G12 job read here (VideoToolbox's YCbCr to BGRA kernel, which SpringBoard's
 // wallpaper goes through) fits it without a change: launch = {word 0, pipeline, global size x y z in threads, threadgroup size x y z}, then a barrier and the end.
-// Kernels run group by group, 32 threads at a time, and launches one after another, so barriers in the stream have nothing to wait for. Threadgroup memory and
-// indirect launches are not modelled: they throw, and the job is then reported as failed and never as done.
+// Kernels run group by group, 32 threads at a time, and launches one after another, so barriers in the stream have nothing to wait for. Inside a threadgroup
+// (r165) every SIMD group runs up to the next `barrier` instruction before any goes on, and all of them share its 64 KB of threadgroup memory. Indirect launches are not modelled: they throw, and the job is then reported as failed and never as done.
 const { SimdGroup } = require('./agx_usc.js');
 const { parsePipeline, loadUniforms, samplerFor, tileAccess, storeTexel } = require('./agx_job.js');
 const { G12Surface } = require('./agx_tex.js');
@@ -8448,7 +8488,7 @@ function runComputeJob({ mem, record, log = () => {} }) {
       for (let y = 0; y < h && y0 + y < S.h; y++) for (let x = 0; x < w && x0 + x < S.w; x++) { storeTexel(S, I.mods.format, tb, (y * T + x) * TB + off, x0 + x, y0 + y); stats.imageWrites++; }
     };
     for (let z0 = 0; z0 < gz; z0 += lz) for (let y0 = 0; y0 < gy; y0 += ly) for (let x0 = 0; x0 < gx; x0 += lx) {
-      const nx = Math.min(lx, gx - x0), ny = Math.min(ly, gy - y0), nz = Math.min(lz, gz - z0), total = nx * ny * nz; if (tb) tb.fill(0);   // the last groups of a grid can be smaller
+      const nx = Math.min(lx, gx - x0), ny = Math.min(ly, gy - y0), nz = Math.min(lz, gz - z0), total = nx * ny * nz, local = new Uint8Array(65536); let waiting = []; if (tb) tb.fill(0);   // the last groups of a grid can be smaller
       for (let s = 0; s < total; s += 32) {
         const n = Math.min(32, total - s), px = l => (s + l) % nx, py = l => Math.floor((s + l) / nx) % ny, pz = l => Math.floor((s + l) / (nx * ny));
         const sr = (name, l) => {
@@ -8462,9 +8502,10 @@ function runComputeJob({ mem, record, log = () => {} }) {
           }
           throw new Error('system register ' + name + ' not modelled for compute');
         };
-        const g = new SimdGroup({ code, mem, uniforms: uni.slice(), lanesActive: n >= 32 ? 0xffffffff : (1 << n) - 1, sr, sample: sampler.lane, groupHooks: { sample: sampler.group }, imageWrite, tile: tileMem, block: blockStore });
-        if (g.run(1e6) !== 'stop') throw new Error('kernel did not end'); g.release(); stats.groups++; stats.threads += n;
+        const g = new SimdGroup({ code, mem, uniforms: uni.slice(), lanesActive: n >= 32 ? 0xffffffff : (1 << n) - 1, sr, sample: sampler.lane, groupHooks: { sample: sampler.group }, imageWrite, tile: tileMem, block: blockStore, local });
+        waiting.push(g); stats.groups++; stats.threads += n;
       }
+      while (waiting.length) waiting = waiting.filter(g => { const r = g.run(1e6); if (r === 'steps') throw new Error('kernel did not end'); if (r === 'stop') g.release(); return r === 'barrier'; });
     }
     stats.launches++;
   }
@@ -8728,7 +8769,7 @@ module.exports = { attachGpuDraw };
 "./agx_tex.js": { fn: function (module, exports) {
 'use strict';
 // AGX texture fetch for the shader interpreter's smpf/smpi hook: a 24-byte Texture descriptor (agx_genxml 'Texture')
-// plus an 8-byte Sampler; 2D level 0; layouts Linear (Stride) and Twiddled (tiles from Mesa ail_get_max_tile_size,
+// plus an 8-byte Sampler; 2D level 0 (G12Surface below knows the others); layouts Linear (Stride) and Twiddled (tiles from Mesa ail_get_max_tile_size,
 // Morton order inside a tile, tiles row-major); formats R8G8B8A8 / B8G8R8A8-swizzled unorm via the descriptor swizzle;
 // nearest or linear filtering, clamp/repeat wrap. Unverified on G12: tile size for images smaller than one tile
 // (approximated by the power-of-two size), sRGB decode, compression (rejected).
@@ -8852,10 +8893,14 @@ class G12Surface {
     this.addr = kind === 'tex' ? ((w1 >> 2n) & 0xfffffffffn) << 4n : (w1 & 0xfffffffffn) << 4n;
     this.meta = kind === 'pbe' ? (w2 & 0xfffffffffn) << 4n : null;
     this.key = this.channels.toString(16) + ':' + this.type;
+    // Mip levels (r165). Texture: first level at word 0 bits 55..58, last at 59..62 (G13 one higher, like its other fields). PBE: level at word 1 bits 36..39, number of levels - 1 at 40..43 (as G13).
+    // Read from the blur kernel of 2.46e11, whose six launches read level n and write n + 1 of one 144x108 image. A surface object is one level: w, h and addr are that level's; level(n) gives the others.
+    const tiled = (this.layout & 1) === 1, first = !tiled ? 0 : Number(kind === 'tex' ? w0 >> 55n & 15n : w1 >> 36n & 15n), last = kind === 'tex' && tiled ? Math.max(first, Number(w0 >> 59n & 15n)) : first;
+    this.first = first; this.levels = last - first + 1; this.w0 = this.w; this.h0 = this.h; this.addr0 = this.addr;
     if (kind === 'tex' && this.key === '21:0' && this.layout === 0) { this.twoPlanes(w1, w2); return; }
     this.fmt = FORMATS[this.key];
     if (!this.fmt) throw new Error(`${kind} format channels 0x${this.channels.toString(16)} type ${this.type} not modelled (descriptor 0x${va.toString(16)}: ${w0.toString(16)} ${w1.toString(16)} ${w2.toString(16)})`);
-    if (this.fmt.block) { this.blocks4(w1); return; }
+    if (this.fmt.block) { this.blocks4(w1); if (first) this.toLevel(first); return; }
     // Bit 5 set (r157: values 2 and 3 of this field): seen on images that shaders write and that have no compression data (second address 0), linear with a row length or tiled. Bit 4 alone
     // says tiled. Tiled ones without compression get Mesa's tiles (layout.c); all seen so far were written and read by the GPU only.
     const plain = this.layout === 3;
@@ -8866,6 +8911,36 @@ class G12Surface {
     this.tw = Math.min(tw, pot(this.w)); this.th = Math.min(th, pot(this.h)); this.tilesX = Math.ceil(this.w / this.tw);
     // linear: the row length, (bytes - 16) >> 4, at word 1 bits 46..62 of a texture and 44..60 of a PBE; the next bit is a flag (r163: set on a 182-pixel wide PBE whose texture says 768 bytes a row) (r152: both descriptors of one launch image say 3328 for 828 x 4)
     this.stride = this.layout === 0 ? (Number((w1 >> (kind === 'tex' ? 46n : 44n)) & 0x1ffffn) << 4) + 16 : 0;
+    this.maxTile = [tw, th]; if (first) this.toLevel(first);
+  }
+  // Make this surface level n of its image. Offsets as in Mesa's ail_initialize_gpu_tiled (src/asahi/layout/layout.c): levels follow one another, each padded to 128 bytes; full tiles as long as the
+  // level (halved without rounding) is at least a tile both ways, then power-of-two levels.
+  toLevel(n) {
+    const B = this.fmt.block || 1, bpp = this.fmt.bpp, [tw, th] = this.maxTile, up = x => Math.ceil(x / B), W = up(this.w0), H = up(this.h0), sx = Math.ceil(W / tw), sy = Math.ceil(H / th);
+    let pl = 0; for (let w = B * W, h = B * H; up(w) >= tw && up(h) >= th; pl++) { w = Math.max(1, w >> 1); h = Math.max(1, h >> 1); }
+    const small = (x, l) => B > 1 ? Math.max(1, pot(x) >> l) : l < pl ? 0 : Math.max(1, pot(Math.max(1, x >> pl)) >> (l - pl)); let off = 0;
+    for (let l = 0; l < n; l++) {
+      let el; if (l < pl) { const m = (1 << l) - 1, left = (sx & m) !== 0, bottom = (sy & m) !== 0; el = ((sx * sy >> 2 * l) + (left ? sy >> l : 0) + (bottom ? sx >> l : 0) + (left && bottom ? 1 : 0)) * tw * th; }
+      else el = small(W, l) * small(H, l);
+      off = Math.ceil((off + el * bpp) / 128) * 128;
+    }
+    this.addr = this.addr0 + BigInt(off); this.w = Math.max(1, this.w0 >> n); this.h = Math.max(1, this.h0 >> n); this.blocks = null;
+    const w = up(this.w), h = up(this.h); this.tw = Math.min(tw, pot(w)); this.th = Math.min(th, pot(h)); this.tilesX = Math.ceil(w / this.tw);
+    if (B > 1) { if (n < pl) { if (sx & ((1 << n) - 1)) this.tilesX = Math.ceil((w + 1) / this.tw); } else { this.tw = Math.min(tw, small(W, n)); this.th = Math.min(th, small(H, n)); this.tilesX = Math.ceil(w / this.tw); } }
+  }
+  // the n-th level this descriptor shows (0 = this object)
+  level(n) {
+    n = Math.max(0, Math.min(this.levels - 1, n)); if (!n) return this;
+    const L = this.levelCache || (this.levelCache = []); if (!L[n]) { const S = Object.create(Object.getPrototypeOf(this)); Object.assign(S, this, { blocks: null, levelCache: null, levels: 1 }); if (this.fmt.block) S.blocks4(this.words[1]); S.toLevel(this.first + n); L[n] = S; }
+    return L[n];
+  }
+  // sample() of an image with several levels at a level of detail. Sampler: lowest and highest LOD at bits 0..9 and 10..19 (6 bits of fraction), minify filter 25..26, mip filter 27..28 (0 none, 1 nearest, 2 linear).
+  sampleLod(samplerWord, u, v, lod) {
+    const sw = BigInt(samplerWord), mip = Number(sw >> 27n & 3n), lo = Number(sw & 1023n) / 64, hi = Number(sw >> 10n & 1023n) / 64;
+    lod = Math.max(lo, Math.min(hi, Number.isNaN(lod) ? 0 : lod)); const word = lod > 0 ? sw & ~(3n << 23n) | (sw >> 25n & 3n) << 23n : sw;
+    const at = n => { const S = this.level(n); return S.sample(word, u, v); };
+    if (mip === 0 || lod <= 0) return at(0); if (mip === 1) return at(Math.round(lod));
+    const n = Math.floor(lod), f = lod - n, a = at(n); if (!f || n + 1 >= this.levels) return a; const b = at(n + 1); return a.map((x, k) => x * (1 - f) + b[k] * f);
   }
   // Two-plane 4:2:0 video (r157, channels 0x21): Y at the first address, CbCr at half size at the second (word 2: address >> 4 in bits 0..35, row bytes / 16 - 1 from bit 36). The
   // sampler gives [Y, Cb, Cr, 1] and the swizzle orders them. Read from a 512x512 HEIC tile: 512 bytes a row in both planes, CbCr starting right behind Y's 512 rows.
@@ -8886,7 +8961,7 @@ class G12Surface {
   // this way too is not known: so far the GPU both wrote and read them here, which cannot show it.
   blocks4(w1) {
     const n = this.fmt.block, bw = Math.ceil(this.w / n), bh = Math.ceil(this.h / n); this.layout &= 1;
-    this.stride = this.layout === 0 ? (Number((w1 >> 46n) & 0x1ffffn) << 4) + 16 : 0; this.tw = Math.min(32, pot(bw)); this.th = Math.min(32, pot(bh)); this.tilesX = Math.ceil(bw / this.tw);
+    this.stride = this.layout === 0 ? (Number((w1 >> 46n) & 0x1ffffn) << 4) + 16 : 0; this.tw = Math.min(32, pot(bw)); this.th = Math.min(32, pot(bh)); this.tilesX = Math.ceil(bw / this.tw); this.maxTile = [32, 32];
     if (this.kind !== 'tex') throw new Error('a compressed image as a target');
     const cache = new Map(), swz = this.swz;
     const block = (x, y) => { const k = y * 65536 + x; let p = cache.get(k); if (!p) cache.set(k, p = decodeBlock(this.mem.bytes(this.addr + BigInt(this.blockOffset(x, y)), 16), 0, n, n)); return p; };

@@ -1,6 +1,6 @@
 'use strict';
 // AGX texture fetch for the shader interpreter's smpf/smpi hook: a 24-byte Texture descriptor (agx_genxml 'Texture')
-// plus an 8-byte Sampler; 2D level 0; layouts Linear (Stride) and Twiddled (tiles from Mesa ail_get_max_tile_size,
+// plus an 8-byte Sampler; 2D level 0 (G12Surface below knows the others); layouts Linear (Stride) and Twiddled (tiles from Mesa ail_get_max_tile_size,
 // Morton order inside a tile, tiles row-major); formats R8G8B8A8 / B8G8R8A8-swizzled unorm via the descriptor swizzle;
 // nearest or linear filtering, clamp/repeat wrap. Unverified on G12: tile size for images smaller than one tile
 // (approximated by the power-of-two size), sRGB decode, compression (rejected).
@@ -124,10 +124,14 @@ class G12Surface {
     this.addr = kind === 'tex' ? ((w1 >> 2n) & 0xfffffffffn) << 4n : (w1 & 0xfffffffffn) << 4n;
     this.meta = kind === 'pbe' ? (w2 & 0xfffffffffn) << 4n : null;
     this.key = this.channels.toString(16) + ':' + this.type;
+    // Mip levels (r165). Texture: first level at word 0 bits 55..58, last at 59..62 (G13 one higher, like its other fields). PBE: level at word 1 bits 36..39, number of levels - 1 at 40..43 (as G13).
+    // Read from the blur kernel of 2.46e11, whose six launches read level n and write n + 1 of one 144x108 image. A surface object is one level: w, h and addr are that level's; level(n) gives the others.
+    const tiled = (this.layout & 1) === 1, first = !tiled ? 0 : Number(kind === 'tex' ? w0 >> 55n & 15n : w1 >> 36n & 15n), last = kind === 'tex' && tiled ? Math.max(first, Number(w0 >> 59n & 15n)) : first;
+    this.first = first; this.levels = last - first + 1; this.w0 = this.w; this.h0 = this.h; this.addr0 = this.addr;
     if (kind === 'tex' && this.key === '21:0' && this.layout === 0) { this.twoPlanes(w1, w2); return; }
     this.fmt = FORMATS[this.key];
     if (!this.fmt) throw new Error(`${kind} format channels 0x${this.channels.toString(16)} type ${this.type} not modelled (descriptor 0x${va.toString(16)}: ${w0.toString(16)} ${w1.toString(16)} ${w2.toString(16)})`);
-    if (this.fmt.block) { this.blocks4(w1); return; }
+    if (this.fmt.block) { this.blocks4(w1); if (first) this.toLevel(first); return; }
     // Bit 5 set (r157: values 2 and 3 of this field): seen on images that shaders write and that have no compression data (second address 0), linear with a row length or tiled. Bit 4 alone
     // says tiled. Tiled ones without compression get Mesa's tiles (layout.c); all seen so far were written and read by the GPU only.
     const plain = this.layout === 3;
@@ -138,6 +142,36 @@ class G12Surface {
     this.tw = Math.min(tw, pot(this.w)); this.th = Math.min(th, pot(this.h)); this.tilesX = Math.ceil(this.w / this.tw);
     // linear: the row length, (bytes - 16) >> 4, at word 1 bits 46..62 of a texture and 44..60 of a PBE; the next bit is a flag (r163: set on a 182-pixel wide PBE whose texture says 768 bytes a row) (r152: both descriptors of one launch image say 3328 for 828 x 4)
     this.stride = this.layout === 0 ? (Number((w1 >> (kind === 'tex' ? 46n : 44n)) & 0x1ffffn) << 4) + 16 : 0;
+    this.maxTile = [tw, th]; if (first) this.toLevel(first);
+  }
+  // Make this surface level n of its image. Offsets as in Mesa's ail_initialize_gpu_tiled (src/asahi/layout/layout.c): levels follow one another, each padded to 128 bytes; full tiles as long as the
+  // level (halved without rounding) is at least a tile both ways, then power-of-two levels.
+  toLevel(n) {
+    const B = this.fmt.block || 1, bpp = this.fmt.bpp, [tw, th] = this.maxTile, up = x => Math.ceil(x / B), W = up(this.w0), H = up(this.h0), sx = Math.ceil(W / tw), sy = Math.ceil(H / th);
+    let pl = 0; for (let w = B * W, h = B * H; up(w) >= tw && up(h) >= th; pl++) { w = Math.max(1, w >> 1); h = Math.max(1, h >> 1); }
+    const small = (x, l) => B > 1 ? Math.max(1, pot(x) >> l) : l < pl ? 0 : Math.max(1, pot(Math.max(1, x >> pl)) >> (l - pl)); let off = 0;
+    for (let l = 0; l < n; l++) {
+      let el; if (l < pl) { const m = (1 << l) - 1, left = (sx & m) !== 0, bottom = (sy & m) !== 0; el = ((sx * sy >> 2 * l) + (left ? sy >> l : 0) + (bottom ? sx >> l : 0) + (left && bottom ? 1 : 0)) * tw * th; }
+      else el = small(W, l) * small(H, l);
+      off = Math.ceil((off + el * bpp) / 128) * 128;
+    }
+    this.addr = this.addr0 + BigInt(off); this.w = Math.max(1, this.w0 >> n); this.h = Math.max(1, this.h0 >> n); this.blocks = null;
+    const w = up(this.w), h = up(this.h); this.tw = Math.min(tw, pot(w)); this.th = Math.min(th, pot(h)); this.tilesX = Math.ceil(w / this.tw);
+    if (B > 1) { if (n < pl) { if (sx & ((1 << n) - 1)) this.tilesX = Math.ceil((w + 1) / this.tw); } else { this.tw = Math.min(tw, small(W, n)); this.th = Math.min(th, small(H, n)); this.tilesX = Math.ceil(w / this.tw); } }
+  }
+  // the n-th level this descriptor shows (0 = this object)
+  level(n) {
+    n = Math.max(0, Math.min(this.levels - 1, n)); if (!n) return this;
+    const L = this.levelCache || (this.levelCache = []); if (!L[n]) { const S = Object.create(Object.getPrototypeOf(this)); Object.assign(S, this, { blocks: null, levelCache: null, levels: 1 }); if (this.fmt.block) S.blocks4(this.words[1]); S.toLevel(this.first + n); L[n] = S; }
+    return L[n];
+  }
+  // sample() of an image with several levels at a level of detail. Sampler: lowest and highest LOD at bits 0..9 and 10..19 (6 bits of fraction), minify filter 25..26, mip filter 27..28 (0 none, 1 nearest, 2 linear).
+  sampleLod(samplerWord, u, v, lod) {
+    const sw = BigInt(samplerWord), mip = Number(sw >> 27n & 3n), lo = Number(sw & 1023n) / 64, hi = Number(sw >> 10n & 1023n) / 64;
+    lod = Math.max(lo, Math.min(hi, Number.isNaN(lod) ? 0 : lod)); const word = lod > 0 ? sw & ~(3n << 23n) | (sw >> 25n & 3n) << 23n : sw;
+    const at = n => { const S = this.level(n); return S.sample(word, u, v); };
+    if (mip === 0 || lod <= 0) return at(0); if (mip === 1) return at(Math.round(lod));
+    const n = Math.floor(lod), f = lod - n, a = at(n); if (!f || n + 1 >= this.levels) return a; const b = at(n + 1); return a.map((x, k) => x * (1 - f) + b[k] * f);
   }
   // Two-plane 4:2:0 video (r157, channels 0x21): Y at the first address, CbCr at half size at the second (word 2: address >> 4 in bits 0..35, row bytes / 16 - 1 from bit 36). The
   // sampler gives [Y, Cb, Cr, 1] and the swizzle orders them. Read from a 512x512 HEIC tile: 512 bytes a row in both planes, CbCr starting right behind Y's 512 rows.
@@ -158,7 +192,7 @@ class G12Surface {
   // this way too is not known: so far the GPU both wrote and read them here, which cannot show it.
   blocks4(w1) {
     const n = this.fmt.block, bw = Math.ceil(this.w / n), bh = Math.ceil(this.h / n); this.layout &= 1;
-    this.stride = this.layout === 0 ? (Number((w1 >> 46n) & 0x1ffffn) << 4) + 16 : 0; this.tw = Math.min(32, pot(bw)); this.th = Math.min(32, pot(bh)); this.tilesX = Math.ceil(bw / this.tw);
+    this.stride = this.layout === 0 ? (Number((w1 >> 46n) & 0x1ffffn) << 4) + 16 : 0; this.tw = Math.min(32, pot(bw)); this.th = Math.min(32, pot(bh)); this.tilesX = Math.ceil(bw / this.tw); this.maxTile = [32, 32];
     if (this.kind !== 'tex') throw new Error('a compressed image as a target');
     const cache = new Map(), swz = this.swz;
     const block = (x, y) => { const k = y * 65536 + x; let p = cache.get(k); if (!p) cache.set(k, p = decodeBlock(this.mem.bytes(this.addr + BigInt(this.blockOffset(x, y)), 16), 0, n, n)); return p; };
