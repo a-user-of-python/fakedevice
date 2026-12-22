@@ -1603,7 +1603,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
         const before = m.icount; st = rawRun(pend ? Math.min(left, 256) : left);
         const ran = Number(m.icount - before); left -= ran;
         if (pend) for (const d of tickers) d.tick(m.icount);
-        if (out.dispVsync) out.dispVsync.slice(Number(m.icount));
+        if (out.dispVsync) out.dispVsync.slice(Number(m.icount) + Number(m.idleSkip || 0));
         if (st !== 'ready' || ran <= 0) break;
       }
       return st;
