@@ -275,9 +275,14 @@ Network needed: `api.ipsw.me` and `updates.cdn-apple.com` (range reads only).
    `tools/udif_extract.py`.
 3. GPU firmware `runs/agx/armfw_g12p.bin` from the IPSW entry
    `Firmware/agx/armfw_g12p.im4p` (`mkdir -p runs/agx` first).
-4. `rustup target add wasm32-unknown-unknown`, then
+4. The device tree and the trust cache, which complete the translator pack
+   (`build/ipsw_fill.js`): the entries
+   `Firmware/all_flash/DeviceTree.n104ap.im4p` and
+   `Firmware/018-61920-016.dmg.trustcache` through `tools/ipsw_entry.py`,
+   then `python3 tools/place_assets.py <both files>`.
+5. `rustup target add wasm32-unknown-unknown`, then
    `(cd wasm && cargo build --release --target wasm32-unknown-unknown)`.
-5. `shell/build.sh`, then the overlays, keybag and trust cache in the exact
+6. `shell/build.sh`, then the overlays, keybag and trust cache in the exact
    order of **HANDOFF-V7 Appendix A** (SEP image first; the trust cache must
    have two entries).
 
@@ -329,8 +334,10 @@ navigation in agent sessions. Its index stays local (`.codegraph/`).
 
 See [`LICENSE`](LICENSE). The original work is all rights reserved and
 published for viewing only; the third-party material that is not
-all-rights-reserved (Mesa/Asahi MIT data, the zlib-licensed puff.c port)
+all-rights-reserved (Mesa/Asahi MIT data and code, the zlib-licensed
+puff.c port, Apple's BSD-licensed LZFSE decoder, the Rust standard library)
 is listed in `LICENSE` section 2, with full texts in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Apple's software
-(kernelcache, root filesystem, firmware) is not included here and
+(kernelcache, root filesystem, firmware, device tree, trust cache) is not
+included here: it is read from the IPSW the user downloads. It
 remains the property of Apple Inc.

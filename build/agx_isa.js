@@ -1,4 +1,7 @@
 'use strict';
+// Parts of this file (Bits, deposit, bitstring, exactOf, the element and operand handling) are rewritten in JavaScript from Mesa's
+// src/asahi/isa/isa.py and gen-disasm.py: Copyright 2016 Intel Corporation, 2016 Broadcom, 2020 Collabora, Ltd., 2025 Valve Corporation.
+// SPDX-License-Identifier for those parts: MIT (full text: THIRD-PARTY-NOTICES.md). The rest: see LICENSE.
 // AGX shader ISA decoder. Reads build/agx/AGX2.xml (Mesa src/asahi/isa, MIT, Copyright 2025 Valve Corporation) as
 // data and reimplements the meaning of Mesa's isa.py / gen-disasm.py in JS: bit ranges (negative = counted from the
 // end of the long form), exact/zero match bits written MSB-first, groups with per-ins substitutions, operand

@@ -135,10 +135,27 @@ below the kernel, takes the CTRR EXTRADATA path with a raw PA as
 `segLOWEST`, and corrupts the physmap — this was stage-5 frontier 2; the
 distinction is part of the pack contract, not an implementation detail.
 
-## `rootMirror` — root-level device-tree nodes mirrored verbatim
+## `fromIpsw` — what a boot takes from the user's IPSW
 
-Optional. A list of `{name, props: [{name, hex}], children}` nodes copied byte for byte from the real
-N104AP device tree and appended under the root, like `filesystemsMirror`. Currently `/product`
+The pack in this repository carries no Apple data. `fromIpsw` says what `ipsw_fill.js` reads from the IPSW's
+`DeviceTree.n104ap.im4p` and `018-61920-016.dmg.trustcache` (names in `files`) before a boot:
+
+- `armIo`, `root`: device-tree nodes to take, with everything below them. `{name}` alone takes the node as it is. This
+  machine's changes: `omit` (properties left out), `set` (properties with another value, hex), `add` (properties iBoot
+  would add, `{name, hex, why}`), `omitChildren`, and `children` (the same recipe for a child that changes).
+- `aicProps`, `armIoProps`: names of properties taken from `/arm-io/aic` and `/arm-io`.
+- `remapToAic`: properties in which the real interrupt controller's phandle becomes this machine's.
+- `/defaults` `pmap-io-ranges`: the real list, then our entries (`addHex` in `defaults.extraProps`).
+
+The result has the fields that boot.js and devices.js read: `armIoMirror`, `rootMirror`, `filesystemsMirror`,
+`aic.realProps`, `armIo.extraProps`, `trustCacheHex`. Never write those into the pack files (`packcheck.mjs` refuses them).
+In Node the two files are `build/devicetree-n104ap.bin` and `rootfs/trustcache-18H17.bin`, made by `tools/place_assets.py`
+and git-ignored; the page takes them from the dropped IPSW.
+
+## `rootMirror` — root-level device-tree nodes
+
+A list of `{name, props: [{name, hex}], children}` nodes appended under the root, filled in from the IPSW, like
+`filesystemsMirror`. Includes `/product`
 (IOMobileFramebuffer resolves `../../../product` from the display node and reads its display tables).
 
 ## Consumers

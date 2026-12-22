@@ -77,7 +77,7 @@ Goal from the owner: boot to a real SpringBoard UI. No faking: emulate hardware 
 - Never commit Apple binaries. `runs/` is git-ignored, including the GPU firmware `runs/agx/armfw_g12p.*`. Check `git ls-files` before committing.
 - Device-tree data is mirrored verbatim through `mkmirror.py`. Values iBoot would fill in are added as CHOSEN, each with a note. Never invent ADT data.
 - Before every run, log the hypothesis and prediction in `build/STAGE5-LOG.md` (entries rNN; the latest is r94).
-- Pack edits: keep 3 copies identical (`build/translator-pack-iphone11.json`, `docs/translator-pack-iphone11.json`, and the `BUILTIN_PACK` line 25 of `build/boot.js`), then run `cd build && node packcheck.mjs`.
+- Pack edits: never put Apple data in the pack (build/PACK.md, `fromIpsw`); keep 3 copies identical (`build/translator-pack-iphone11.json`, `docs/translator-pack-iphone11.json`, and the `BUILTIN_PACK` line 25 of `build/boot.js`), then run `cd build && node packcheck.mjs`.
 - Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_01228W8aRh2p4PmvyTS7Y4Kg`. Never put model names in commits.
 - The owner is watching usage: use sub-agents sparingly.
 

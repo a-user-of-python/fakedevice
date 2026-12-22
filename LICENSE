@@ -23,7 +23,7 @@ is licensed under the terms stated. The all-rights-reserved terms in
 section 1 do not apply to it, and nothing here restricts rights granted
 by those licenses. Full license texts are in THIRD-PARTY-NOTICES.md.
 
-a) Mesa / Asahi AGX data (MIT License)
+a) Mesa / Asahi AGX data and code (MIT License)
    - build/agx/AGX2.xml
      Copyright 2025 Valve Corporation
    - build/agx/cmdbuf.xml
@@ -32,9 +32,13 @@ a) Mesa / Asahi AGX data (MIT License)
    - build/agx/isa-cases.txt
      Copyright the Mesa/Asahi contributors
    These files are copied from the Mesa project (src/asahi/) and remain
-   under the MIT License, as marked in the files themselves. The
-   generated website (docs/index.html) embeds AGX2.xml with its MIT
-   notice intact; that embedded copy is likewise MIT-licensed.
+   under the MIT License.
+   - build/agx_isa.js and build/agx_tex.js
+     Parts of these files are rewritten in JavaScript from Mesa's
+     isa.py, gen-disasm.py and layout.c, as their headers say. Those
+     parts remain under the MIT License; the rest is original work.
+   The generated website (docs/index.html) contains AGX2.xml and both
+   JavaScript files; the same terms apply to those copies.
    See also build/agx/README.md.
 
 b) DEFLATE decoder port (zlib License)
@@ -44,14 +48,25 @@ b) DEFLATE decoder port (zlib License)
    zlib License, as stated in the file header. It is not covered by
    section 1.
 
+c) LZFSE decoder (BSD 3-Clause License)
+   - docs/index.html, the LZFSE_WASM_B64 data
+     Copyright (c) 2015-2016, Apple Inc.
+   Apple's open-source reference decoder, compiled to WebAssembly.
+
+d) Rust standard library (MIT License or Apache License 2.0)
+   - docs/index.html, parts of the KRNL_WASM_BYTES data
+     Copyright (c) The Rust Project Developers
+   Library code that the Rust compiler links into the emulator core.
+
 3. Apple software — not included, no rights granted
 ----------------------------------------------------
 
-This project runs Apple's iOS kernel and other Apple software, but no
-Apple binary is part of this repository: the kernelcache, IPSW, root
-filesystem, firmware, and extracted device tree are excluded (see
-.gitignore and kernelcache/PROVENANCE.md) and are obtained by the user
-directly from Apple. All such material remains the property of
+This project runs Apple's iOS kernel and other Apple software. Apart
+from the open-source decoder in section 2c, that software is not part of
+the current version of this repository: the kernelcache, IPSW, root
+filesystem, firmware, device tree, and trust cache are excluded (see
+.gitignore, build/ipsw_fill.js and kernelcache/PROVENANCE.md) and are
+obtained by the user directly from Apple. All such material remains the property of
 Apple Inc. Nothing in this license grants any right in Apple software,
 and the all-rights-reserved claim in section 1 does not extend to it.
 
@@ -60,8 +75,8 @@ and the all-rights-reserved claim in section 1 does not extend to it.
 
 Hardware behavior in this project was modeled with reference to public
 documentation and open-source projects, including mainline Linux
-drivers, QEMU, and the Asahi Linux / Mesa documentation. Except for the
-files listed in section 2, no code from those projects is included in
+drivers, QEMU, applegpu, and the Asahi Linux / Mesa documentation. Except for the
+material listed in section 2, no code from those projects is included in
 this repository; register layouts and other hardware facts learned from
 them are implemented in original code covered by section 1. If any
 material is ever found to be subject to a third-party license not

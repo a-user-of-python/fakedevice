@@ -41,7 +41,7 @@ console.log('page:', pagePath, '| script blocks:', scripts.length, scripts.map((
 const els = {};
 let elSeq = 0;
 const ctxStub = new Proxy({}, {
-  get(t, p) { if (typeof p === 'string') return function () {}; return undefined; },
+  get(t, p) { if (p === 'createImageData' || p === 'getImageData') return (...n) => { const [w, h] = n.slice(-2); return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }; }; if (typeof p === 'string') return function () {}; return undefined; },
   set() { return true; },
 });
 function makeEl(id) {
@@ -65,6 +65,7 @@ function makeEl(id) {
   return el;
 }
 globalThis.window = globalThis;
+if (!globalThis.location) globalThis.location = { search: '', href: 'http://localhost/', hash: '' };
 globalThis.document = {
   getElementById(id) { return els[id] || (els[id] = makeEl(id)); },
   querySelectorAll() { return []; },
@@ -98,7 +99,15 @@ const el = (id) => globalThis.document.getElementById(id);
 for (let i = 0; i < 50 && !evl('!!loadedPack'); i++) await sleep(100);
 ok(evl('!!loadedPack'), 'translator pack auto-loaded');
 ok(el('packstatus').innerHTML.includes('loaded'), 'pack status shows loaded');
-ok(el('dbgadt').innerHTML.includes('ans'), 'ADT viewer rendered from pack (contains ans node)');
+ok(evl('IpswFill.needs(loadedPack)') && !JSON.stringify(evl('loadedPack')).includes('trustCacheHex'), 'the pack on the site carries no Apple device tree or trust cache');
+/* Apple's device tree and trust cache, as IM4P files from the IPSW (tools/ipsw_entry.py; git-ignored): through the page's own file handler. */
+const platform = ['runs/dt.im4p', 'runs/tc.im4p'].map((f) => join(dirname(pagePath), '..', f));
+if (platform.every((f) => existsSync(f))) {
+  evl('currentKernel = null'); globalThis.__before = evl('startKernel(new Uint8Array(4)), machine');
+  ok(el('kstatus').innerHTML.includes('Not started') && !globalThis.__before, 'a boot without the IPSW data stops with its reason');
+  for (const f of platform) { const b = readFileSync(f); globalThis.__file = { name: f, size: b.length, slice: (x, y) => new Blob([b.subarray(x, y)]), arrayBuffer: async () => new Uint8Array(b).buffer }; await evl('handleKernelFile(__file)'); }
+  ok(!evl('IpswFill.needs(loadedPack)') && el('dbgadt').innerHTML.includes('ans'), 'pack completed from the IPSW files; ADT viewer rendered (contains ans node)');
+} else console.log('SKIP  pack completion (runs/dt.im4p and runs/tc.im4p not present)');
 
 /* ---------------- 2. self-test (fast engine default) ---------------- */
 el('selftest').click();

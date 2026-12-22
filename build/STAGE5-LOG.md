@@ -2544,3 +2544,10 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - iOS drops touches ("preventing dispatch", touch mode 254) until its user interface switches them on.
 - A gesture made on a page that runs slower than a phone is replayed at the guest's pace, so a swipe stays a swipe.
 - Saves hold devices by position: new devices are added last. Test: tools/touch_test.cjs.
+
+## Pack without Apple's data; license notices (2026-12-22)
+
+- The translator pack no longer carries Apple's trust cache or device-tree nodes. `fromIpsw` in the pack lists what to take and what we change; build/ipsw_fill.js reads the rest from the IPSW
+  (DeviceTree.n104ap.im4p, 018-61920-016.dmg.trustcache). Node: build/devicetree-n104ap.bin + rootfs/trustcache-18H17.bin (tools/place_assets.py). Page: from the dropped IPSW.
+- The finished device tree is byte-identical to the one before (157,988 B) and so is the trust cache (52,142 B), so saves made before still fit. mkmirror.py, which wrote Apple's bytes into the pack, is gone.
+- LICENSE and THIRD-PARTY-NOTICES.md now list the Mesa-based parts of agx_isa.js / agx_tex.js, the LZFSE decoder and the Rust library; both files are published with the site and linked in its footer.

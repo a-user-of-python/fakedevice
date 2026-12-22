@@ -1,4 +1,6 @@
 'use strict';
+// Parts of this file (tileIndex, toLevel, the tile sizes) are rewritten in JavaScript from Mesa's src/asahi/layout/layout.c: Copyright 2022 Alyssa
+// Rosenzweig. SPDX-License-Identifier for those parts: MIT (full text: THIRD-PARTY-NOTICES.md). The rest: see LICENSE.
 // AGX texture fetch for the shader interpreter's smpf/smpi hook: a 24-byte Texture descriptor (agx_genxml 'Texture')
 // plus an 8-byte Sampler; 2D level 0 (G12Surface below knows the others); layouts Linear (Stride) and Twiddled (tiles from Mesa ail_get_max_tile_size,
 // Morton order inside a tile, tiles row-major); formats R8G8B8A8 / B8G8R8A8-swizzled unorm via the descriptor swizzle;

@@ -1,8 +1,8 @@
-// Regenerates the core inside docs/index.html from build/ sources: emu.js + simdx.js + boot.js + browser_shims.js + devices.js
+// Regenerates the core inside docs/index.html from build/ sources: emu.js + simdx.js + ipsw_fill.js + boot.js + browser_shims.js + devices.js
 // (one <script>, the page's first). Run after any core change; keeps the site and the repo core identical.
 import { readFileSync, writeFileSync } from 'fs';
 const page = new URL('../docs/index.html', import.meta.url);
-const src = ['emu.js', 'simdx.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js', 'gpu_probe.js', 'gpu_capture.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
+const src = ['emu.js', 'simdx.js', 'ipsw_fill.js', 'boot.js', 'browser_shims.js', 'devices.js', 'ibootim.js', 'udif_disk.js', 'launchd_cache.js', 'gpu_probe.js', 'gpu_capture.js'].map(f => readFileSync(new URL('./' + f, import.meta.url), 'utf8'));
 if (src.some(s => s.includes('</script'))) throw new Error('script body contains </script');
 // Node-style modules the page's require shim can serve (browser_shims.js): the GPU firmware core and its hardware model.
 const mods = ['coproc.js', 'agx_hw.js', 'agx_isa.js', 'agx_jit.js', 'agx_usc.js', 'agx_job.js', 'agx_ta.js', 'agx_cs.js', 'agx_draw.js', 'agx_tex.js', 'astc.js', 'gpu_present.js'].map(f => [f, readFileSync(new URL('./' + f, import.meta.url), 'utf8')]);
@@ -37,10 +37,12 @@ catch (e) { console.warn('WARNING: build/volumes.fdop carries an older krnl11-sh
 const coreAll = core + fdop + shc + fast;
 // The page loads its pack from a file next to it, in place of the one inside boot.js: write that file (and its copy in build/) from boot.js.
 import { createRequire } from 'module';
-const pack = JSON.stringify(createRequire(import.meta.url)('./boot.js').BUILTIN_PACK, null, 2) + '\n';
+const pack = JSON.stringify(JSON.parse(createRequire(import.meta.url)('./boot.js').PACK_SOURCE), null, 2) + '\n';   // without Apple's data (ipsw_fill.js)
 for (const f of ['./translator-pack-iphone11.json', '../docs/translator-pack-iphone11.json']) writeFileSync(new URL(f, import.meta.url), pack);
 let h = readFileSync(page, 'utf8');
 const i = h.indexOf('<script>') + 8, j = h.indexOf('</script>', i);
 h = h.slice(0, i) + '\n' + coreAll + h.slice(j);
 writeFileSync(page, h);
+// The license and the third-party notices travel with the site: its page contains MIT, BSD and Apache/MIT code (the footer links both files).
+for (const [from, to] of [['../LICENSE', '../docs/LICENSE.txt'], ['../THIRD-PARTY-NOTICES.md', '../docs/THIRD-PARTY-NOTICES.txt']]) writeFileSync(new URL(to, import.meta.url), readFileSync(new URL(from, import.meta.url)));
 console.log('docs/index.html core updated:', coreAll.length, 'chars (fast engine', wasmBytes.length, 'bytes)');
