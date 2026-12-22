@@ -115,7 +115,12 @@ const SIMDX = (() => {
     if (opc === 0x1B) return cvtInt(a === 0 ? Math.floor(x) : Math.trunc(x), es, U === 0);
     if (opc === 0x1C && a === 0) return cvtInt(awayJS(x), es, U === 0);
     if (opc === 0x1D && a === 0) return F.put(Number(U === 0 ? BigInt.asIntN(es, bits) : bits));
-    if (opc === 0x1D && a === 1) return F.put(U === 0 ? 1 / x : 1 / Math.sqrt(x));
+    if (opc === 0x1D && a === 1) {
+      const v = U === 0 ? 1 / x : 1 / Math.sqrt(x); if (U !== 0 || !Number.isFinite(v) || v === 0) return F.put(v);
+      const m = Math.abs(x); let k = Math.floor(Math.log2(m)); if (m / 2 ** k >= 2) k++; else if (m / 2 ** k < 1) k--;   // FRECPE: table estimate, 8 fraction bits
+      const b = Math.floor((1 << 19) / (Math.floor(m / 2 ** k * 256) * 2 + 1));
+      return F.put(Math.sign(x) * ((b + 1) >> 1) / 256 * 2 ** (-k - 1));
+    }
     return null;
   }
 

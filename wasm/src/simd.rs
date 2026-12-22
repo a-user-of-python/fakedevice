@@ -10,11 +10,11 @@ const M64: u128 = u64::MAX as u128;
 const M32: u128 = 0xFFFF_FFFF;
 
 #[inline(always)]
-fn mask(es: u32) -> u128 { if es >= 128 { u128::MAX } else { (1u128 << es) - 1 } }
+pub(crate) fn mask(es: u32) -> u128 { if es >= 128 { u128::MAX } else { (1u128 << es) - 1 } }
 #[inline(always)]
-fn lane(x: u128, i: u32, es: u32) -> u128 { let sh = i * es; if sh >= 128 { 0 } else { (x >> sh) & mask(es) } }
+pub(crate) fn lane(x: u128, i: u32, es: u32) -> u128 { let sh = i * es; if sh >= 128 { 0 } else { (x >> sh) & mask(es) } }
 #[inline(always)]
-fn set_lane(x: u128, i: u32, es: u32, val: u128) -> u128 {
+pub(crate) fn set_lane(x: u128, i: u32, es: u32, val: u128) -> u128 {
     let sh = i * es;
     if sh >= 128 { return x; }
     let m = mask(es) << sh;
@@ -22,7 +22,7 @@ fn set_lane(x: u128, i: u32, es: u32, val: u128) -> u128 {
 }
 /// Two's-complement value of the low `bits` bits.
 #[inline(always)]
-fn sx(x: u128, bits: u32) -> i128 { if bits == 0 { 0 } else if bits >= 128 { x as i128 } else { ((x << (128 - bits)) as i128) >> (128 - bits) } }
+pub(crate) fn sx(x: u128, bits: u32) -> i128 { if bits == 0 { 0 } else if bits >= 128 { x as i128 } else { ((x << (128 - bits)) as i128) >> (128 - bits) } }
 
 // ---- IEEE arithmetic with x86-SSE NaN rules ----
 // emu.js runs on V8, which on x86 follows SSE: a NaN operand is quieted and propagated
@@ -151,8 +151,8 @@ fn fp_misc_elem(u: u32, a: u32, opc: u32, es: u32, bits: u128) -> Option<u128> {
         _ => return None,
     })
 }
-fn fget(es: u32, b: u128) -> f64 { match es { 16 => f16b(b), 32 => f32b(b), _ => f64b(b) } }
-fn fput(es: u32, f: f64) -> u128 { match es { 16 => b16(f), 32 => b32(f), _ => b64(f) } }
+pub(crate) fn fget(es: u32, b: u128) -> f64 { match es { 16 => f16b(b), 32 => f32b(b), _ => f64b(b) } }
+pub(crate) fn fput(es: u32, f: f64) -> u128 { match es { 16 => b16(f), 32 => b32(f), _ => b64(f) } }
 
 /// JS Math.round: nearest, ties toward +Infinity, keeps -0.
 fn js_round(x: f64) -> f64 {
@@ -164,24 +164,24 @@ fn js_round(x: f64) -> f64 {
 }
 fn js_sign(x: f64) -> f64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x } }
 /// JS Math.max / Math.min: NaN if either is NaN; +0 beats -0 for max, -0 for min.
-fn js_max(a: f64, b: f64) -> f64 {
+pub(crate) fn js_max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() { return DNAN; }
     if a == 0.0 && b == 0.0 { return if a.is_sign_positive() { a } else { b }; }
     if a > b { a } else { b }
 }
-fn js_min(a: f64, b: f64) -> f64 {
+pub(crate) fn js_min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() { return DNAN; }
     if a == 0.0 && b == 0.0 { return if a.is_sign_negative() { a } else { b }; }
     if a < b { a } else { b }
 }
-fn round_ne(x: f64) -> f64 {
+pub(crate) fn round_ne(x: f64) -> f64 {
     if x.is_nan() { return qn(x); }
     let f = x.floor();
     let d = x - f;
     if d > 0.5 { f + 1.0 } else if d < 0.5 { f } else if f % 2.0 == 0.0 { f } else { f + 1.0 }
 }
 fn round_mode(x: f64, mode: u32) -> f64 {
-    match mode { 0 => round_ne(x), 1 => fceil(x), 2 => ffloor(x), 3 => ftrunc(x), _ => fmul(js_sign(x), js_round(x.abs())) }
+    match mode { 0 => crate::neon::rint(x), 1 => fceil(x), 2 => ffloor(x), 3 => ftrunc(x), _ => fmul(js_sign(x), js_round(x.abs())) }
 }
 /// emu.js fpToInt: round by mode, saturate to the integer range (BigInt-exact).
 fn fp_to_int(x: f64, mode: u32, signed: bool, bits: u32) -> u128 {
@@ -269,7 +269,7 @@ impl Machine {
 
     /// Some(result) when AdvSIMD/FP claims the word; None lets the integer decoder take it.
     pub(crate) fn simd<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<Option<bool>, Exc> {
-        if insn & 0x0E00_0000 == 0x0E00_0000 && self.simdx(insn) {
+        if insn & 0x0E00_0000 == 0x0E00_0000 && (self.neon(insn) || self.simdx(insn)) {
             self.pc = self.pc.wrapping_add(4);
             return Ok(Some(true));
         }
@@ -440,8 +440,7 @@ impl Machine {
             let uns = (insn >> 16) & 1;
             let fbits = 64 - ((insn >> 10) & 63);
             let n = match ft { 0 => 32, 1 => 64, 3 => 16, _ => return false };
-            let f = fmul(fget(n, lane(v[rn], 0, n)), 2f64.powi(fbits as i32));
-            let r = simdx_to_int(f, if sf != 0 { 64 } else { 32 }, uns == 1);
+            let r = crate::neon::to_fixed(fget(n, lane(v[rn], 0, n)), fbits, if sf != 0 { 64 } else { 32 }, uns == 1);
             self.set(rd as u32, r as u64, false); return true;
         }
         // SCVTF / UCVTF (scalar, fixed-point from GPR)
@@ -1096,9 +1095,8 @@ impl Machine {
                 let (a, b) = (get(rn), get(rm));
                 let r = match opc4 {
                     0 => fmul(a, b), 1 => fdiv(a, b), 2 => fadd(a, b), 3 => fsub(a, b),
-                    4 => if a.is_nan() { b } else if b.is_nan() { a } else { js_max(a, b) },
-                    5 => if a.is_nan() { b } else if b.is_nan() { a } else { js_min(a, b) },
-                    6 => js_max(a, b), 7 => js_min(a, b), 8 => -fmul(a, b),
+                    4 => js_max(a, b), 5 => js_min(a, b),
+                    6 => crate::neon::nm(a, b, true), 7 => crate::neon::nm(a, b, false), 8 => -fmul(a, b),
                     _ => undef!(),
                 };
                 self.vr[rd] = put(r);
@@ -1167,8 +1165,10 @@ impl Machine {
             let es3: u32 = match ty { 0 => 32, 1 => 64, _ => 16 };
             let ra = ((insn >> 10) & 31) as usize;
             let get = |r: usize| fget(es3, v[r] & mask(es3));
-            let mut r = fadd(fmul(get(rn), get(rm)), if (insn >> 15) & 1 == 1 { -get(ra) } else { get(ra) });
-            if (insn >> 21) & 1 == 1 { r = -r; }
+            // FMADD a+n*m, FMSUB a-n*m, FNMADD -a-n*m, FNMSUB -a+n*m (o1 = bit 21, o0 = bit 15)
+            let (o1, o0) = ((insn >> 21) & 1, (insn >> 15) & 1);
+            let (n, a) = (get(rn), get(ra));
+            let r = crate::neon::fma(es3, if o1 == 1 { -a } else { a }, if o1 != o0 { -n } else { n }, get(rm));
             self.vr[rd] = fput(es3, r);
             done!();
         }
@@ -1474,7 +1474,7 @@ impl Machine {
         }
         // DUP / INS / UMOV+SMOV (general)
         {
-            let fam = insn & 0x9F00_FC00;
+            let fam = insn & 0x9F20_FC00;
             if fam == 0x0E00_0C00 || fam == 0x0E00_1C00 || fam == 0x0E00_3C00 {
                 let imm5 = (insn >> 16) & 31;
                 if imm5 == 0 { undef!(); } // emu.js never terminates on this word

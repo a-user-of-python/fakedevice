@@ -2300,3 +2300,16 @@ the IPSW in a fresh container (Appendix A, ~10 min).
 - Same boot, state of 2.3e11 continued with the new ratio (both CPUs' clocks converted without a jump): by 2.4e11 all 12 launches were done and the Passbook
   migrator had ended. A cold boot with 64 reaches the shell and its first frame at 1.7e10. The page uses the same pack.
 - Milestones in instructions from before r147 move.
+
+## r148 (2026-12-22): the CPU core compared with QEMU; 254 instruction forms added, 54 corrected
+
+- `searchd` died on UMULL (by element). Instead of waiting for the next one: tools/isa_diff takes every data-processing instruction form in the code sections of iOS's
+  shared cache (1,916), runs each with 5 register states on QEMU and on the Wasm core and compares all registers and flags. Result before: 254 forms undefined, 54 wrong.
+- Wrong, and used everywhere: FMSUB / FNMSUB (scalar) computed n*m - a and its negation swapped; BSL and BIT were exchanged; SQADD / UQADD and half-precision three-same words
+  were decoded as DUP / UMOV; REV16 (vector), REV32 (X register), FMOV .4h, FMAX / FMIN with a NaN, FRECPE / FRSQRTE tables, -0 results of FRINTN / FRINTX,
+  FCVTZ to 64-bit saturation, double FMA rounded twice.
+- Missing: halving, rounding and saturating integer groups, by-element long multiplies, SQRDMLAH, SHLL, CLZ/CLS, RBIT, SRI/SLI/USHR scalar, SHA512, SHA3, FCMLA, half-precision
+  vectors, FMLAL, across-lane max/min, CRC32, FJCVTZS and more. All in wasm/src/neon.rs, which runs before the older decoder.
+- After: 8 of 1,916 forms differ: bf16 (not in an A13), an invalid SMULH word, and signalling-NaN results of FMAXNM / FMINNM. Speed unchanged within noise (65 vs 69 MIPS, both under load).
+- The old test case `frecpe d0, d1` expected the exact reciprocal; the hardware value is the table estimate 0x3fcff00000000000. Case and JS core corrected.
+- Snapshots made with the earlier core only restore with it (KRNL_WASM=<old wasm>). Boots before r148 ran with these errors.

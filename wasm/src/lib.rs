@@ -1267,7 +1267,8 @@ impl Machine {
                     while i < bits { r |= ((a >> i) & 0xFF) << (i + 8) | ((a >> (i + 8)) & 0xFF) << i; i += 16; }
                     r
                 }
-                2 | 3 => if bits == 64 { a.swap_bytes() } else { (a as u32).swap_bytes() as u64 },
+                2 => if bits == 64 { a.swap_bytes().rotate_left(32) } else { (a as u32).swap_bytes() as u64 },   // REV32 on X: each word on its own
+                3 => a.swap_bytes(),
                 4 => if bits == 64 { a.leading_zeros() as u64 } else { (a as u32).leading_zeros() as u64 },
                 5 => {
                     let sign = (a >> (bits - 1)) & 1;
@@ -1301,6 +1302,12 @@ impl Machine {
                 2 => if b == 0 { 0 } else { a / b },
                 3 => if b == 0 { 0 } else { (sval(a, bits).wrapping_div(sval(b, bits))) as u64 & wm },
                 8..=11 => shift_reg(a, opc - 8, (b & (bits as u64 - 1)) as u32, bits),
+                16..=23 if (sf == 1) == (opc & 3 == 3) => {   // CRC32B/H/W/X and CRC32C..: reflected polynomial, no pre/post inversion
+                    let poly = if opc >= 20 { 0x82F6_3B78u32 } else { 0xEDB8_8320 };
+                    let v = self.get(rm, false); let mut c = self.get(rn, false) as u32;
+                    for i in 0..1u32 << (opc & 3) { c ^= (v >> (8 * i)) as u8 as u32; for _ in 0..8 { c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 }; } }
+                    c as u64
+                }
                 _ => return self.undef(insn),
             };
             self.set(rd, r & wm, false);
@@ -1356,6 +1363,7 @@ fn js_bigint_of_double(d: f64) -> u64 {
 
 pub mod wasm_api;
 mod simd;
+mod neon;
 mod fast;
 mod jit;
 #[cfg(feature = "prof")]
