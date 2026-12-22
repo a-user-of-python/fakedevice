@@ -31,6 +31,8 @@ for (const [name, mk] of Object.entries(OPS)) {
     // NaN payloads are not defined by the reference (JS engines may differ): compare NaN as NaN
     const D = I.dests[0], nan = (F, b) => (F[b + D.value + 1] & 0x7f80) === 0x7f80 && ((F[b + D.value + 1] & 0x7f) | F[b + D.value]) !== 0;
     if (D.size32) for (let b = 0; b < A.file.length; b += 256) if (nan(A.file, b) && nan(B.file, b)) A.file[b + D.value] = B.file[b + D.value] = A.file[b + D.value + 1] = B.file[b + D.value + 1] = 0x7fc0;
+    const nanH = h => (h & 0x7c00) === 0x7c00 && (h & 0x3ff) !== 0;
+    if (!D.size32) for (let i = D.value; i < A.file.length; i += 256) if (nanH(A.file[i]) && nanH(B.file[i])) A.file[i] = B.file[i] = 0x7e00;
     for (let i = 0; i < A.file.length && !fail; i++) if (A.file[i] !== B.file[i]) fail = JSON.stringify(I) + ` lane ${i >> 8} half ${i & 255}: ${A.file[i].toString(16)} vs ${B.file[i].toString(16)}`;
   }
   if (fail || !ran) { bad++; console.log('FAIL', name, fail || 'never compiled'); } else ok++;
