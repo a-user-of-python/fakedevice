@@ -2571,3 +2571,10 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - pages.rs: the loop's handlers call nothing; everything else goes through one place at the end.
 - Same host: from 8e9 about 53 -> 78 MIPS, from 3e11 57 -> 65. State hashes identical to the core before r170 at 3e9, 8e9, 4e10, 3e11; frames identical at 2.15e10; lockstep to 1.2e9.
 - TRAP: the worker's calls must not trap. An out-of-bounds trap there crashes Chromium 159's renderer (Node does not mind), so its memory reaches as far as such a call looks (krnl_jit_span). Test changes of the JIT host in a browser.
+
+## r172 (2026-12-22): the display's vsync interrupt was a storm
+
+- makeDispVsync kept the AIC line (317) high until the next run slice even after the handler had cleared the status register, and then raised it again: 57 million interrupts for 2,741 vsyncs by 2.67e10, one every ~380
+  instructions, so most of a boot with DISP_VSYNC=1 (the default of tools/frame_run.cjs) was interrupt handling. The line is a level: clearing the last status bit now lowers it. One interrupt per vsync since.
+- First GPU frame of a boot from power-on: 1.7e10 instructions (with the storm: none by 2.67e10). Instruction counts of milestones in earlier vsync boots do not compare with new ones.
+- Found with a profile of the running boot: more than half the host time was device accesses. AIC counts per interrupt are in m.dev.aic.ev.

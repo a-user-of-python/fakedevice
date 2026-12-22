@@ -5956,14 +5956,15 @@ function makeDisplayRegs(m, disp) {
 // status register at window offset 0x45818 and acks by writing the bits back to its write alias at +0x200000 (0x245818); bit 20 is the vsync/frame-start event (the handler stores a timestamp
 // that user space reads through the IOMobileFramebuffer vsync notification), bit 19 a second event. Without any source of that interrupt CoreAnimation's
 // render loop in backboardd never gets a display tick. This wraps the logged window disp0#0: the status register holds the pending bits, writes clear
-// them (write-1-to-clear), and every `period` instructions bit 20 is set and the AIC line is pulsed (lowered again after `pulse` instructions so a
+// them (write-1-to-clear) and lower the AIC line, as a level interrupt does; every `period` instructions bit 20 is set and the line is raised (lowered
+// after `pulse` instructions at the latest, looked at once per run slice, so a
 // handler that has not enabled itself yet cannot cause an interrupt storm; the bit stays pending until acked). Opt-in (DISP_VSYNC=1 / opts.dispVsync).
 function makeDispVsync(m, aic, win, cfg = {}) {
   const OFF = cfg.status ?? 0x45818, BIT = cfg.mask !== undefined ? BigInt(cfg.mask) : (1n << BigInt(cfg.bit ?? 20)), IRQ = cfg.irq ?? 317, PERIOD = cfg.period ?? 4e6, START = cfg.start ?? 0, PULSE = cfg.pulse ?? 3e5;
   const rd = win.read.bind(win), wr = win.write.bind(win), snap = win.snapshot.bind(win), rest = win.restore.bind(win);
   const s = { st: 0n, next: 0, high: 0, count: 0, acks: 0 };
   win.read = (o, sz) => Number(o) === OFF ? s.st : rd(o, sz);
-  win.write = (o, v, sz) => { if (Number(o) === OFF + 0x200000) { s.st &= ~BigInt(v); s.acks++; return; } return wr(o, v, sz); };
+  win.write = (o, v, sz) => { if (Number(o) === OFF + 0x200000) { s.st &= ~BigInt(v); s.acks++; if (s.st === 0n && s.high) { s.high = 0; aic.raise(IRQ, 0); } return; } return wr(o, v, sz); };
   win.snapshot = () => Object.assign(snap(), { vs: { ...s, st: s.st.toString() } });
   win.restore = x => { rest(x); if (x.vs) { Object.assign(s, x.vs, { st: BigInt(x.vs.st) }); aic.raise(IRQ, s.high ? 1 : 0); } };
   win.vsync = s;
