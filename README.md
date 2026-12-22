@@ -12,7 +12,7 @@ underneath it.
 ![iOS](https://img.shields.io/badge/iOS-14.8%20(18H17)-000000?style=flat-square)
 ![Device](https://img.shields.io/badge/device-iPhone%2011%20%C2%B7%20t8030%20(A13)-1f6feb?style=flat-square)
 ![Boot status](https://img.shields.io/badge/boot-krnl11%23%20shell%20%C2%B7%20Metal%20device%20OK%20%C2%B7%20no%20SpringBoard%20frame%20yet-yellow?style=flat-square)
-![License](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey?style=flat-square)
+![License](https://img.shields.io/badge/license-see%20LICENSE-lightgrey?style=flat-square)
 
 [**▶ Live website**](https://a-user-of-python.github.io/fakedevice/) ·
 [**User manual → docs/MANUAL.md**](docs/MANUAL.md) ·
@@ -327,6 +327,10 @@ navigation in agent sessions. Its index stays local (`.codegraph/`).
 
 ## License
 
-All rights reserved — published for viewing only. See `LICENSE`. The
-iOS kernelcache used with this project is the property of Apple Inc.
-and is not included here.
+See [`LICENSE`](LICENSE). The original work is all rights reserved and
+published for viewing only; the third-party material that is not
+all-rights-reserved (Mesa/Asahi MIT data, the zlib-licensed puff.c port)
+is listed in `LICENSE` section 2, with full texts in
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Apple's software
+(kernelcache, root filesystem, firmware) is not included here and
+remains the property of Apple Inc.

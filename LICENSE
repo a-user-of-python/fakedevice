@@ -1,10 +1,74 @@
+Krnl11* (FakeDevice) — License
+================================
+
 Copyright (c) 2026 user <user@users.noreply.github.com>
-All rights reserved.
 
-This repository is published for viewing only. No part of this software —
-including its source code, documentation, and assets — may be used, copied,
-modified, merged, published, distributed, sublicensed, or sold, in whole or
-in part, without the prior written permission of the copyright holder.
+1. Original work — all rights reserved
+---------------------------------------
 
-The iOS kernelcache referenced by this project is the property of Apple Inc.
-It is not part of this repository and is not covered by any statement here.
+Except for the third-party material listed in section 2, everything in
+this repository — source code, documentation, and assets — is the
+original work of the copyright holder and is ALL RIGHTS RESERVED.
+
+This repository is published for viewing only. No part of the original
+work may be used, copied, modified, merged, published, distributed,
+sublicensed, or sold, in whole or in part, without the prior written
+permission of the copyright holder.
+
+2. Third-party material — NOT all rights reserved
+--------------------------------------------------
+
+The following material belongs to its respective copyright holders and
+is licensed under the terms stated. The all-rights-reserved terms in
+section 1 do not apply to it, and nothing here restricts rights granted
+by those licenses. Full license texts are in THIRD-PARTY-NOTICES.md.
+
+a) Mesa / Asahi AGX data (MIT License)
+   - build/agx/AGX2.xml
+     Copyright 2025 Valve Corporation
+   - build/agx/cmdbuf.xml
+     Copyright 2021-2025 Alyssa Rosenzweig
+     Copyright 2023-2025 Valve Corporation
+   - build/agx/isa-cases.txt
+     Copyright the Mesa/Asahi contributors
+   These files are copied from the Mesa project (src/asahi/) and remain
+   under the MIT License, as marked in the files themselves. The
+   generated website (docs/index.html) embeds AGX2.xml with its MIT
+   notice intact; that embedded copy is likewise MIT-licensed.
+   See also build/agx/README.md.
+
+b) DEFLATE decoder port (zlib License)
+   - native/FakeDeviceCore/Sources/FakeDeviceCore/Inflate.swift
+   This file is a port of puff.c version 2.3 by Mark Adler,
+   copyright (C) 2002-2013 Mark Adler, and is licensed under the
+   zlib License, as stated in the file header. It is not covered by
+   section 1.
+
+3. Apple software — not included, no rights granted
+----------------------------------------------------
+
+This project runs Apple's iOS kernel and other Apple software, but no
+Apple binary is part of this repository: the kernelcache, IPSW, root
+filesystem, firmware, and extracted device tree are excluded (see
+.gitignore and kernelcache/PROVENANCE.md) and are obtained by the user
+directly from Apple. All such material remains the property of
+Apple Inc. Nothing in this license grants any right in Apple software,
+and the all-rights-reserved claim in section 1 does not extend to it.
+
+4. Reference material
+---------------------
+
+Hardware behavior in this project was modeled with reference to public
+documentation and open-source projects, including mainline Linux
+drivers, QEMU, and the Asahi Linux / Mesa documentation. Except for the
+files listed in section 2, no code from those projects is included in
+this repository; register layouts and other hardware facts learned from
+them are implemented in original code covered by section 1. If any
+material is ever found to be subject to a third-party license not
+listed here, that license controls that material.
+
+5. Trademarks
+-------------
+
+Apple, iPhone, iOS, and XNU are trademarks of Apple Inc. This project
+is not affiliated with or endorsed by Apple Inc.
