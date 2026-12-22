@@ -1161,9 +1161,10 @@ impl Machine {
                 self.vr[rd] = (if self.cond_holds(opc4) { v[rn] } else { v[rm] }) & em;
                 done!();
             }
+            // Bit 3 means "compare with zero" in FCMP only; in FCCMP it is the N bit of the immediate flags.
             let cmp = |m: &mut Machine| {
                 let a = get(rn);
-                let b = if (insn >> 3) & 1 == 1 { 0.0 } else { get(rm) };
+                let b = if low != 1 && (insn >> 3) & 1 == 1 { 0.0 } else { get(rm) };
                 let (n, z, c, vv) = if a.is_nan() || b.is_nan() { (0, 0, 1, 1) } else if a == b { (0, 1, 1, 0) } else if a < b { (1, 0, 0, 0) } else { (0, 0, 1, 0) };
                 m.fk = 0; m.nf = n; m.zf = z; m.cf = c; m.vf = vv;
             };

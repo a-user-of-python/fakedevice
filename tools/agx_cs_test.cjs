@@ -81,6 +81,24 @@ ok('RGBA32F image (r166)', () => {
   const A = at(0x2000f24712n, 0x150210800n, 0n, 'pbe'); assert.deepEqual([A.key, A.w, A.h, A.fmt.bpp], ['1c:4', 2, 2, 16]); A.addr = 0xa0600n; A.write(1, 1, [0.1, -2, 1e10, 0.5]);
   assert.deepEqual(A.read(1, 1), [Math.fround(0.1), -2, 1e10, 0.5]); assert.deepEqual([...A.texels(0, 0).subarray(33 * 4, 33 * 4 + 4)], [Math.fround(0.1), -2, 1e10, 0.5]);
 });
+ok('uniforms from half 256 up, a size of 0 means 64; varying table; programs end at their end word (r167)', () => {
+  const { parsePipeline, loadUniforms, program } = require('../build/agx_job.js'), { parseBindings } = require('../build/agx_ta.js'), b = new Uint8Array(0x60000), dv = new DataView(b.buffer);
+  const M = { bytes: (va, n) => { const r = new Uint8Array(n); r.set(b.subarray(Number(va), Number(va) + n)); return r; } };
+  [0x0000004000000003n | 0xe8n << 8n, 0x33n | 0x28n << 8n | 0x420n << 24n, 0x200002fn].forEach((w, i) => dv.setBigUint64(0x100 + 8 * i, w, true)); dv.setBigUint64(0x100, 3n | 0xe8n << 8n | 0x400n << 24n, true); dv.setUint16(0x100 + 26, 0x0108, true);
+  dv.setBigUint64(0x110, 0x2000n << 32n | 0x2fn, true); dv.setUint32(0x118, 0x01080000, true); for (let i = 0; i < 128; i++) dv.setUint16(0x400 + 2 * i, i + 1, true);
+  const p = parsePipeline(M, 0x100n), u = new Uint16Array(512); assert.deepEqual(p.uniforms.map(x => [x.start, x.size, Number(x.addr)]), [[232, 64, 0x400], [296, 64, 0x420]]); loadUniforms(M, p, u); assert.deepEqual([u[231], u[232], u[295], u[296], u[359], u[360]], [0, 1, 64, 17, 80, 0]);
+  [0xf09, 0xc, 0x1004d, 0x3011d, 0x5051d, 0x7031d, 0x9071d, 0xb091f].forEach((w, i) => dv.setUint32(0x800 + 4 * i, w, true));
+  assert.deepEqual(parseBindings(M, 0x800n).map(x => [x.cf, x.slot, x.comps, x.shade, x.source]), [[1, 0, 2, 3, 2], [3, 1, 2, 7, 0], [5, 5, 2, 7, 0], [7, 3, 2, 7, 0], [9, 7, 2, 7, 0], [11, 9, 4, 7, 0]]);
+  for (let o = 0x10000; o < 0x10000 + 0x21c60; o += 4) b.set([0x7e, 0x00, 0x80, 0x0a], o); const W = Uint8Array.from(Buffer.from('7e19840a8000', 'hex')); for (let o = 0x10000, i = 0; i < 23000; i++, o += 6) b.set(W, o); b.set([8, 1], 0x10000 + 6 * 23000);
+  const P = program(M, 0x10000n); assert.equal(P.code.length, 6 * 23000 + 32); assert.equal(program(M, 0x10000n), P, 'same bytes, same object'); assert.equal(P.quads, false);
+});
+ok('dfdx, dfdy in quads; helper lanes store nothing (r167)', () => {
+  const g = new SimdGroup({ code: new Uint8Array(32), mem, quad: true, helpers: 0b0100, lanesActive: 0xff }), R = (value, size32 = 1) => ({ kind: 'reg', value, size32 });
+  for (let l = 0; l < 8; l++) g.writeF(l, R(2), 10 * (l >> 2) + 3 * (l & 1) + 5 * (l >> 1 & 1) + (l === 3 ? 1 : 0)); const run = n => { g.exec({ name: n, dests: [R(4)], srcs: [R(2)], imms: {}, mods: {} }); return Array.from({ length: 8 }, (_, l) => g.readF(l, R(4))); };
+  assert.deepEqual(run('dfdx'), [3, 3, 4, 4, 3, 3, 3, 3]); assert.deepEqual(run('dfdy'), [5, 6, 5, 6, 5, 5, 5, 5]);
+  assert.throws(() => new SimdGroup({ code: new Uint8Array(32), mem }).exec({ name: 'dfdx', dests: [R(4)], srcs: [R(2)], imms: {}, mods: {} }), /outside a quad/);
+  const seen = [], st = Uint8Array.from(Buffer.from('091506021c048000' + '0801' + '00'.repeat(20), 'hex')), h = new SimdGroup({ code: st, mem, quad: true, helpers: 0b0100, lanesActive: 0xf, tile: (G, l) => seen.push(l) }); h.run(10); assert.deepEqual(seen, [0, 1, 3]); assert.equal(h.execMask, 0xf);
+});
 ok('scratch: u8norm x4 stored, read back as one i32, separate per lane', () => {   // two instructions of the kind the kernel uses, then the G12 stop word
   const code = Uint8Array.from('4512001500c0f000' .match(/../g).concat('0549001500c01200'.match(/../g), ['08', '01']), h => parseInt(h, 16)), g = new SimdGroup({ code, mem, lanesActive: 3 });
   for (let l = 0; l < 2; l++) for (let k = 0; k < 4; k++) g.regs[l][4 + k] = fToHalf(l ? 1 : k / 3); g.run(10);

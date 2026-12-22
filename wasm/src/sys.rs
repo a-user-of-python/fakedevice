@@ -45,6 +45,7 @@ pub const PAR: u32 = k(3, 0, 7, 4, 0);
 pub const VBAR: u32 = k(3, 0, 12, 0, 0);
 pub const TPIDR_EL1: u32 = k(3, 0, 13, 0, 4);
 pub const DAIF: u32 = k(3, 3, 4, 2, 1);
+pub const NZCV: u32 = k(3, 3, 4, 2, 0);
 pub const CNTV_TVAL: u32 = k(3, 3, 14, 3, 0);
 pub const CNTV_CTL: u32 = k(3, 3, 14, 3, 1);
 pub const CNTV_CVAL: u32 = k(3, 3, 14, 3, 2);
@@ -354,6 +355,7 @@ impl Machine {
             SP_EL0 => if self.spsel != 0 { self.sp_alt } else { self.r[32] },
             SPSEL => self.spsel as u64,
             DAIF => self.daif as u64,
+            NZCV => self.nzcv_bits(),
             0xC000 => self.sysregs.get(0xC000).unwrap_or(0x611F_01A0),   // MIDR_EL1 (3,0,0,0,0); a coprocessor context sets its own
             k if k == k5(3, 0, 0, 0, 5) => 0,            // MPIDR_EL1
             CURRENT_EL => (self.cur_el as u64) << 2,
@@ -380,6 +382,7 @@ impl Machine {
             SP_EL0 => { if self.spsel != 0 { self.sp_alt = val } else { self.r[32] = val } return; }
             SPSEL => { self.set_spsel((val & 1) as u8); return; }
             DAIF => { self.daif = (val & 0x3C0) as u32; return; }
+            NZCV => { self.set_nzcv((val >> 28) as u32 & 15); return; }
             _ => {}
         }
         let old = self.sr(key);

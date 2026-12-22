@@ -12,6 +12,7 @@ for(let o=0;o<b.length;){const w=b.readUInt32LE(o),ok=b.readUInt32LE(o+4);const 
  e.krnl_set_status(0);m.pc=P;m.run(1);if(m.status==='undefined'){s.undef++;s.uw=w;continue}
  let bad=null,nan=false;for(let i=0;i<32;i++){const g=m.getV(i),x=b.readBigUInt64LE(O+i*16)|(b.readBigUInt64LE(O+i*16+8)<<64n);if(g!==x){if(nanish(g,x))nan=true;else bad='v'+i+' got '+g.toString(16)+' want '+x.toString(16)}}
  for(let i=0;i<31;i++){const g=BigInt.asUintN(64,m.regs[i]),x=b.readBigUInt64LE(O+512+i*8);if(g!==x)bad='x'+i+' got '+g.toString(16)+' want '+x.toString(16)}
+ {const g=Number(e.krnl_get_nzcv()),x=Number(b.readBigUInt64LE(O+760)>>28n)&15;if(g!==x&&!bad)bad='nzcv got '+g.toString(2)+' want '+x.toString(2)}   // condition flags (not compared before r168: hid the FCCMP bug)
  if(bad){s.bad++;if(!s.ex)s.ex=w.toString(16)+' '+bad}else if(nan)s.nan++}
 let t={ok:0,undef:0,bad:0,ref:0,nan:0};const A=[...st];for(const[k,s]of A){if(s.refill===s.n)t.ref++;else if(s.undef)t.undef++;else if(s.bad)t.bad++;else{t.ok++;if(s.nan)t.nan++}}
 console.log('forms',A.length,JSON.stringify(t));const mode=process.argv[3]||'bad';

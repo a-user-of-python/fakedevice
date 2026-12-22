@@ -19,10 +19,12 @@
 // Vertex shader: one lane per vertex, vertex id in r5, instance id in r6 (Mesa convention, confirmed by capture 5's
 // program selecting its constants on r5l); st_var writes output slots. Slots 0..3 = clip position (x, y, z, w), the rest
 // varyings in slot order (capture 5: positions and colours come out exactly as the Metal source gives them).
-// Varying binding to fragment coefficient registers (inference, not decoded from the 12-byte binding entries yet):
-//   cf0 = 1/w, cf1.. = vertex output slots 4.. in order. gputest tri's fragment program iterates cf1..cf4 with cf0.
+// Varyings to coefficient registers (r167): the fourth word of the fragment state is the offset of a table, two header words (byte 1: number of coefficient registers, cf0 included) and one word a binding:
+//   bits 0..1 components - 1, 2..4 how it changes over the triangle (0, 6, 2 = flat from vertex 0, 1, 2; 3 linear; 7 perspective), 5..7 source (0 varying, 1 depth, 2 point coordinate), 8..15 first
+//   varying slot (from 1: slot n is vertex output 3 + n), 16..23 first coefficient register. As G13's (cmdbuf.xml CF binding) apart from the second header word (0xc in both tables read) and slots from 1.
+//   cf0 = 1/w. Until r167 cf n was taken to be output 3 + n, which holds for simple shaders; CoreAnimation's general one mixes the order
 const { SimdGroup, bitsToF, halfToF } = require('./agx_usc.js');
-const { parsePipeline } = require('./agx_job.js');
+const { parsePipeline, loadUniforms, program } = require('./agx_job.js');
 
 const M40 = (1n << 40n) - 1n;
 function u64(mem, va) { const b = mem.bytes(va, 8); let v = 0n; for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[i]); return v; }
@@ -76,8 +78,14 @@ function parseVdm(mem, va, maxWords = 65536) {
   throw new Error('VDM stream at 0x' + va.toString(16) + ' did not end');
 }
 
-function loadUniforms(mem, p, uni) {
-  for (const u of p.uniforms) { const b = mem.bytes(u.addr, u.size * 2); for (let i = 0; i < u.size; i++) uni[u.start + i] = b[2 * i] | b[2 * i + 1] << 8; }
+function parseBindings(mem, va) {
+  const n = u32m(mem, va) >>> 8 & 255, out = []; let cf = 1;
+  for (let i = 0; cf < n; i++) {
+    const w = u32m(mem, va + BigInt(8 + 4 * i)), b = { comps: (w & 3) + 1, shade: w >>> 2 & 7, source: w >>> 5 & 7, slot: w >>> 8 & 255, cf: w >>> 16 & 255 };
+    if (b.cf !== cf || w >>> 24 || ![0, 2, 3, 6, 7].includes(b.shade) || b.source > 2) throw new Error('varying binding 0x' + w.toString(16) + ' at 0x' + va.toString(16) + ' not understood');
+    out.push(b); cf += b.comps;
+  }
+  return out;
 }
 
 // returns { ctx, tvb, usc, prims: [{ v: [{x, y, z, w, out}], frag: pipeline, fragWord }], stats }
@@ -92,10 +100,10 @@ function runVertexJob({ mem, record, log = () => {} }) {
     if (!d.vertex) throw new Error('draw without a vertex pipeline');
     if (!d.state.frag) throw new Error('draw without fragment state');
     if (!d.state.viewport) throw new Error('draw without a viewport');
-    const vp = parsePipeline(mem, usc + BigInt(d.vertex & ~0x3f)), fp = parsePipeline(mem, usc + BigInt(d.state.frag.pipeline & ~0x3f));
+    const vp = parsePipeline(mem, usc + BigInt(d.vertex & ~0x3f)), fp = parsePipeline(mem, usc + BigInt(d.state.frag.pipeline & ~0x3f)), bind = parseBindings(mem, usc + BigInt((d.state.frag.bindings & ~3) >>> 0));
     const uni = new Uint16Array(512); loadUniforms(mem, vp, uni);
     if (vp.preshader) new SimdGroup({ code: mem.bytes(usc + BigInt(vp.preshader), 0x1000), mem, uniforms: uni, lanesActive: 1 }).run(1e5);   // writes uniforms, once per draw
-    const code = mem.bytes(usc + BigInt(vp.shader), 0x4000), V = d.viewport || d.state.viewport;
+    const code = program(mem, usc + BigInt(vp.shader)).code, V = d.viewport || d.state.viewport;
     log(`draw: ${d.count} vertices x${d.instances}, vertex shader +0x${vp.shader.toString(16)}, fragment shader +0x${fp.shader.toString(16)}, viewport scale ${V.sx},${V.sy} translate ${V.tx},${V.ty}`);
     // the vertex ids this draw uses: count consecutive ids from start, or (indexed) the index buffer's values + start
     let ids;
@@ -133,7 +141,7 @@ function runVertexJob({ mem, record, log = () => {} }) {
         if (v.some(x => !x)) { stats.clipped = (stats.clipped || 0) + 1; continue; }   // w <= 0: clipping not modelled, dropped
         const area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
         if (area === 0) { stats.culled++; continue; }
-        prims.push({ v, frag: fp, fragWord: d.state.frag, state: d.state }); stats.prims++;
+        prims.push({ v, frag: fp, bind, fragWord: d.state.frag, state: d.state }); stats.prims++;
       }
     }
     stats.draws++;
@@ -142,4 +150,4 @@ function runVertexJob({ mem, record, log = () => {} }) {
   return { ctx, tvb, usc, prims, stats, vdm: s };
 }
 
-module.exports = { runVertexJob, parseVdm };
+module.exports = { runVertexJob, parseVdm, parseBindings };

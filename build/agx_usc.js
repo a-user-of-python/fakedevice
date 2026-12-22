@@ -35,10 +35,11 @@ const REGPOOL = [];                              // register files of finished g
 const DECODED = new WeakMap();                   // code buffer -> pc -> decoded instruction (programs are immutable while a job runs)
 const jit = makeJit({ HALF, fToHalf, minifloat });
 const sinFold = a => a < 1 ? a : a < 3 ? 2 - a : a - 4;
+const STORES = new Set(['store', 'lstore', 'imgw', 'imgwblk', 'st_tile', 'st_var']);
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
-  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, local = null, lanesActive = 0xffffffff }) {
-    this.imageWrite = imageWrite; this.scratch = null; this.local = local;
+  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, local = null, helpers = 0, quad = false, lanesActive = 0xffffffff }) {
+    this.imageWrite = imageWrite; this.scratch = null; this.local = local; this.helpers = helpers; this.quad = quad;
     this.sample = sample; this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
     // groupHooks (optional): { iter, sample, tile } taking (G, I), which do an I/O instruction for all active lanes at once.
     this.hooks = groupHooks;
@@ -101,7 +102,7 @@ class SimdGroup {
       if (this.trace) this.trace(this.pc, I);
       if (I.fast !== null) { I.fast(this.file, this.uni, this.execMask, this); this.pc += I.len; continue; }
       const next = this.pc + I.len;
-      const r = this.exec(I);
+      let r; if (this.helpers && STORES.has(I.name)) { const e = this.execMask; this.execMask = (e & ~this.helpers) >>> 0; r = this.exec(I); this.execMask = e; } else r = this.exec(I);   // helper pixels store nothing (r167)
       if (r === 'stop' || r === 'barrier') return r;
       this.pc = typeof r === 'number' ? r : next;
     }
@@ -186,6 +187,10 @@ class SimdGroup {
         this.forLanes(l => { let f = this.readF(l, S[0]); f = M.round === 'rte' ? Math.round(f) : Math.trunc(f); const bits = n.endsWith('32') ? 32 : 16;
           const lo = n[5] === 's' ? -(2 ** (bits - 1)) : 0, hi = n[5] === 's' ? 2 ** (bits - 1) - 1 : 2 ** bits - 1;
           this.write(l, D, BigInt(Number.isNaN(f) ? 0 : Math.min(hi, Math.max(lo, f)))); }); return;
+      case 'dfdx': case 'dfdy': {                         // difference to the neighbour in a 2x2 quad (r167): lanes 4q + dx + 2dy
+        if (!this.quad) throw new AgxUnimplemented(n + ' outside a quad'); const bit = n === 'dfdx' ? 1 : 2, v = new Float64Array(LANES); for (let l = 0; l < LANES; l++) v[l] = this.readF(l, S[0]);
+        this.forLanes(l => this.writeF(l, D, v[l | bit] - v[l & ~bit], sat)); return;
+      }
       case 'icsel': this.forLanes(l => { const w = this.dsize(D); const c = this.icmp(M.condition, this.read(l, S[0], 32), this.read(l, S[1], 32), 32);
         this.write(l, D, this.read(l, c ? S[2] : S[3], w)); }); return;
       case 'fcsel': this.forLanes(l => { const w = this.dsize(D); const c = this.fcmp(M.condition, this.readF(l, S[0]), this.readF(l, S[1]));

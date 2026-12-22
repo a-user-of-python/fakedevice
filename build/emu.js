@@ -579,6 +579,7 @@ function createMachine(onUart, onLog, opts = {}) {
       case "3,0,4,1,0": return spsel ? spAlt : sp;         // SP_EL0 (banked, H-SPSEL)
       case "3,0,4,2,0": return BigInt(spsel);              // SPSel
       case "3,3,4,2,1": return BigInt(daif);               // DAIF
+      case "3,3,4,2,0": return (BigInt(N) << 31n) | (BigInt(Z) << 30n) | (BigInt(C) << 29n) | (BigInt(V) << 28n);   // NZCV
       case "3,0,0,0,0": return 0x611F01A0n;              // MIDR_EL1 (stub value)
       case "3,0,0,0,5": return 0n;                       // MPIDR_EL1: boot core 0
       case "3,0,4,2,2": return BigInt(curEl) << 2n;      // CurrentEL (f491: tracks the executed context)
@@ -615,6 +616,7 @@ function createMachine(onUart, onLog, opts = {}) {
     const k = sysKey(op0, op1, crn, crm, op2);
     if (k === "3,0,4,1,0") { if (spsel) spAlt = val & M64; else sp = val & M64; return; }   // SP_EL0
     if (k === "3,0,4,2,0") { setSpsel(Number(val & 1n)); return; }                         // SPSel
+    if (k === "3,3,4,2,0") { const f = Number((val >> 28n) & 15n); N = f >> 3; Z = (f >> 2) & 1; C = (f >> 1) & 1; V = f & 1; return; }   // NZCV
     if (k === "3,3,4,2,1") { daif = Number(val & 0x3C0n); return; }                         // DAIF
     sysregs.set(k, val & M64);
     if (k === "3,6,15,9,1") sysregs.set("3,0,13,0,4", val & M64);   // Frontier 42: C9_1 <-> TPIDR_EL1 alias (see mrs)
@@ -1440,7 +1442,7 @@ function createMachine(onUart, onLog, opts = {}) {
         pc = nextPc; return true;
       }
       const doCmp = () => {
-        const a = get(rn), b = ((insn >> 3) & 1) === 1 ? 0 : get(rm);
+        const a = get(rn), b = low !== 1 && ((insn >> 3) & 1) === 1 ? 0 : get(rm);   // bit 3 = "with zero" in FCMP, but the N flag of the immediate in FCCMP
         if (Number.isNaN(a) || Number.isNaN(b)) { N = 0; Z = 0; C = 1; V = 1; }
         else if (a === b) { N = 0; Z = 1; C = 1; V = 0; }
         else if (a < b) { N = 1; Z = 0; C = 0; V = 0; }

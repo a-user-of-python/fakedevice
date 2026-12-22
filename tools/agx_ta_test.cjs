@@ -75,6 +75,7 @@ const fs = Buffer.concat([
   Buffer.from('0801', 'hex')]);
 console.log('vertex: ' + String(isa.disasm(vs, 0, vs.length)).trim().split('\n').slice(0, 4).join(' |') + ' | ...\nfragment: ' + String(isa.disasm(fs, 0, fs.length)).trim().replace(/\n */g, ' | '));
 const heap2 = gpuPage(0x1100028000n); wbytes(heap2 + 0x340n, vs); wbytes(heap2 + 0x240n, fs);
+[0x0501n, 0xcn, 0x0001011fn].forEach((w, i) => wp(heap2 + 0x2c0n + BigInt(4 * i), w, 4));                    // varying table: 4 components, perspective, slot 1 -> cf1
 const vpipe = gpuPage(0x1100040000n);
 wp(vpipe, usc(0x03, 0, 24, 0x1500070000n), 8); wp(vpipe + 8n, (0x28340n << 32n) | 0x2fn, 8); wp(vpipe + 16n, 0x01080002n, 8);
 wp(pipes + 0xc0n, (0x28251n << 32n) | 0x1fn, 8); wp(pipes + 0xc8n, 0x01080000n, 8);                 // fragment pipeline, flags in the low bits

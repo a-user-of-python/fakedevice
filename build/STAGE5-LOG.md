@@ -2507,3 +2507,20 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - A compute job at 3.09e11 (20 launches on 2x2 images) needed RGBA32F. RG32F, RG32 uint and RGBA16 unorm added by the same rule (G13 channel code / 2), not seen yet.
 - The same job has conversion mode 4 with rounding to nearest even on thread numbers whose result is a texture coordinate: a second program that reads it as u16_to_f (r165).
 - Shader programs may now be 16 KB (vertex and fragment programs were cut at 4 KB, preshaders at 1 KB).
+
+## r167 (2026-12-22): what SpringBoard's own first pictures need from the GPU
+
+- Found in a look-ahead boot at 5.01e11 (setup lock screen, status bar). USC words: size 0 means 64 registers, and tag 0x33 is a uniform load whose start is 256 higher.
+- Programs are loaded up to their end word: CoreAnimation's general fragment shader is 138 KB (21,239 instructions). The old fixed window cut it off, which looked like an unknown instruction.
+- `dfdx` / `dfdy`: programs that use them, or that sample a picture with several mip levels, run in 2x2 quads with helper lanes whose stores and tile writes are dropped. Level of detail now comes from both screen directions.
+- Varyings follow the coefficient binding table of the job (components, shading, source, slot, first coefficient register) instead of the order they stand in.
+- Tests: tools/agx_cs_test.cjs, tools/agx_ta_test.cjs.
+## r168 (2026-12-22): FCCMP compared with zero
+
+- Symptom: SpringBoard's text came out in the narrowest cut of the system font (axis wdth = 30). The font object in memory held wdth = 100, so the fault was in FontParser's outline interpolation
+  (ComputeTupleScalar), which tests ranges with `fcmp` + `fccmp a, b, #8, pl`.
+- Cause: bit 3 of the instruction means "compare with 0.0" in FCMP, but is the N flag of the immediate in FCCMP. Both cores read it as FCMP does, so every FCCMP with #8 to #15 compared with 0.
+  4,527 of the 23,379 FCCMP in iOS's libraries have that bit: layout and geometry code everywhere.
+- Why it stayed hidden: tools/isa_diff/compare.cjs did not compare the condition flags. It does now, and all FCCMP forms match QEMU. Left over: FMAXNM / FMINNM with a signaling NaN, and the sign of one NaN result in FMLS.
+- `mrs` / `msr nzcv` were missing in both cores (read 0). Test for both: tools/fccmp_test.cjs.
+- A boot that ran on an older core keeps what it computed with it (cached pictures, layouts), so the boot that counts starts again from power-on.

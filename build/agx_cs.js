@@ -6,7 +6,7 @@
 // Kernels run group by group, 32 threads at a time, and launches one after another, so barriers in the stream have nothing to wait for. Inside a threadgroup
 // (r165) every SIMD group runs up to the next `barrier` instruction before any goes on, and all of them share its 64 KB of threadgroup memory. Indirect launches are not modelled: they throw, and the job is then reported as failed and never as done.
 const { SimdGroup } = require('./agx_usc.js');
-const { parsePipeline, loadUniforms, samplerFor, tileAccess, storeTexel } = require('./agx_job.js');
+const { parsePipeline, loadUniforms, samplerFor, tileAccess, storeTexel, program } = require('./agx_job.js');
 const { G12Surface } = require('./agx_tex.js');
 
 const word = (mem, va) => { const b = mem.bytes(va, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; };
@@ -37,7 +37,7 @@ function runComputeJob({ mem, record, log = () => {} }) {
     const [gx, gy, gz] = L.global, [lx, ly, lz] = L.local; if (!lx || !ly || !lz) throw new Error('threadgroup size ' + L.local.join('x'));
     log(`compute: ${gx}x${gy}x${gz} threads in ${lx}x${ly}x${lz} groups, shader +0x${pl.shader.toString(16)}` + (pl.preshader ? ` preshader +0x${pl.preshader.toString(16)}` : ''));
     if (pl.preshader) { const g = new SimdGroup({ code: mem.bytes(usc + BigInt(pl.preshader), 0x1000), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); g.release(); }
-    const code = mem.bytes(usc + BigInt(pl.shader), 0x4000), sampler = samplerFor(mem, pl), images = new Map();
+    const code = program(mem, usc + BigInt(pl.shader)).code, sampler = samplerFor(mem, pl), images = new Map();
     const image = i => {
       let S = images.get(i); if (S) return S;
       for (const t of pl.textures) if (i >= t.start && i < t.start + t.count) S = new G12Surface(mem, t.addr + BigInt(24 * (i - t.start)), 'pbe');
