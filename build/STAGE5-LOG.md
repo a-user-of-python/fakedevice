@@ -2496,3 +2496,9 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   at level 0. A picture with several levels is sampled with the instruction's level, or an automatic one taken from the step to the next pixel to the side only (our lanes are a row of pixels; hardware uses 2x2 quads).
 - Conversion mode 5 with rounding to nearest even is s16_to_f on A13, where Mesa and applegpu call mode 5 f_to_s16. Every texture coordinate of the kernel was 0 before.
 - Check: the real job on a test picture against a separately written 7x7 box filter: 20,648 values, largest difference 0.71 of 1/255. Tests: tools/agx_cs_test.cjs.
+
+## Timed cold boot (2026-12-22, r160)
+
+- Power-on to 3e11 instructions in 2,556 s (42.6 min), 117 MIPS on average, alone on a 4-core 2.1 GHz Xeon (tools/frame_run.cjs, GFX_COST=400). It was about 2.5 hours at 32-55 MIPS before r153. No panic.
+- The GFX DATA ABORT a boot of r158 hit at 76,100,864,518 (same instruction with GFX_TILECACHE=0) is the stale firmware translation that r159 fixes; r153's longer-lived caches exposed it.
+- 584 frames; 8 3D jobs failed.
