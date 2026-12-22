@@ -2324,3 +2324,14 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   miscomputed the offset and wrote +0, and the SEP model read +0. The model reads +0x200 now.
 - tools/isa_diff also takes the kernel's code (SOURCE=kernel_forms): 1,735 forms, found PMUL (8-bit) and FRINTI of a negative zero wrong; both fixed.
 - tools/proc_threads.cjs starts from the running thread, so it also works when one process hogs the CPU.
+
+## r150 (2026-12-22): the SEP's credential manager endpoint (scrd)
+
+- The data migration stood still from 2.5e11 on: CoreLocationMigrator waited for locationd, that for identityservicesd (IDSCopyLocalDeviceUniqueID), that for coreauthd
+  (SecKeyGeneratePair, LAContext), and coreauthd in ACMContextCreate for the kernel's AppleCredentialManager, which waited for a SEP endpoint "scrd" the model never announced.
+- The model announces it with id 10 (the kernel asserts that id for replies); xarm moved to 13. Message layout, the command list and the reply formats are in the comments of
+  `acm` / `scrd` in build/devices.js. Contexts, credentials and data are kept; access rules that are a constant TRUE / FALSE are answered; any other rule, policy checks and
+  unknown commands return -3, so nothing is ever reported as authenticated.
+- Inferred, not read from a real device: requirement type 4 with no members and state 2 / 1 as the answer to a constant rule, and the state numbers.
+- Test: tools/scrd_test.cjs. Same boot continued from 3.3e11 (the endpoint announced late): four rule checks pass and the location step is over by 3.4e11.
+- Needs a cold boot: endpoints are announced at about 1.5e9.

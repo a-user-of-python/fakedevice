@@ -596,6 +596,50 @@ function sepOS(cfg, lg, m, pack) {
     state.session.kind = state.session.kind === 'none' ? 'sks (framing-only replies)' : state.session.kind; state.lastSks = 'op ' + op + ' tag ' + tag + ': framing-only reply, no payload';
     const rlen = st.sksReplyLen ?? 0; send(push, 8, op, 0, rlen << 16, tag | 0x80);   // sks rx (0x…905ec24): tag bit 7 = reply to request <tag>; 3/6/7 = notifications
   }
+  // Credential manager, endpoint "scrd" = 10 (r150; kernel AppleCredentialManager, sendSEPCommand 0x…920ad18, handleSEPMessage 0x…920c338; commands from SharedUtils'
+  // LibCall_ACM*). Message: [endpoint][request][u16 length][u32 info], reply the same with the error in the last word and the data in the out buffer. Request 4 (a user
+  // client's command) is answered with an 8-byte header first {u8 version 1, u8 pending double-click ack 0, u16 header size, u32 0}. A command is
+  // {"SCRD", u8 command, 3 bytes, data}. The model keeps contexts, their credentials and data; it has no passcode or biometry, so nothing here verifies a policy.
+  // A command it does not implement returns -3, the library's own error for that (LibCall_ACMContextCreate falls back to the older command on it).
+  const scrdEp = () => state.endpoints.find(e => e.name === 'scrd');
+  const ACM_BAD = -3, hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+  function acm(cmd, d) {      // -> [error, reply bytes]
+    const A = st.acm || (st.acm = { next: 1, ctx: {}, env: {} }), none = new Uint8Array(0), has = d.length >= 16, key = has ? hex(d.subarray(0, 16)) : '', c = has ? A.ctx[key] : null;
+    const u32s = (...v) => le32(...v);
+    switch (cmd) {
+      case 0x0A: return [0, none];                                                      // set log level
+      case 0x1D: case 0x2F: case 0x1C: return [0, none];                                // ping, ping, double click seen
+      case 0x01: case 0x24: {                                                           // create context: handle, log level, tracking number (0x24 only)
+        const n = A.next++, h = kdf(te('acm'), le32(n)).slice(0, 16); A.ctx[hex(h)] = { n, creds: [], data: {} };
+        return [0, cmd === 1 ? cat(h, new Uint8Array(1)) : cat(h, new Uint8Array(1), u32s(n))]; }
+      case 0x12: case 0x25: return has ? [0, cat(u32s(c ? 1 : 0), new Uint8Array(1), cmd === 0x25 ? u32s(c ? c.n : 0) : none)] : [ACM_BAD, none];   // is this handle valid
+      case 0x13: if (!c) return [ACM_BAD, none]; c.exported = true; return [0, none];   // the handle may be given to another process
+      case 0x20: {                                                                      // check an access rule {handle, length, DER rule, length, operation, u8 preflight, u32, parameters}
+        const n = has && d.length >= 20 ? u32(d, 16) : 0, r = d.subarray(20, 20 + n); if (!c || n !== 3 || r[0] !== 1 || r[1] !== 1) return [ACM_BAD, none];   // only the constant rules; the others need a passcode or a face
+        const yes = r[2] ? 1 : 0; return [0, u32s(yes, 4, yes ? 2 : 1, 0, 4, 0)]; }     // {allowed, requirement {type 4: a group, state 2 met / 1 not met (inferred), priority, 4 data bytes: no members}}
+      case 0x02: if (!c) return [ACM_BAD, none]; delete A.ctx[key]; return [0, none];   // delete context
+      case 0x05: if (!c || d.length < 52) return [ACM_BAD, none]; c.creds.push({ type: u32(d, 16), scope: u32(d, d.length - 4), body: d.slice(16, d.length - 4) }); return [0, none];   // add credential
+      case 0x09: if (!c || d.length < 24) return [ACM_BAD, none]; c.creds = c.creds.filter(x => x.type !== u32(d, 16)); return [0, none];   // remove credentials of a type
+      case 0x28: if (!c || d.length < 24) return [ACM_BAD, none]; c.data[u32(d, 16)] = d.slice(24, 24 + u32(d, 20)); return [0, none];     // set data {handle, key, length, bytes}
+      case 0x29: { const v = c && d.length >= 20 && c.data[u32(d, 16)]; return v ? [0, v] : [ACM_BAD, none]; }                             // get data
+      case 0x2C: if (d.length < 0x2C) return [ACM_BAD, none]; A.env[u32(d, 0)] = d.slice(0x2C, 0x2C + u32(d, 8)); return [0, none];        // set environment variable {id, 2, length, policy, bytes}
+      case 0x19: { const v = d.length >= 4 && A.env[u32(d, 0)]; return v ? [0, v] : [ACM_BAD, none]; }                                     // get environment variable
+      case 0x26: return A.trm ? [0, A.trm] : [ACM_BAD, none];                           // load / save the accessory restriction state
+      case 0x27: case 0x2B: A.trm = d.slice(); return [0, none];
+      default: return [ACM_BAD, none];
+    }
+  }
+  function scrd(req, len, info, push) {
+    const ep = scrdEp(); { ep.requests++; if (ep.state !== 'active') { ep.state = 'active'; coreEvent('sep', 'first credential manager (scrd) request'); } }
+    const inPa = oolPA(ep.id, 'inAddr'), outPa = oolPA(ep.id, 'outAddr'), b = inPa && len ? rdBytes(inPa, len) : new Uint8Array(0);
+    let err = 0, out = new Uint8Array(0);
+    const isCmd = b.length >= 8 && u32(b, 0) === 0x53435244, cmd = isCmd ? b[4] : -1;
+    if (isCmd) [err, out] = acm(cmd, b.subarray(8)); else if (b.length) err = ACM_BAD;     // request 2 carries no command
+    if (req === 4) out = cat(new Uint8Array([1, 0, 8, 0, 0, 0, 0, 0]), out);
+    if (out.length && outPa) wrBytes(outPa, out);
+    L('scrd', req, info, len, 'cmd', cmd, hex(b.subarray(8, 72)), '->', err, hex(out.subarray(0, 64)));
+    push(BigInt(ep.id) | BigInt(req & 0xFF) << 8n | BigInt(out.length) << 16n | BigInt(err >>> 0) << 32n, 0);
+  }
   const fn = (msg, ep, push, pushLater) => {
     const e = Number(msg & 0xFFn), tag = Number((msg >> 8n) & 0xFFn), op = Number((msg >> 16n) & 0xFFn), param = Number((msg >> 24n) & 0xFFn);
     const data = Number(msg >> 32n);
@@ -603,6 +647,7 @@ function sepOS(cfg, lg, m, pack) {
     if (e === 0xFF) rom(op, param, data, tag, push);
     else if (e === 0 && tag) control(op, param, data, tag, push);
     else if (e === 8) sks(op, param, data, tag, pushLater ? ((msg, ep) => pushLater(msg, ep)) : push);
+    else if (scrdEp() && e === scrdEp().id) scrd(tag, op | param << 8, data, pushLater ? ((msg, ep) => pushLater(msg, ep)) : push);
     else if (e === 0xFE && op === 16) {
       // EP_BOOTSTRAP op 16: the AP hands sepOS its shared buffer (data = page). Once sepOS has it, it reports
       // "OS active" on the control endpoint: EP 0, untagged, opcode 21 (AppleSEPControl rx -> notifyOSActive).
@@ -1233,3 +1278,4 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
 
 if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk, packBlocks, unpackBlocks };
 if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };
+if (typeof module !== 'undefined') module.exports.__sepOS = sepOS;
