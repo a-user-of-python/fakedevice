@@ -1161,7 +1161,7 @@ function makeSpmi(m, aic, base, size, sm, epoch) {
     if (!w) for (let i = 0; i < n; i += 4) { let v = 0; for (let k = 0; k < 4 && i + k < n; k++) v |= (here ? rd(ad + i + k) : 0) << (8 * k); rsp.push(v >>> 0); }
     req = []; bank[sm.rspInt >> 5] |= 1 << (sm.rspInt & 31); line();                // one event per answer, latched until acknowledged
   };
-  return { name: 'spmi0#0', base, size, log, chip, unknown: new Set(),
+  return { name: sm.node + '#0', base, size, log, chip, unknown: new Set(),
     read(off) { const o = Number(off);
       if (o === 0) return BigInt((rsp.length ? 0 : 1 << 24) | (req.length ? 0 : 1 << 8) | Math.min(rsp.length, 255) << 16 >>> 0);
       if (o === 8) { const v = rsp.length ? rsp.shift() : 0; line(); return BigInt(v); }
@@ -1177,10 +1177,66 @@ function makeSpmi(m, aic, base, size, sm, epoch) {
     restore: s => { chip.clear(); for (const [k, v] of s.chip) chip.set(k, v); rsp.length = 0; rsp.push(...s.rsp); req = s.req.slice(); bank = Uint32Array.from(s.bank); mask = Uint32Array.from(s.mask); latched = s.latched; epoch = s.epoch; } };
 }
 
+// ---------------- PCI Express host (apcie,t8030) with nothing plugged in ----------------
+// The modem's kernel driver (AppleBasebandI19) needs the port-control function of Apple's PCIe driver before it publishes itself, and CommCenter restarts for ever
+// without it. Register names and bits: Linux drivers/pci/controller/pcie-apple.c (same controller family), checked against AppleT8030PCIe's own polls.
+// Windows (reg of the apcie node): core at +0, reference clock (PHY) block at +0x80000 with one lane block per port from +0x88000, ports at +0x1000000 * (n + 1).
+// What answers is only the controller itself: clocks acknowledge, a port with its clock on is ready. No link comes up, and the configuration space of a device that is
+// not there reads as all ones, as on a phone whose modem does not answer.
+function makeApcie(base, size) {
+  const reg = new Map(), unknown = new Map(), log = [];
+  const dart = { 0: 0x8C000000, 4: 1, 0x80: 0x03020100, 0x84: 0x07060504, 0x88: 0x0B0A0908, 0x8C: 0x0F0E0D0C };   // a port's DART at power-on: 4 KB pages (2^12), access region protection (bit 31, dart-options bit 1), bypass possible, stream n uses table n
+  const g = o => { const v = reg.get(o); return v !== undefined ? v : o >= 0x1000000 && o < 0x5000000 && (o & 0xFFC000) === 0x8000 ? dart[o & 0x3FFF] || 0 : 0; };
+  const rd = o => {
+    const v = g(o);
+    if (o === 0x28) return v | (g(0x24) & 1) << 4;                                 // CORE_RC_PHYIF_STAT: reference clock, once CORE_RC_PHYIF_CTL runs
+    if (o === 0x58) return v | (g(0x50) & 1);                                      // CORE_RC_STAT: ready, once CORE_RC_CTL runs
+    if (o >= 0x80000 && o < 0x98000 && (o & 0x3FFF) === 0) return v & ~0xC | (v & 3) << 2;   // lane configuration: reference clock requests and acknowledges
+    if (o >= 0x1000000 && o < 0x5000000 && (o & 0xFFFFFF) === 0x8020) return v & ~4;                                  // a port's DART (at +0x8000): a TLB operation is done at once (bit 2 = busy)
+    if (o >= 0x1000000 && (o & 0xFFFFFF) === 0x804) return v | (g(o - 4) & 1);     // PORT_STATUS: ready, once PORT_APPCLK is on
+    return v;
+  };
+  return { name: 'apcie', base, size, log, unknown, reg,
+    read(off) { const o = Number(off), v = rd(o); if (log.length < 4096) log.push(['r', o, 4, v]); return BigInt(v >>> 0); },
+    write(off, val) {
+      const o = Number(off), v = Number(BigInt.asUintN(32, BigInt(val))); if (log.length < 4096) log.push(['w', o, 4, v]);
+      if (o >= 0x1000000 && (o & 0xFFFFFF) === 0x100) { reg.set(o, g(o) & ~v); return; }    // PORT_INTSTAT: write 1 to clear
+      reg.set(o, v);
+    },
+    snapshot: () => ({ reg: [...reg] }), restore: s => { reg.clear(); for (const [k, v] of s.reg) reg.set(k, v); } };
+}
+
+// Configuration space (bus << 20 | device << 15 | function << 12): port n is the bridge at bus 0 device n, a DesignWare root port with the usual capability chain
+// (power management 0x40, MSI 0x50, PCI Express 0x70, error reporting 0x100). Link status says no link, slot status says no card; everything else reads as all ones.
+// Not read from a real A13: the device id (0x100c is the M1's root port) and the capability offsets (DesignWare's defaults).
+function makePcieConfig(base, size, ports) {
+  const log = [], spaces = new Map();
+  const fresh = p => { const d = new DataView(new ArrayBuffer(4096)); const W = { 0: 0x100C106B, 4: 0x00100000, 8: 0x06040001, 0xC: 0x00010000, 0x34: 0x40, 0x40: 0xC8035001, 0x50: 0x018A7005, 0x70: 0x01420010, 0x74: 0x8001,
+    0x7C: (p << 24 | 0x73DC12) >>> 0, 0x80: 0x10010000, 0x90: 0, 0x9C: 6, 0xA0: 2, 0x100: 0x00020001 }; for (const k in W) d.setUint32(Number(k), W[k], true); return d; };
+  for (const p of ports) spaces.set(p, fresh(p));
+  const RO = new Set([0, 8, 0x34, 0x40, 0x74, 0x7C, 0x94, 0x9C, 0x100]);
+  const at = o => o < 0x100000 && (o >> 12 & 7) === 0 ? spaces.get(o >> 15) : undefined;
+  return { name: 'apcie-config', base, size, log, spaces,
+    read(off, n) {
+      const o = Number(off), d = at(o), k = o & 0xFFF; n = n || 4; if (log.length < 4096) log.push(['r', o, n]);
+      if (!d) return (1n << BigInt(8 * n)) - 1n;
+      let v = 0n; for (let i = n - 1; i >= 0; i--) v = v << 8n | BigInt(d.getUint8((k + i) & 0xFFF)); return v;
+    },
+    write(off, val, n) {
+      const o = Number(off), d = at(o), k = o & 0xFFF; n = n || 4; if (log.length < 4096) log.push(['w', o, n, val]);
+      if (!d || RO.has(k & ~3)) return;
+      let v = BigInt(val); for (let i = 0; i < n; i++, v >>= 8n) {
+        const a = k + i; if (a === 6 || a === 7 || a === 0x52 || a === 0x82 || a === 0x83 || (a >= 0x10 && a < 0x18)) continue;   // status bytes; a root port of this kind has no BARs
+        d.setUint8(a, Number(v & 0xFFn));
+      }
+    },
+    snapshot: () => [...spaces].map(([p, d]) => [p, new Uint8Array(d.buffer.slice(0))]), restore: s => { for (const [p, b] of s) spaces.set(p, new DataView(Uint8Array.from(b).buffer)); } };
+}
+
 function nodeRegs(pack, name, armIoBase) {
   const n = (pack.armIoMirror || []).find(x => x.name === name); if (!n) return null;
   const b = Buffer.from((n.props.find(p => p.name === 'reg') || {}).hex || '', 'hex');
-  const out = []; for (let i = 0; i + 16 <= b.length; i += 16) out.push([armIoBase + b.readBigUInt64LE(i), b.readBigUInt64LE(i + 8)]);
+  const out = []; for (let i = 0; i + 16 <= b.length; i += 16) { const c = b.readBigUInt64LE(i); out.push([c >= 0x600000000n ? c : armIoBase + c, b.readBigUInt64LE(i + 8)]); }   // arm-io's second range (PCIe) maps 1:1
   return out;
 }
 
@@ -1293,6 +1349,18 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     // The date at power-on: the visitor's clock in the page. Node boots start on a fixed day (iOS 14.8's release) so that they repeat; RTC_NOW=<unix time> changes it.
     if (r) { out.spmi = makeSpmi(m, out.aic, r[0][0], r[0][1], sm, opts.now !== undefined ? opts.now : Number(env.RTC_NOW || 1631556000)); m.addDevice(out.spmi); claimed.add(sm.node + '#0'); }
   }
+  if (pack.spmiModel1 && out.aic) {               // bus 1: the same controller; its one chip belongs to the modem, which has no power, so no request to it is acknowledged
+    const sm = pack.spmiModel1, r = nodeRegs(pack, sm.node, armIoBase);
+    if (r) { out.spmi1 = makeSpmi(m, out.aic, r[0][0], r[0][1], sm, 0); m.addDevice(out.spmi1); claimed.add(sm.node + '#0'); }
+  }
+  if (pack.pcieModel) {                           // every window of the controller, its ports and their DARTs is in one model, the configuration space in another
+    const pm = pack.pcieModel, r = nodeRegs(pack, pm.node, armIoBase);
+    if (r) {
+      out.apcie = makeApcie(r[1][0], 0x10000000n); m.addDevice(out.apcie);
+      out.apcieConfig = makePcieConfig(r[0][0], r[0][1], pm.ports); m.addDevice(out.apcieConfig);
+      r.forEach(([a], i) => { if (a >= 0x600000000n) claimed.add(pm.node + '#' + i); }); for (const d of pm.darts || []) claimed.add(d + '#0');
+    }
+  }
   if (pack.nvmeModel && out.aic) {
     const nm = pack.nvmeModel, r = nodeRegs(pack, nm.node, armIoBase), w = nm.window ?? nm.regIndex;
     const imgPath = opts.image !== undefined ? opts.image : (nm.image ? require('path').join(__dirname, '..', nm.image) : null);
@@ -1397,3 +1465,4 @@ if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay
 if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };
 if (typeof module !== 'undefined') module.exports.__sepOS = sepOS;
 if (typeof module !== 'undefined') module.exports.__makeSpmi = makeSpmi;
+if (typeof module !== 'undefined') module.exports.__pcie = { makeApcie, makePcieConfig };

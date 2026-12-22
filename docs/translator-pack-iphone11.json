@@ -4429,6 +4429,408 @@
         }
       ],
       "children": []
+    },
+    {
+      "name": "spmi1",
+      "props": [
+        {
+          "name": "#interrupt-cells",
+          "hex": "01000000"
+        },
+        {
+          "name": "interrupt-controller",
+          "hex": ""
+        },
+        {
+          "name": "compatible",
+          "hex": "73706d692c743830313500"
+        },
+        {
+          "name": "#num-fault-irqs",
+          "hex": "16000000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "870000000400000087000000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "c0000000f4000000c4000000c5000000c8000000c9000000ca000000cc000000cd000000d0000000d1000000d2000000d3000000d4000000d5000000d6000000d8000000d9000000da000000db000000dc000000dd000000de000000df000000"
+        },
+        {
+          "name": "fault-counters-enabled",
+          "hex": "01000000"
+        },
+        {
+          "name": "queue-reset",
+          "hex": "03000000"
+        },
+        {
+          "name": "reg",
+          "hex": "0047183d000000000001000000000000004d183d000000000001000000000000004e183d0000000064000000000000001440183d000000000400000000000000"
+        },
+        {
+          "name": "max-transaction-time",
+          "hex": "20a10700"
+        },
+        {
+          "name": "device_type",
+          "hex": "696e746572727570742d636f6e74726f6c6c657200"
+        },
+        {
+          "name": "reg-vers",
+          "hex": "01000000"
+        },
+        {
+          "name": "queue-depth",
+          "hex": "0001000000010000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "87000000"
+        },
+        {
+          "name": "#address-cells",
+          "hex": "00000000"
+        }
+      ],
+      "children": [
+        {
+          "name": "baseband-spmi",
+          "props": [
+            {
+              "name": "AAPL,phandle",
+              "hex": "88000000"
+            },
+            {
+              "name": "device_type",
+              "hex": "6261736562616e642d73706d6900"
+            },
+            {
+              "name": "reg",
+              "hex": "0d0000000300000000000000040000000000000000000000"
+            }
+          ],
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "apcie",
+      "props": [
+        {
+          "name": "power-gates",
+          "hex": "7d0000007e000000800000003c000000"
+        },
+        {
+          "name": "reg",
+          "hex": "00000010060000000000000100000000000000000600000000400000000000000000080006000000000009000000000000000c000600000000800100000000000000000c06000000008000000000000000c02b3d00000000001000000000000000000001060000000080000000000000000001010600000000100000000000000080080006000000004000000000000000400c00060000000080000000000000000000020600000000800000000000000000010206000000001000000000000000c0080006000000004000000000000000800c0006000000008000000000000000000003060000000080000000000000000001030600000000100000000000000000090006000000004000000000000000c00c0006000000008000000000000000000004060000000080000000000000000001040600000000100000000000000040090006000000004000000000000000000d00060000000080000000000000"
+        },
+        {
+          "name": "clock-gates",
+          "hex": "7d0000007e000000800000003c000000"
+        },
+        {
+          "name": "#address-cells",
+          "hex": "03000000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "cd000000"
+        },
+        {
+          "name": "msi-vector-offset",
+          "hex": "20020000"
+        },
+        {
+          "name": "pci-aer-correctable",
+          "hex": "00000000"
+        },
+        {
+          "name": "bus-range",
+          "hex": "0000000008000000"
+        },
+        {
+          "name": "lane-cfg",
+          "hex": "00000000"
+        },
+        {
+          "name": "function-debug_gpio",
+          "hex": "230000004f495047a200000001010000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "04000000"
+        },
+        {
+          "name": "dev-range",
+          "hex": "00000000ff000000"
+        },
+        {
+          "name": "compatible",
+          "hex": "61706369652c743830333000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "14020000170200001a0200001d020000"
+        },
+        {
+          "name": "msi-address",
+          "hex": "00f0ffff00000000"
+        },
+        {
+          "name": "pci-aer-uncorrectable",
+          "hex": "01000000"
+        },
+        {
+          "name": "ranges",
+          "hex": "0000004300000020060000000000002006000000000000a00100000000000002000000400000000000000040060000000000004000000000"
+        },
+        {
+          "name": "#ports",
+          "hex": "04000000"
+        },
+        {
+          "name": "link-state-power",
+          "hex": "00000000000000000000000000000000"
+        },
+        {
+          "name": "device_type",
+          "hex": "70636900"
+        },
+        {
+          "name": "#size-cells",
+          "hex": "02000000"
+        },
+        {
+          "name": "msi-parent-controller",
+          "hex": "04000000"
+        },
+        {
+          "name": "#msi-vectors",
+          "hex": "20000000"
+        }
+      ],
+      "children": [
+        {
+          "name": "pci-bridge3",
+          "props": [
+            {
+              "name": "pci-l1pm-control",
+              "hex": "0f19554000000000"
+            },
+            {
+              "name": "#msi-vectors",
+              "hex": "08000000"
+            },
+            {
+              "name": "#address-cells",
+              "hex": "01000000"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "d1000000"
+            },
+            {
+              "name": "AAPL,unit-string",
+              "hex": "303030333030303000"
+            },
+            {
+              "name": "function-clkreq",
+              "hex": "230000004f4950472000000002000000"
+            },
+            {
+              "name": "built-in",
+              "hex": ""
+            },
+            {
+              "name": "manual-enable",
+              "hex": ""
+            },
+            {
+              "name": "maximum-link-speed",
+              "hex": "02000000"
+            },
+            {
+              "name": "function-perst",
+              "hex": "230000004f4950472200000000000000"
+            },
+            {
+              "name": "t-refclk-to-perst",
+              "hex": "64000000"
+            },
+            {
+              "name": "function-dart_force_active",
+              "hex": "d600000074636146"
+            },
+            {
+              "name": "function-dart_request_sid",
+              "hex": "d600000071655253"
+            },
+            {
+              "name": "default-apcie-options",
+              "hex": "00000080"
+            },
+            {
+              "name": "manual-enable-s2r",
+              "hex": ""
+            },
+            {
+              "name": "apcie-port",
+              "hex": "03000000"
+            },
+            {
+              "name": "function-dart_release_sid",
+              "hex": "d60000006c655253"
+            },
+            {
+              "name": "function-dart_self",
+              "hex": "d6000000666c6553"
+            },
+            {
+              "name": "msi-vector-base",
+              "hex": "18000000"
+            },
+            {
+              "name": "#size-cells",
+              "hex": "00000000"
+            }
+          ],
+          "children": [
+            {
+              "name": "baseband-pcie",
+              "props": [
+                {
+                  "name": "pci-l1pm-control",
+                  "hex": "0f00554000000000"
+                },
+                {
+                  "name": "pci-aspm-default",
+                  "hex": "02000000"
+                },
+                {
+                  "name": "AAPL,unit-string",
+                  "hex": "303030303030303000"
+                },
+                {
+                  "name": "pci-max-latency",
+                  "hex": "08100810"
+                },
+                {
+                  "name": "AAPL,phandle",
+                  "hex": "d2000000"
+                },
+                {
+                  "name": "iommu-parent",
+                  "hex": "d7000000"
+                },
+                {
+                  "name": "#address-cells",
+                  "hex": "01000000"
+                },
+                {
+                  "name": "#size-cells",
+                  "hex": "00000000"
+                },
+                {
+                  "name": "device_type",
+                  "hex": "706369652d64657669636500"
+                }
+              ],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dart-apcie3",
+      "props": [
+        {
+          "name": "manual-availability",
+          "hex": "01000000"
+        },
+        {
+          "name": "compatible",
+          "hex": "646172742c743830323000"
+        },
+        {
+          "name": "page-size",
+          "hex": "00100000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "04000000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "1e020000"
+        },
+        {
+          "name": "reg",
+          "hex": "00800004060000000040000000000000"
+        },
+        {
+          "name": "vm-offset",
+          "hex": "0000000000000008"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "d6000000"
+        },
+        {
+          "name": "error-reflector",
+          "hex": "00c0ff3c02000000"
+        },
+        {
+          "name": "device_type",
+          "hex": "6461727400"
+        },
+        {
+          "name": "dart-options",
+          "hex": "17000000"
+        },
+        {
+          "name": "vm-base",
+          "hex": "00001000"
+        },
+        {
+          "name": "diag-config",
+          "hex": "00210080"
+        },
+        {
+          "name": "instance",
+          "hex": "545241444441525400000000"
+        },
+        {
+          "name": "tlb-invalid-refetch",
+          "hex": ""
+        },
+        {
+          "name": "vm-size",
+          "hex": "0000e03f"
+        }
+      ],
+      "children": [
+        {
+          "name": "mapper-apcie3",
+          "props": [
+            {
+              "name": "compatible",
+              "hex": "696f6d6d752d6d617070657200"
+            },
+            {
+              "name": "device_type",
+              "hex": "646172742d6d617070657200"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "d7000000"
+            }
+          ],
+          "children": []
+        }
+      ]
     }
   ],
   "iopRegions": [
@@ -5785,6 +6187,114 @@
         }
       ],
       "children": []
+    },
+    {
+      "name": "baseband",
+      "props": [
+        {
+          "name": "class",
+          "hex": "03000000"
+        },
+        {
+          "name": "function-pmu_exton_config",
+          "hex": "5f00000034574b703930506700000007"
+        },
+        {
+          "name": "backpowering-pin-count",
+          "hex": "00000000"
+        },
+        {
+          "name": "device-imei",
+          "hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "name": "function-bb_on",
+          "hex": "5f00000034574b703730506700008000"
+        },
+        {
+          "name": "backpowering-alias-count",
+          "hex": "01000000"
+        },
+        {
+          "name": "function-coredump",
+          "hex": "230000004f4950472c00000001010000"
+        },
+        {
+          "name": "region-sku",
+          "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "f6000000"
+        },
+        {
+          "name": "function-pmu_exton",
+          "hex": "5f00000034524b703930506700000002"
+        },
+        {
+          "name": "imeisv",
+          "hex": "12000000"
+        },
+        {
+          "name": "function-pcie_port_control",
+          "hex": "cd00000043747250d1000000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "230000005f000000"
+        },
+        {
+          "name": "spmi-device",
+          "hex": "88000000"
+        },
+        {
+          "name": "compatible",
+          "hex": "6261736562616e642c69313900"
+        },
+        {
+          "name": "function-sac",
+          "hex": "f7000000434341533064636c306d6163316d6163326d6163336d6163346d6163356d6163366d6163376d6163386d6163396d6163416d6163426d6163436d6163446d6163456d6163466d6163786f7270"
+        },
+        {
+          "name": "default-options",
+          "hex": "04000000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "2d0000000400000010000000"
+        },
+        {
+          "name": "backpowering-alias0",
+          "hex": "66756e6374696f6e2d636f726564756d7000"
+        },
+        {
+          "name": "device_type",
+          "hex": "6261736562616e6400"
+        },
+        {
+          "name": "function-reset_det",
+          "hex": "230000004f4950472d00000000000000"
+        },
+        {
+          "name": "config",
+          "hex": "fa000000f401000000000000e8030000640000006400000000000000000000000000000064000000"
+        }
+      ],
+      "children": []
+    },
+    {
+      "name": "sacm",
+      "props": [
+        {
+          "name": "compatible",
+          "hex": "7361636d2c3100"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "f7000000"
+        }
+      ],
+      "children": []
     }
   ],
   "iBootFilledProps": {
@@ -5878,6 +6388,23 @@
         "label": "Mute",
         "latch": true
       }
+    ]
+  },
+  "spmiModel1": {
+    "note": "SPMI bus 1, same controller as bus 0. Only the modem's power chip (baseband-spmi, slave 13) is listed; it is not modelled and never acknowledges, like a modem without power. Bus line: AIC 244.",
+    "node": "spmi1",
+    "irq": 244,
+    "rspInt": 192,
+    "slave": -1
+  },
+  "pcieModel": {
+    "note": "PCI Express host of the A13 with only the modem's port 3, as in Apple's device tree. No link comes up. iOS assumes an iPhone 11 has a modem (libTelephonyUtilDynamic's table), and CommCenter restarts for ever unless Apple's modem driver publishes itself, which needs this host.",
+    "node": "apcie",
+    "darts": [
+      "dart-apcie3"
+    ],
+    "ports": [
+      3
     ]
   }
 }
