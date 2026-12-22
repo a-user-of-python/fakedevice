@@ -2399,3 +2399,19 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   the visitor's in the page, 2021-09-13 in Node so that boots repeat (RTC_NOW).
 - Cold boots to 5e9 with slices of 5e6, 6e6, 7e6 and 8e6, buttons on and off: 8 of 8 without a panic (before: 5 of 8). Test: tools/spmi_test.cjs.
 - The buttons model is on by default in Node too. Snapshots from before this have another device list and need the code they were made with.
+
+## r156 (2026-12-22): firmware regions moved out of the kernel's RAM (panic "page is not free"); the page loads the current pack
+
+- A cold boot of r154 panicked at 37,173,230,252: "pmap_mark_page_as_ppl_page_internal: page is not free, pa=0x8103ac000". From its snapshot at 2e10 the panic comes at the same instruction with the page JIT,
+  with the interpreter, with every TLBI and TTBR0 write flushing everything, and with the core from before r153: not the CPU core.
+- Cause: the device tree put the firmware regions of the SIO at 0x810000000 and the SEP at 0x820000000, 8 MB each, inside the RAM the kernel manages (0x800800000 to 0x8C0000000).
+  RTBuddy maps the SIO's for good, read-only, and the kernel also hands its pages out as free memory. Programs and files on those pages do no harm; a page table there is refused, as the
+  page still has a mapping. Which page a table gets depends on timing, so some boots passed.
+- Now 0x8F0000000 and 0x8F8000000, above the managed RAM.
+- TRAP: the address is in the pack twice. `iopRegions` fills region-base; RTBuddy maps what `iBootAddedProps` says in segment-ranges (raw hex). Changing iopRegions alone changed nothing (tried; also the
+  reason r21's move of the ANS region had no effect). buildBootArgs now reads both and refuses a pack with a region inside the kernel's RAM.
+- Needs a cold boot: older snapshots keep the old mapping and can still panic.
+- Not the cause: store-exclusives always succeed in both cores (no exclusive monitor). With a monitor added the panic stays. Not kept.
+- How to find such a thing: read pv_head_table for the page (x21 + 1480 at the panic), follow the entry to the PTE that maps it, then look at the whole range that table maps.
+- The page loads translator-pack-iphone11.json in place of the pack inside boot.js, and that file was old: no r146 maxvnodes and no r147 clock rate (tickDiv 16, now 64), so boots on the site
+  ran with a guest clock 4 times too fast for the instruction rate. build_site.mjs now writes both JSON files from boot.js.

@@ -35,6 +35,10 @@ const shc = 'var KRNL11_SH_CDHASH_B64 = "' + Buffer.from(shHash, 'hex').toString
 try { process.stdout.write(execFileSync('python3', ['tools/fdop_ksh_cdhash.py', 'build/volumes.fdop', 'shell/out/krnl11-sh'], { cwd: new URL('..', import.meta.url).pathname }).toString()); }
 catch (e) { console.warn('WARNING: build/volumes.fdop carries an older krnl11-sh than shell/out/krnl11-sh (the page trusts the patch copy, so it still boots; rebuild the patch with tools/make_overlay_patch.py to ship the new shell):\n' + (e.stdout || '').toString()); }
 const coreAll = core + fdop + shc + fast;
+// The page loads its pack from a file next to it, in place of the one inside boot.js: write that file (and its copy in build/) from boot.js.
+import { createRequire } from 'module';
+const pack = JSON.stringify(createRequire(import.meta.url)('./boot.js').BUILTIN_PACK, null, 2) + '\n';
+for (const f of ['./translator-pack-iphone11.json', '../docs/translator-pack-iphone11.json']) writeFileSync(new URL(f, import.meta.url), pack);
 let h = readFileSync(page, 'utf8');
 const i = h.indexOf('<script>') + 8, j = h.indexOf('</script>', i);
 h = h.slice(0, i) + '\n' + coreAll + h.slice(j);

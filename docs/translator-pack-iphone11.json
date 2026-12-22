@@ -229,6 +229,14 @@
     "name": "defaults",
     "extraProps": [
       {
+        "name": "kern.maxvnodes",
+        "hex": "44160000"
+      },
+      {
+        "name": "kern.maxkfsevents",
+        "hex": "00040000"
+      },
+      {
         "name": "pmap-io-ranges",
         "hex": "00000020060000000000004000000000270000006549435000002c4102000000004000000000000007400000545241440040003502000000004000000000000007400000545241440000c04a02000000004000000000000007400000545241440000303b02000000004000000000000007400000545241440040023902000000004000000000000007400000545241440080023902000000004000000000000007400000545241440000036702000000004000000000000007400000545241440000046702000000004000000000000007400000545241440000026702000000004000000000000007400000554d4d530000016902000000004000000000000007400000545241440000806b02000000004000000000000007400000545241440000816b02000000004000000000000007400000545241440000826b020000000040000000000000074000005452414400400065020000000040000000000000074000005452414400c0006502000000004000000000000007400000545241440000206302000000004000000000000007400000545241440080ac2b020000000040000000000000074000005452414400c0ac2b02000000004000000000000007400000554d4d530000ad2b02000000004000000000000007400000545241440040ad2b02000000004000000000000007400000554d4d530080ad2b02000000004000000000000007400000545241440040703002000000004000000000000007400000545241440000703002000000004000000000000007400000554d4d530080000106000000004000000000000007400000444953440080000206000000004000000000000007400000444953440080000306000000004000000000000007400000444953440080000406000000004000000000000007400000444953440080ce7a02000000004000000000000007400000654d564e0040cf7a02000000004000000000000007400000654d564e0000c57a02000000008000000000000007400000315452530080323d0200000000400000000000000740000054524144004000120900000000400000000000000740000054415547000000130900000000400000000000000740000054415547004000130900000000400000000000000740000054415547"
       }
@@ -952,7 +960,260 @@
       ]
     }
   },
-  "armIoMirror": [{"name":"spmi0","props":[{"name":"#interrupt-cells","hex":"01000000"},{"name":"interrupt-controller","hex":""},{"name":"compatible","hex":"73706d692c743830313500"},{"name":"#num-fault-irqs","hex":"19000000"},{"name":"interrupt-parent","hex":"840000000400000084000000"},{"name":"interrupts","hex":"c0000000ef000000c4000000c5000000c6000000c7000000c8000000c9000000ca000000cb000000cc000000cd000000d0000000d1000000d2000000d3000000d4000000d5000000d6000000d8000000d9000000da000000db000000dc000000dd000000de000000df000000"},{"name":"fault-counters-enabled","hex":"01000000"},{"name":"queue-reset","hex":"03000000"},{"name":"reg","hex":"0007183d000000000001000000000000000d183d000000000001000000000000000e183d0000000064000000000000001400183d000000000400000000000000"},{"name":"reg-vers","hex":"01000000"},{"name":"device_type","hex":"696e746572727570742d636f6e74726f6c6c657200"},{"name":"AAPL,phandle","hex":"84000000"},{"name":"queue-depth","hex":"0001000000010000"},{"name":"#address-cells","hex":"00000000"}],"children":[{"name":"spmi-pmu","props":[{"name":"info-rtc_alarm_ctrl","hex":"00110000"},{"name":"info-fault_log","hex":"0018000003000000"},{"name":"info-fault_name-12","hex":"6c646f355f75766c6f00"},{"name":"info-fault_name-4","hex":"7664646f765f686900"},{"name":"function-get_pdod","hex":"5f0000005279656b31444442"},{"name":"info-fault_name-5","hex":"62746e5f72737400"},{"name":"info-rtc_alarm_event","hex":"0c110000"},{"name":"info-fault_name-18","hex":"7761746368646f675f666c7400"},{"name":"upo-shutdown-delay","hex":"00000000"},{"name":"interrupt-parent","hex":"84000000"},{"name":"hw-name","hex":"6176757300"},{"name":"info-fault_name-6","hex":"637261736800"},{"name":"info-fault_name-13","hex":"73706d695f6e61636b00"},{"name":"interrupts","hex":"02000000"},{"name":"info-rtc_alarm_ctrl_en_mask","hex":"40000000"},{"name":"info-scrpad_lpm_log","hex":"80af0000"},{"name":"is-primary","hex":"01000000"},{"name":"info-fault_name-7","hex":"666f7263655f6f666600"},{"name":"info-rtc","hex":"02110000"},{"name":"info-fault_name-8","hex":"77646f6700"},{"name":"info-fault_name-14","hex":"6e74635f7368646e00"},{"name":"has-fw","hex":"01000000"},{"name":"info-rtc_irq_mask_offset","hex":"0d110000"},{"name":"info-scrpad_lpm_ctrl","hex":"dcaf0000"},{"name":"info-fault_name-9","hex":"6462675f72737400"},{"name":"AAPL,phandle","hex":"85000000"},{"name":"info-scrpad","hex":"00a0000000100000"},{"name":"info-rtc_alarm_monitor_mask","hex":"01000000"},{"name":"info-fault_name-15","hex":"64626c636c6b5f746f00"},{"name":"info-fault_name-0","hex":"706f7200"},{"name":"info-rtc_alarm_offset","hex":"08110000"},{"name":"info-fault_name-10","hex":"736f63686f7400"},{"name":"device_type","hex":"73706d692d706d7500"},{"name":"compatible","hex":"706d752c73706d6900706d752c6176757300"},{"name":"info-fault_name-1","hex":"72737400"},{"name":"info-rtc_alarm_mask","hex":"01000000"},{"name":"info-fault_name-16","hex":"77616c6c65745f637261736800"},{"name":"info-fault_name-2","hex":"6f7665725f74656d7000"},{"name":"info-leg_scrpad","hex":"009f0000"},{"name":"info-fault_name-11","hex":"62746e5f7368646e00"},{"name":"reg","hex":"0f0000000300000000000000040000000000000000000000"},{"name":"function-suspend_helper","hex":"1c00000054523253"},{"name":"info-fault_name-3","hex":"7664645f756e64657200"},{"name":"info-fault_name-17","hex":"7664645f75766c6f5f686f6c6400"},{"name":"info-id","hex":"000000000a000000"},{"name":"function-external_standby","hex":"5f0000005779656b4553424d"}],"children":[]}]},
+  "armIoMirror": [
+    {
+      "name": "spmi0",
+      "props": [
+        {
+          "name": "#interrupt-cells",
+          "hex": "01000000"
+        },
+        {
+          "name": "interrupt-controller",
+          "hex": ""
+        },
+        {
+          "name": "compatible",
+          "hex": "73706d692c743830313500"
+        },
+        {
+          "name": "#num-fault-irqs",
+          "hex": "19000000"
+        },
+        {
+          "name": "interrupt-parent",
+          "hex": "840000000400000084000000"
+        },
+        {
+          "name": "interrupts",
+          "hex": "c0000000ef000000c4000000c5000000c6000000c7000000c8000000c9000000ca000000cb000000cc000000cd000000d0000000d1000000d2000000d3000000d4000000d5000000d6000000d8000000d9000000da000000db000000dc000000dd000000de000000df000000"
+        },
+        {
+          "name": "fault-counters-enabled",
+          "hex": "01000000"
+        },
+        {
+          "name": "queue-reset",
+          "hex": "03000000"
+        },
+        {
+          "name": "reg",
+          "hex": "0007183d000000000001000000000000000d183d000000000001000000000000000e183d0000000064000000000000001400183d000000000400000000000000"
+        },
+        {
+          "name": "reg-vers",
+          "hex": "01000000"
+        },
+        {
+          "name": "device_type",
+          "hex": "696e746572727570742d636f6e74726f6c6c657200"
+        },
+        {
+          "name": "AAPL,phandle",
+          "hex": "84000000"
+        },
+        {
+          "name": "queue-depth",
+          "hex": "0001000000010000"
+        },
+        {
+          "name": "#address-cells",
+          "hex": "00000000"
+        }
+      ],
+      "children": [
+        {
+          "name": "spmi-pmu",
+          "props": [
+            {
+              "name": "info-rtc_alarm_ctrl",
+              "hex": "00110000"
+            },
+            {
+              "name": "info-fault_log",
+              "hex": "0018000003000000"
+            },
+            {
+              "name": "info-fault_name-12",
+              "hex": "6c646f355f75766c6f00"
+            },
+            {
+              "name": "info-fault_name-4",
+              "hex": "7664646f765f686900"
+            },
+            {
+              "name": "function-get_pdod",
+              "hex": "5f0000005279656b31444442"
+            },
+            {
+              "name": "info-fault_name-5",
+              "hex": "62746e5f72737400"
+            },
+            {
+              "name": "info-rtc_alarm_event",
+              "hex": "0c110000"
+            },
+            {
+              "name": "info-fault_name-18",
+              "hex": "7761746368646f675f666c7400"
+            },
+            {
+              "name": "upo-shutdown-delay",
+              "hex": "00000000"
+            },
+            {
+              "name": "interrupt-parent",
+              "hex": "84000000"
+            },
+            {
+              "name": "hw-name",
+              "hex": "6176757300"
+            },
+            {
+              "name": "info-fault_name-6",
+              "hex": "637261736800"
+            },
+            {
+              "name": "info-fault_name-13",
+              "hex": "73706d695f6e61636b00"
+            },
+            {
+              "name": "interrupts",
+              "hex": "02000000"
+            },
+            {
+              "name": "info-rtc_alarm_ctrl_en_mask",
+              "hex": "40000000"
+            },
+            {
+              "name": "info-scrpad_lpm_log",
+              "hex": "80af0000"
+            },
+            {
+              "name": "is-primary",
+              "hex": "01000000"
+            },
+            {
+              "name": "info-fault_name-7",
+              "hex": "666f7263655f6f666600"
+            },
+            {
+              "name": "info-rtc",
+              "hex": "02110000"
+            },
+            {
+              "name": "info-fault_name-8",
+              "hex": "77646f6700"
+            },
+            {
+              "name": "info-fault_name-14",
+              "hex": "6e74635f7368646e00"
+            },
+            {
+              "name": "has-fw",
+              "hex": "01000000"
+            },
+            {
+              "name": "info-rtc_irq_mask_offset",
+              "hex": "0d110000"
+            },
+            {
+              "name": "info-scrpad_lpm_ctrl",
+              "hex": "dcaf0000"
+            },
+            {
+              "name": "info-fault_name-9",
+              "hex": "6462675f72737400"
+            },
+            {
+              "name": "AAPL,phandle",
+              "hex": "85000000"
+            },
+            {
+              "name": "info-scrpad",
+              "hex": "00a0000000100000"
+            },
+            {
+              "name": "info-rtc_alarm_monitor_mask",
+              "hex": "01000000"
+            },
+            {
+              "name": "info-fault_name-15",
+              "hex": "64626c636c6b5f746f00"
+            },
+            {
+              "name": "info-fault_name-0",
+              "hex": "706f7200"
+            },
+            {
+              "name": "info-rtc_alarm_offset",
+              "hex": "08110000"
+            },
+            {
+              "name": "info-fault_name-10",
+              "hex": "736f63686f7400"
+            },
+            {
+              "name": "device_type",
+              "hex": "73706d692d706d7500"
+            },
+            {
+              "name": "compatible",
+              "hex": "706d752c73706d6900706d752c6176757300"
+            },
+            {
+              "name": "info-fault_name-1",
+              "hex": "72737400"
+            },
+            {
+              "name": "info-rtc_alarm_mask",
+              "hex": "01000000"
+            },
+            {
+              "name": "info-fault_name-16",
+              "hex": "77616c6c65745f637261736800"
+            },
+            {
+              "name": "info-fault_name-2",
+              "hex": "6f7665725f74656d7000"
+            },
+            {
+              "name": "info-leg_scrpad",
+              "hex": "009f0000"
+            },
+            {
+              "name": "info-fault_name-11",
+              "hex": "62746e5f7368646e00"
+            },
+            {
+              "name": "reg",
+              "hex": "0f0000000300000000000000040000000000000000000000"
+            },
+            {
+              "name": "function-suspend_helper",
+              "hex": "1c00000054523253"
+            },
+            {
+              "name": "info-fault_name-3",
+              "hex": "7664645f756e64657200"
+            },
+            {
+              "name": "info-fault_name-17",
+              "hex": "7664645f75766c6f5f686f6c6400"
+            },
+            {
+              "name": "info-id",
+              "hex": "000000000a000000"
+            },
+            {
+              "name": "function-external_standby",
+              "hex": "5f0000005779656b4553424d"
+            }
+          ],
+          "children": []
+        }
+      ]
+    },
     {
       "name": "ans",
       "props": [
@@ -4178,12 +4439,12 @@
     },
     {
       "nub": "iop-sio-nub",
-      "base": "0x810000000",
+      "base": "0x8F0000000",
       "size": "0x800000"
     },
     {
       "nub": "iop-sep-nub",
-      "base": "0x820000000",
+      "base": "0x8F8000000",
       "size": "0x800000"
     }
   ],
@@ -4374,7 +4635,7 @@
     "iop-sio-nub": [
       {
         "name": "segment-ranges",
-        "hex": "00000010080000000000000000000000000000000000000000004000000000000000401008000000000040000000000000000000000000000000400000000000"
+        "hex": "000000f008000000000000000000000000000000000000000000400000000000000040f008000000000040000000000000000000000000000000400000000000"
       },
       {
         "name": "segment-names",
@@ -4428,7 +4689,7 @@
     "iop-sep-nub": [
       {
         "name": "region-base",
-        "hex": "0000002008000000"
+        "hex": "000000f808000000"
       },
       {
         "name": "region-size",
@@ -4436,7 +4697,7 @@
       },
       {
         "name": "segment-ranges",
-        "hex": "00000020080000000000000000000000000000000000000000004000000000000000402008000000000040000000000000000000000000000000400000000000"
+        "hex": "000000f808000000000000000000000000000000000000000000400000000000000040f808000000000040000000000000000000000000000000400000000000"
       },
       {
         "name": "segment-names",
@@ -4569,9 +4830,9 @@
     ]
   },
   "timing": {
-    "note": "Virtual timer ticks (24 MHz CNTFRQ) charged per executed instruction. 41 (the historical value) made 60 s of kernel time ~35M instructions; sleeping waits are covered by WFI idle-skip. r100: CHOSEN 1 tick per 16 instructions (384M insn per guest second, still below a 6-core A13). At 4 ticks/insn the AGX firmware mapper's 20 s waitForAccelerator deadline expired before root mounted; at 1/16 the boot reaches krnl11# with the GPU firmware running.",
+    "note": "Virtual timer ticks (24 MHz CNTFRQ) charged per executed instruction. 41 (the historical value) made 60 s of kernel time ~35M instructions; sleeping waits are covered by WFI idle-skip. r100: CHOSEN 1 tick per 16 instructions (384M insn per guest second, still below a 6-core A13). At 4 ticks/insn the AGX firmware mapper's 20 s waitForAccelerator deadline expired before root mounted; at 1/16 the boot reaches krnl11# with the GPU firmware running. r147: 1 per 64 (1.5G insn per guest second, still below one A13 performance core); at 16 mediaserverd's startup outlasted its launch deadline and it restarted forever.",
     "ticksPerInsn": 1,
-    "tickDiv": 16
+    "tickDiv": 64
   },
   "chosenBlobs": {
     "note": "iBoot-provided /chosen NVRAM handoff: nvram-total-size and nvram-proxy-data (a 64 KiB CHRP image holding one free 0x7F partition: an empty NVRAM).",
@@ -5565,7 +5826,15 @@
     },
     "midr": "0x611F0150"
   },
-  "spmiModel":{"note":"SPMI bus 0 (compatible spmi,t8015) with the power chip (pmu,avus) at slave 15. Registers as in the driver AppleT8015SPMIController and Linux drivers/spmi/spmi-apple-controller.c: window 0 +0 queue status (bit 24 response queue empty, bit 8 request queue empty), +4 request, +8 response; interrupt banks: masks +0x20, status +0x60, 9 words. irqs: the interrupt number for a waiting response is spmi0 interrupts[0] = 192 (bank 6 bit 0), the bus's own line is AIC 239 (interrupts[1]). The chip's clock is a 48-bit counter of 1/32768 s at info-rtc.","node":"spmi0","irq":239,"rspInt":192,"slave":15,"rtc":"0x1102"},"mccModel": {
+  "spmiModel": {
+    "note": "SPMI bus 0 (compatible spmi,t8015) with the power chip (pmu,avus) at slave 15. Registers as in the driver AppleT8015SPMIController and Linux drivers/spmi/spmi-apple-controller.c: window 0 +0 queue status (bit 24 response queue empty, bit 8 request queue empty), +4 request, +8 response; interrupt banks: masks +0x20, status +0x60, 9 words. irqs: the interrupt number for a waiting response is spmi0 interrupts[0] = 192 (bank 6 bit 0), the bus's own line is AIC 239 (interrupts[1]). The chip's clock is a 48-bit counter of 1/32768 s at info-rtc.",
+    "node": "spmi0",
+    "irq": 239,
+    "rspInt": 192,
+    "slave": 15,
+    "rtc": "0x1102"
+  },
+  "mccModel": {
     "note": "AppleT8030MemCacheController::_mccWaitForWaysPwrOn writes the target way count to mcc reg#1 +0x1c00 and polls +0x1c04 until data ways (bits 14:10) and tag ways (bits 9:5) equal it. The model powers ways on at once. Planes are 0x40000 apart; the target is written once with broadcast on (plane 0) and each plane status (+0x1c04, +0x41c04, ...) is polled.",
     "window": "mcc#1",
     "wayTarget": "0x1c00",
