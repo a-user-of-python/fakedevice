@@ -219,6 +219,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     setTicksPerInsn(n) { e.krnl_set_state(11, BigInt(n)); },
     setTickDiv(n) { e.krnl_set_state(16, BigInt(n)); },
     setIdlePc(v) { if (v === null || v === undefined) e.krnl_set_idle_pc(0n, 0); else e.krnl_set_idle_pc(i64(v), 1); },
+    advanceIdle(n) { e.krnl_set_state(7, BigInt(Number(st(7)) + Math.max(0, Math.floor(n)))); },   // bump idle_skip (virtual idle time) so the display clock can tick while the CPU has no scheduled wake
     get nzcv() { return e.krnl_get_nzcv(); },
     get devices() { return devices; },
     addDevice(d) { devices.push(d); },
