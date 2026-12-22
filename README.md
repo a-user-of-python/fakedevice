@@ -131,32 +131,26 @@ and a **Rust/Wasm core** (`wasm/`, loaded by `build/wasm_machine.cjs`,
 Differential and lockstep harnesses check them against each other
 (`wasm_diff`, `test_jit.cjs`, `lockstep*.cjs`).
 
-**Speed (Wasm core, 4-core cloud container, measured 2026-12-10, see
-[`build/jitbench/NOTES.md`](build/jitbench/NOTES.md)):**
+**Speed (Wasm core, 4-core cloud container, measured 2026-12-22, see
+r153 in [`build/STAGE5-LOG.md`](build/STAGE5-LOG.md)):**
 
-- Real boot: about **85–95 MIPS** with the interpreter. Boot to the shell
-  (about 4e9 instructions) takes roughly 80–90 s on a fast container and
-  about 2.5 min on slower ones (about 34 MIPS was seen on one VM).
-- Hot loops with the opt-in page JIT: about **0.6–2 GIPS** on synthetic
-  workloads (4–9× the interpreter). The kernel boot gains nothing from it
-  (about 6 instructions per compiled-page visit), so it is off by default.
-- The JS core is much slower (a few MIPS (roughly 40× slower than the Wasm core)), and the website build
-  forces the page JIT off.
-- 400–800 MIPS on the boot is **not** reachable by tuning; the open lever
-  is a browser-legal Wasm superblock JIT, honestly estimated at 1.5–2.5×
-  ([`build/jitbench/BROWSER-SPEED-PLAN.md`](build/jitbench/BROWSER-SPEED-PLAN.md)).
+- Real first boot: about **85–95 MIPS** on average with drawing and disk,
+  120–140 once the code it runs is compiled (32–55 before r153).
+- The page JIT (`wasm/src/jit.rs`) compiles hot code pages to WebAssembly
+  and gives the same results as the interpreter. It is on by default, on
+  the website too.
+- The JS core is much slower (a few MIPS).
+- 400–800 MIPS on the boot is **not** reachable by tuning.
   A native x86-64 build of the same interpreter measured only 1.2–1.5×
   faster, and a native runner is out of scope: the emulator must run in a
   web browser.
 
-**Opt-in flags** (environment variables read by `build/wasm_machine.cjs`
-and `build/coproc.js`; all off by default so the default path stays
-deterministic):
+**Flags** (environment variables read by `build/wasm_machine.cjs`
+and `build/coproc.js`; none are set by default):
 
 | Flag | Effect |
 |---|---|
-| `KJIT=1` | Wasm page JIT. Identical results to the interpreter, no boot speedup |
-| `KJIT=1 KCHAIN=1` | Also chain compiled pages with tail calls (needs wasm tail calls). No measurable gain |
+| `KJIT=0` | Turns the page JIT off: interpreter only, same results |
 | `POLLSKIP=<chunk>` | Fast-forward MMIO poll loops by `<chunk>` virtual-time units (e.g. 1000000). About −12% wall on CPU-only boots, but it moves icount milestones, and **it panics the boot when combined with `GFX_MBOX=1`** |
 | `GFX_MBOX=1` | Run the real GPU firmware mailbox (needed for the Metal device) |
 | `CORE=wasm` | Use the Wasm core in the Node harness |

@@ -18,7 +18,7 @@ pub fn hit(path: usize, insn: u32) {
 /// Event counters: 0 block entries, 1 block builds, 2 read-cache misses, 3 write-cache misses,
 /// 4 fetch-cache misses, 5 run-loop steps (no block), 6 block runs with checks on, 7 MMIO accesses,
 /// 8 TLB walks.
-pub static mut EV: [u64; 16] = [0; 16];
+pub static mut EV: [u64; 24] = [0; 24];
 #[inline(always)] pub fn ev(i: usize) { unsafe { EV[i] += 1; } }
 #[no_mangle] pub extern "C" fn krnl_prof_ev(i: u32) -> u64 { unsafe { EV[i as usize] } }
 #[no_mangle] pub extern "C" fn krnl_prof_path(i: u32) -> u64 { unsafe { PATH[i as usize] } }
@@ -40,3 +40,6 @@ pub fn edge(from: u64, len: u64, to: u64) {
     unsafe { DUMP.clear(); if let Some(m) = EDGES.as_ref() { for (&(a, b), &(c, l)) in m.iter() { DUMP.extend([a, b, c, l]); } } DUMP.len() as u32 }
 }
 #[no_mangle] pub extern "C" fn krnl_prof_edges_ptr() -> *const u64 { unsafe { DUMP.as_ptr() } }
+/// Pages compiled, by how often the page had been compiled before; from 20 on, the bytes of code that made.
+pub static mut GEN: [u64; 40] = [0; 40];
+#[no_mangle] pub extern "C" fn krnl_prof_gen(i: u32) -> u64 { unsafe { GEN[i as usize] } }

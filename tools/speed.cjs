@@ -9,6 +9,6 @@ while (m.icount < lim && (m.status === 'ready' || m.status === 'wfi')) {
   m.run(2e6);
   if (m.icount - li >= 3e8) { const n = Date.now(), c = cpu(); segs.push(((m.icount - li) / ((n - last) / 1e3) / 1e6).toFixed(1)); csegs.push(((m.icount - li) / (c - lc) / 1e6).toFixed(1)); last = n; lc = c; li = m.icount; }
 }
-console.log((process.env.KJIT === '1' ? 'jit' : 'interp'), 'MIPS', (m.icount / ((Date.now() - t) / 1e3) / 1e6).toFixed(1), 'segs', segs.join(' '),
+console.log((process.env.KJIT === '0' ? 'interp' : 'jit'), 'MIPS', (m.icount / ((Date.now() - t) / 1e3) / 1e6).toFixed(1), 'segs', segs.join(' '),
   '| cpu MIPS', (m.icount / (cpu() - c0) / 1e6).toFixed(1), 'segs', csegs.join(' '),
   '| uart', u.length, require('crypto').createHash('md5').update(u.replace(/\d+/g, '')).digest('hex').slice(0, 12), m.jitStats ? JSON.stringify(m.jitStats) : '');

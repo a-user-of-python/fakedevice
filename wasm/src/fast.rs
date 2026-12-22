@@ -9,9 +9,10 @@ use crate::sys::Exc;
 
 pub(crate) const DCACHE: usize = 1 << 15;
 
+/// 16 bytes. SLOW, SAFE and HCALL records keep the instruction word itself in `imm`.
 #[derive(Clone, Copy)]
-pub(crate) struct D { op: u8, a: u8, b: u8, c: u8, e: u8, f: u8, insn: u32, imm: u64 }
-pub(crate) const D_EMPTY: D = D { op: SLOW, a: 0, b: 0, c: 0, e: 0, f: 0, insn: u32::MAX, imm: 0 };
+pub(crate) struct D { op: u8, a: u8, b: u8, c: u8, e: u8, f: u8, imm: u64 }
+pub(crate) const D_EMPTY: D = D { op: SLOW, a: 0, b: 0, c: 0, e: 0, f: 0, imm: 0 };
 
 const SLOW: u8 = 0;
 const ADDI: u8 = 1; const SUBI: u8 = 2; const ADDSI: u8 = 3; const SUBSI: u8 = 4;
@@ -41,7 +42,7 @@ const fn rz(i: u8) -> u8 { i }                               // read, 31 = zero 
 const fn rsp(i: u8) -> u8 { if i == 31 { 32 } else { i } }   // read or write, 31 = SP
 const fn wz(i: u8) -> u8 { if i == 31 { 33 } else { i } }    // write, 31 = discard
 
-fn d(op: u8, insn: u32) -> D { D { op, a: (insn & 31) as u8, b: ((insn >> 5) & 31) as u8, c: ((insn >> 16) & 31) as u8, e: 0, f: (insn >> 31) as u8, insn, imm: 0 } }
+fn d(op: u8, insn: u32) -> D { D { op, a: (insn & 31) as u8, b: ((insn >> 5) & 31) as u8, c: ((insn >> 16) & 31) as u8, e: 0, f: (insn >> 31) as u8, imm: if matches!(op, SLOW | HCALL) { insn as u64 } else { 0 } } }
 
 /// Decodes the forms the fast path handles; anything else is SLOW. Only words that neither
 /// sys_insn nor simd claim are given a fast op (bit 26 clear for loads/stores, no 0xD5xx).
@@ -236,8 +237,8 @@ impl Machine {
     #[inline(always)]
     pub(crate) fn exec_d<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<bool, Exc> {
         let s = slot(insn);
-        let mut x = self.dcache[s];
-        if x.insn != insn { x = decode(insn); self.dcache[s] = x; }
+        let (w, mut x) = self.dcache[s];
+        if w != insn { x = decode(insn); self.dcache[s] = (insn, x); }
         #[cfg(feature = "prof")] crate::prof::hit(if x.op == SLOW || x.op == SAFE { 2 } else { 1 }, insn);
         if x.op == SLOW || x.op == SAFE { return self.exec_r(h, insn); }
         self.exec_op(h, &x)
@@ -262,12 +263,12 @@ impl Machine {
             SUBI => { let a = self.r[rn as usize] & wm; self.r[rd as usize] = a.wrapping_sub(x.imm) & wm; }
             ADDSI => {
                 let a = self.r[rn as usize] & wm; let r = a.wrapping_add(x.imm);
-                self.flags_add(a, x.imm, r, bits);
+                self.flags_add(a, x.imm, bits);
                 if rd != 31 { self.r[rd as usize] = r & wm; }
             }
             SUBSI => {
                 let a = self.r[rn as usize] & wm; let r = a.wrapping_sub(x.imm);
-                self.flags_sub(a, x.imm, r, bits);
+                self.flags_sub(a, x.imm, bits);
                 if rd != 31 { self.r[rd as usize] = r & wm; }
             }
             MOVI => self.r[rd as usize] = x.imm,
@@ -292,7 +293,7 @@ impl Machine {
                 let sub = x.op == SUBR || x.op == SUBSR;
                 let r = if sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
                 if x.op == ADDSR || x.op == SUBSR {
-                    if sub { self.flags_sub(a, b, r, bits) } else { self.flags_add(a, b, r, bits) }
+                    if sub { self.flags_sub(a, b, bits) } else { self.flags_add(a, b, bits) }
                     if rd != 31 { self.r[rd as usize] = r & wm; }
                 } else { self.r[rd as usize] = r & wm; }
             }
@@ -325,9 +326,9 @@ impl Machine {
             BLR => { let t = self.r[rn as usize]; self.r[30] = next; self.pc = t; return Ok(true); }
             RETPAC => { self.pc = self.pac_strip(self.r[30]); return Ok(true); }
             HCALL => return match x.e {
-                H_BFM => self.h_bfm(h, x.insn), H_EXTR => self.h_extr(h, x.insn), H_LDST => self.h_ldst(h, x.insn),
-                H_ADDX => self.h_addx(h, x.insn), H_CCMP => self.h_ccmp(h, x.insn), H_PACSTRIP => self.h_pacstrip(h, x.insn),
-                H_DP1 => self.h_dp1(h, x.insn), H_DP2 => self.h_dp2(h, x.insn), _ => self.h_mull(h, x.insn),
+                H_BFM => self.h_bfm(h, x.insn()), H_EXTR => self.h_extr(h, x.insn()), H_LDST => self.h_ldst(h, x.insn()),
+                H_ADDX => self.h_addx(h, x.insn()), H_CCMP => self.h_ccmp(h, x.insn()), H_PACSTRIP => self.h_pacstrip(h, x.insn()),
+                H_DP1 => self.h_dp1(h, x.insn()), H_DP2 => self.h_dp2(h, x.insn()), _ => self.h_mull(h, x.insn()),
             },
             BRPAC => { self.pc = self.pac_strip(self.r[rn as usize]); return Ok(true); }
             BLRPAC => { let t = self.pac_strip(self.r[rn as usize]); self.r[30] = next; self.pc = t; return Ok(true); }
@@ -393,20 +394,24 @@ impl Machine {
 }
 
 // ---------------- basic blocks ----------------
-// A block is a straight run of fast-path records starting at one PC, ending at a branch,
-// the end of the page, the idle PC, or the first SLOW word. It is keyed like the fetch
-// cache (VA page tag + mem_epoch) plus the idle PC it was built under.
-// Pages blocks are built from are code pages: writes to them bypass the write cache and
-// bump code_epoch (see Machine::note_write), which retires every block; a block checks the
-// epoch after each record that may store, so a rewritten instruction is never run stale.
-pub(crate) const BLKN: usize = 16384;
-pub(crate) const BLKMAX: usize = 16;
+// A block is a straight run of fast-path records ending at a branch, the end of the page, the idle PC, or the first
+// SLOW word. It is keyed by the host address of its first instruction, so it survives TLB flushes and context switches
+// and is shared by every process (and VA) that maps the page. The records know nothing about the VA: PC-relative ones
+// add the live PC. Setting the idle PC or a breakpoint drops all blocks.
+// Pages blocks are built from are code pages: the first write to one bypasses the write cache, drops the page's blocks and
+// bumps code_epoch (see Machine::note_write); run_block checks that after each record that may store, so a rewritten
+// instruction is never run stale.
+pub(crate) const BLKN: usize = 1 << 16;
+pub(crate) const BLKMAX: usize = 32;
+/// Capacity of Machine::recs.
+pub(crate) const RECN: usize = 1 << 20;
 
-pub(crate) struct Blk { pub pc: u64, pub tag: u64, pub ep: u32, pub idle: Option<u64>, pub cep: u32, pub len: u32, pub ptr: *mut u8, pub ds: [D; BLKMAX] }
-impl Blk { pub(crate) fn empty() -> Blk { Blk { pc: u64::MAX, tag: u64::MAX, ep: 0, idle: None, cep: 0, len: 0, ptr: std::ptr::null_mut(), ds: [D_EMPTY; BLKMAX] } } }
+#[derive(Clone, Copy)]
+pub(crate) struct Blk { pub host: u32, pub at: u32, pub len: u32 }
+impl Blk { pub(crate) const EMPTY: Blk = Blk { host: 0, at: 0, len: 0 }; }
 
 #[inline(always)]
-fn bslot(pc: u64) -> usize { ((pc >> 2) ^ (pc >> 14)) as usize & (BLKN - 1) }
+fn bslot(host: u32) -> usize { ((host >> 2) ^ (host >> 17)) as usize & (BLKN - 1) }
 #[inline(always)]
 fn may_store(x: &D) -> bool { matches!(x.op, STP | HCALL | SAFE) || (x.op == LDST && x.e == 0) }
 #[inline(always)]
@@ -415,48 +420,42 @@ fn is_plain(op: u8) -> bool { op != SLOW && op < LDST || (CSEL..=ADRP).contains(
 fn is_branch(op: u8) -> bool { (B..=BLR).contains(&op) || (RETPAC..=BLRPAC).contains(&op) }
 
 impl Machine {
+    pub(crate) fn drop_blocks(&mut self) { self.blocks.fill(Blk::EMPTY); self.recs.clear(); }
+    /// Drops the blocks built from host page `p`.
+    pub(crate) fn drop_page_blocks(&mut self, p: usize) {
+        for o in (0..4096u32).step_by(4) { let h = p as u32 + o; let s = bslot(h); if self.blocks[s].host == h { self.blocks[s] = Blk::EMPTY; } }
+    }
     /// The block at the current PC, building it if the fetch cache knows its page.
     #[inline(always)]
-    fn block_at(&mut self) -> Option<*mut Blk> {
+    fn block_at(&mut self) -> Option<Blk> {
         let pc = self.pc;
-        let tag = self.vtag(pc);
-        let s = bslot(pc);
-        let b = &self.blocks[s];
-        if b.pc == pc && b.tag == tag && b.ep == self.mem_epoch && b.idle == self.idle_pc && b.cep == self.code_epoch {
-            return if b.len == 0 { None } else { Some(unsafe { self.blocks.as_mut_ptr().add(s) }) };
-        }
-        // Built under an older memory epoch (TLB flush, address-space switch): the decoded words depend only on
-        // the host page they came from (code-page writes are tracked by code_epoch), so if the PC still maps to
-        // that same page the block is still exact. Re-key it instead of rebuilding.
-        if b.pc == pc && b.tag == tag && b.idle == self.idle_pc && b.cep == self.code_epoch && b.len > 0 {
-            if let Some(p) = self.fetch_ptr(pc) {
-                if p == b.ptr { self.blocks[s].ep = self.mem_epoch; return Some(unsafe { self.blocks.as_mut_ptr().add(s) }); }
-            }
-        }
-        self.build_block(s, tag)
+        let page = self.fetch_ptr(pc)?;
+        let host = (page as usize as u32).wrapping_add(pc as u32 & 0xFFF);
+        let b = self.blocks[bslot(host)];
+        if b.host == host { return if b.len == 0 { None } else { Some(b) }; }
+        self.build_block(page, host)
     }
     #[inline(never)]
-    fn build_block(&mut self, s: usize, tag: u64) -> Option<*mut Blk> {
+    fn build_block(&mut self, ptr: *mut u8, host: u32) -> Option<Blk> {
         #[cfg(feature = "prof")] crate::prof::ev(1);
         let pc = self.pc;
         if pc & 3 != 0 { return None; }
-        let ptr = self.fetch_ptr(pc)?;                      // page must already be in the fetch cache
-        let mut b = std::mem::replace(&mut self.blocks[s], Blk::empty());
-        b.pc = pc; b.tag = tag; b.ep = self.mem_epoch; b.idle = self.idle_pc; b.cep = self.code_epoch; b.ptr = ptr; b.len = 0;
+        if self.recs.len() + BLKMAX > RECN { self.drop_blocks(); }
+        let at = self.recs.len();
         let mut a = pc;
-        while (b.len as usize) < BLKMAX {
-            if b.len > 0 && (a & 0xFFF == 0 || Some(a) == self.idle_pc || a == self.bp) { break; }
+        while self.recs.len() - at < BLKMAX {
+            if self.recs.len() > at && (a & 0xFFF == 0 || Some(a) == self.idle_pc || a == self.bp) { break; }
             let w = unsafe { crate::load_n(ptr.add((a & 0xFFF) as usize), 4) } as u32;
             let x = decode(w);
             if x.op == SLOW { break; }    // SAFE words stay in the block
-            b.ds[b.len as usize] = x;
-            b.len += 1;
+            self.recs.push(x);
             if is_branch(x.op) { break; }
             a = a.wrapping_add(4);
         }
-        self.blocks[s] = b;
+        let b = Blk { host, at: at as u32, len: (self.recs.len() - at) as u32 };
+        self.blocks[bslot(host)] = b;
         self.mark_code_page(ptr);
-        if self.blocks[s].len == 0 { None } else { Some(unsafe { self.blocks.as_mut_ptr().add(s) }) }
+        if b.len == 0 { None } else { Some(b) }
     }
 
     /// Runs block `b` (its first record is at the current PC, whose run-loop checks are done).
@@ -473,36 +472,38 @@ impl Machine {
         self.in_step = true;
         loop {
             // Compiled page (jit.rs) first: runs as far as it can; k == 0 means it could not even start.
-            // Only when no page covers the PC is an interpreter block looked up (or built).
+            // Otherwise an interpreter block is looked up (or built).
             if self.jit_on && !(irq_live && self.irq_pin) {
-                let jb = (budget - n).min(lim.saturating_sub(self.icount)).min(u32::MAX as u64) as u32;
-                if jb > 0 {
-                    if let Some(f) = self.region_for(h) {
-                        #[cfg(feature = "prof")] crate::prof::ev(10);
-                        let kr = crate::jit::call(f, self as *mut Machine, jb) as u64;
-                        let k = kr + std::mem::take(&mut self.jit_acc) as u64;
-                        #[cfg(feature = "prof")] unsafe { crate::prof::EV[11] += k; }
-                        if kr == 0 { self.region_missed(); }
-                        if self.jit_exit != 0 {
-                            let keep = self.jit_exit == 2; self.jit_exit = 0; self.in_step = false;
-                            return Some((n + k, keep));
-                        }
-                        if k > 0 {
-                            n += k;
-                            if n >= budget || self.idle_pc == Some(self.pc) { break; }
-                            // A page runs system words (MSR DAIF, timer writes) through jit_safe; the interpreter
-                            // always returns to the run loop after one, so stop chaining whenever DAIF or the timer
-                            // changed, checks or not.
-                            if self.daif != daif0 || self.fire_at_vt.to_bits() != fat0 { break; }
-                            if checks && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
-                            continue;
-                        }
+                if let Some(f) = self.compiled_at(h) {
+                    let jb = (budget - n).min(lim.saturating_sub(self.icount)).min(i32::MAX as u64) as u32;
+                    #[cfg(feature = "prof")] crate::prof::ev(10);
+                    let ic0 = self.icount;
+                    self.jit_end = ic0 + jb as u64;
+                    let left = crate::jit::call(f, self as *mut Machine, jb);
+                    self.icount = self.jit_end - left as u64;
+                    let k = (jb - left) as u64;
+                    #[cfg(feature = "prof")] unsafe { crate::prof::EV[11] += k; }
+                    n += k;
+                    if self.jit_exit != 0 { let keep = self.jit_exit == 2; self.jit_exit = 0; self.in_step = false; return Some((n, keep)); }
+                    if self.jit_miss != 0 { self.jit_miss = 0; self.region_missed(); }
+                    if k > 0 {
+                        if n >= budget || self.idle_pc == Some(self.pc) { break; }
+                        if checks && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
+                        continue;
                     }
                 }
             }
-            let Some(bp) = self.block_at() else { break };
+            let Some(b) = self.block_at() else { break };
+            let cep = self.code_epoch;
+            #[cfg(feature = "prof")] let why = {
+                let host = b.host as usize - (self.pc as usize & 0xFFF); let page = self.pc & !0xFFF; let r = &self.regions[rslot(page, host)];
+                if irq_live && self.irq_pin { 16 } else if r.page != page || r.host != host { 17 } else if r.func == 0 { if r.gen > 0 { 18 } else { 19 } }
+                else if r.func == QUEUED { 20 } else if r.func == NONE { 21 } else if self.jumps[crate::vslot(self.pc)].func == 0 { 22 } else { 23 }
+            };
+            #[cfg(feature = "prof")] unsafe { crate::prof::EV[why] += b.len as u64; }
             #[cfg(feature = "prof")] crate::prof::ev(0);
-            let b = unsafe { &*bp };
+            // SAFETY: recs never reallocates (fixed capacity) and only build_block, which does not run in here, appends to or clears it.
+            let ds = unsafe { self.recs.as_ptr().add(b.at as usize) };
             let mut len = (b.len as u64).min(budget - n) as usize;
             // Plain records (ALU, branches) run no host code: they move icount by exactly one and cannot
             // change the IRQ pin, status, DAIF or code epoch. So the per-record run-loop checks reduce to
@@ -511,9 +512,9 @@ impl Machine {
             if lim != u64::MAX { len = len.min(lim.saturating_sub(self.icount).max(1) as usize); }
             let mut done = 0usize;
             for j in 0..len {
-                let x = &b.ds[j];
+                let x = unsafe { &*ds.add(j) };
                 if is_plain(x.op) {
-                    #[cfg(feature = "prof")] crate::prof::hit(0, x.insn);
+                    #[cfg(feature = "prof")] crate::prof::hit(0, x.insn());
                     let _ = self.exec_op(h, x);
                     n += 1;
                     done += 1;
@@ -521,10 +522,10 @@ impl Machine {
                 }
                 let pc = self.pc;
                 let r = if x.op == SAFE {
-                    #[cfg(feature = "prof")] crate::prof::hit(2, x.insn);
-                    self.exec_r(h, x.insn)
+                    #[cfg(feature = "prof")] crate::prof::hit(2, x.insn());
+                    self.exec_r(h, x.insn())
                 } else {
-                    #[cfg(feature = "prof")] crate::prof::hit(0, x.insn);
+                    #[cfg(feature = "prof")] crate::prof::hit(0, x.insn());
                     self.exec_op(h, x)
                 };
                 n += 1;
@@ -538,10 +539,10 @@ impl Machine {
                 // a SAFE word that did not fall through (exception entry) ends the block.
                 if self.status != crate::Status::Ready || (x.op == SAFE && self.pc != pc.wrapping_add(4)) { done = usize::MAX; break; }
                 // A store that reached a code page made every block stale (this one included).
-                if may_store(x) && self.code_epoch != b.cep { done = usize::MAX; break; }
+                if may_store(x) && self.code_epoch != cep { done = usize::MAX; break; }
                 if checks && j + 1 < len && (self.icount >= lim || (irq_live && self.irq_pin)) { break; }
             }
-            #[cfg(feature = "prof")] if done == b.len as usize { crate::prof::edge(b.pc, b.len as u64, self.pc); }
+            #[cfg(feature = "prof")] if done == b.len as usize { crate::prof::edge(b.host as u64, b.len as u64, self.pc); }
             // Chain straight into the next block only when the run-loop checks it skips are
             // no-ops: no interrupt or timer can be due, and the next PC is not the idle PC.
             if done != b.len as usize || n >= budget || self.idle_pc == Some(self.pc) || self.pc == self.bp { break; }
@@ -580,9 +581,12 @@ impl D {
     pub(crate) fn c(&self) -> u8 { self.c }
     pub(crate) fn sf(&self) -> bool { self.f & 1 != 0 }
     pub(crate) fn imm(&self) -> u64 { self.imm }
+    pub(crate) fn is_slow(&self) -> bool { self.op == SLOW }
+    pub(crate) fn ends_block(&self) -> bool { is_branch(self.op) && !matches!(self.op, BCOND | CBZ | CBNZ | TBZ | TBNZ) }
     pub(crate) fn e_u32(&self) -> u32 { self.e as u32 }
     pub(crate) fn is_nz(&self) -> bool { self.op == CBNZ || self.op == TBNZ }
-    pub(crate) fn insn(&self) -> u32 { self.insn }
+    #[inline(always)]
+    pub(crate) fn insn(&self) -> u32 { self.imm as u32 }
     /// RETAA/RETAB (0), BRAA/BRAB (1), BLRAA/BLRAB (2).
     pub(crate) fn pac_branch(&self) -> Option<u8> { match self.op { RETPAC => Some(0), BRPAC => Some(1), BLRPAC => Some(2), _ => None } }
     pub(crate) fn hcall(&self) -> Option<u8> { if self.op == HCALL { Some(self.e) } else { None } }
@@ -606,114 +610,157 @@ pub(crate) fn jit_kind(x: &D) -> JitOp {
         _ => JitOp::None,
     }
 }
-/// Block entries into a page before the page is compiled.
-pub(crate) const JIT_THRESHOLD: u32 = 512;
+/// Block entries into a page before it is compiled. Compiling costs the host far more than running a page a few times: in the
+/// long boot 95 % of the instructions come from about 700 pages at a time.
+pub(crate) const JIT_THRESHOLD: u32 = 16384;
+/// Block entries counted in Machine::jumps before they are added to the page's own count.
+const JIT_COUNT: u32 = 256;
+/// Instructions a compiled page waits for others to share its module.
+const JIT_WAIT: u64 = u64::MAX;
+/// Bytes of code after which a module is made at once: a browser's main thread may refuse to compile more than a few MB.
+const JIT_BYTES: usize = 2 << 20;
+/// Most pages per module.
+pub(crate) const JIT_BATCH: usize = 64;
+/// Region::func while the page waits in the queue, and when it cannot be compiled.
+const QUEUED: u32 = u32::MAX - 1; const NONE: u32 = u32::MAX;
 pub(crate) const RN: usize = 32768;
-/// Region slot: hashed on the VA page and the host page (processes map different code at one VA).
-#[inline(always)]
-fn rslot(pc: u64, host: usize) -> usize { (((pc >> 12) ^ (pc >> 22)) as usize ^ (host >> 12).wrapping_mul(0x9E37)) & (RN - 1) }
-/// A compiled code page. Keyed by the page's fetch tag, the host page it was compiled from (so a
-/// remapped VA never runs stale code; TLB flushes alone do not retire it), the code epoch and the
-/// idle PC (baked into the code).
+/// A code page the JIT knows: VA page plus the host page it runs from (a remapped VA never runs stale code; the address space,
+/// the EL and TLB flushes do not matter to the code). `pgen` is the page's write count (Machine::code_gen) when it was entered.
 #[derive(Clone, Copy)]
-pub(crate) struct Region { tag: u64, host: usize, cep: u32, idle: Option<u64>, hits: u32, func: u32, misses: u32, gen: u32, pgen: u32 }
-pub(crate) const REGION_EMPTY: Region = Region { tag: u64::MAX, host: 0, cep: 0, idle: None, hits: 0, func: 0, misses: 0, gen: 0, pgen: 0 };
+pub(crate) struct Region { page: u64, host: usize, hits: u32, func: u32, misses: u32, gen: u32, pgen: u32, id: u32 }
+pub(crate) const REGION_EMPTY: Region = Region { page: u64::MAX, host: 0, hits: 0, func: 0, misses: 0, gen: 0, pgen: 0, id: 0 };
+#[inline(always)]
+fn rslot(page: u64, host: usize) -> usize { ((page >> 12) ^ (page >> 22)) as usize & (RN - 1) ^ (host >> 12).wrapping_mul(0x9E37) & (RN - 1) }
 
 impl Machine {
-    /// A compiled page's fallback for a word it does not emit natively: runs it in the interpreter
-    /// (exactly as run_block runs a SAFE record; the page has stored the PC and flushed icount).
-    /// Returns 1 if the page may go on with the next word: it fell through, nothing the run loop or
-    /// run_block would act on changed (status, DAIF, timer, IRQ pin, memory or code epoch).
-    /// Otherwise 0: the page leaves with pc = self.pc, and jit_exit says whether run_block must return.
-    pub(crate) fn jit_safe<H: Host>(&mut self, h: &mut H, insn: u32) -> u32 {
-        let pc = self.pc;
-        let (daif0, fat0, ep0, cep0) = (self.daif, self.fire_at_vt.to_bits(), self.mem_epoch, self.code_epoch);
+    /// A compiled page's fallback for a word it does not run itself (at: its place in the page,
+    /// and from bit 12 how many words of its run follow it; left: budget after that run): runs it in the
+    /// interpreter, exactly as run_block runs a SAFE record.
+    /// Returns 1 if the page may go on with the next word: it fell through, and nothing the run loop or
+    /// run_block would act on changed (status, DAIF, timer, idle time, IRQ pin, translations or code pages).
+    /// Otherwise 0: the page returns, the PC is already set, and jit_exit says whether run_block must return.
+    pub(crate) fn jit_step<H: Host>(&mut self, h: &mut H, insn: u32, at: u32, left: u32) -> u32 {
+        // the page a compiled function runs in is that of Machine::pc: it was called there, and only fallbacks change it
+        #[cfg(feature = "prof")] { crate::prof::ev(14); crate::prof::hit(2, insn); }
+        let left = left + (at >> 12) + 1;
+        self.jit_left = left - 1;
+        let pc = self.pc & !0xFFF | (at & 0xFFF) as u64;
+        self.pc = pc;
+        self.icount = self.jit_end - left as u64;
+        let (daif0, fat0, ep0, cep0, idle0) = (self.daif, self.fire_at_vt.to_bits(), self.reg.ep, self.code_epoch, self.idle_skip);
+        let next = pc.wrapping_add(4);
         match self.exec_r(h, insn) {
             Ok(true) => {}
             Ok(false) => { self.jit_exit = 1; return 0; }
             Err(e) => { self.jit_exit = if self.finish_pub(Err(e), pc) { 2 } else { 1 }; return 0; }
         }
-        if self.status != crate::Status::Ready { self.jit_exit = 2; return 0; }
-        if self.pc != pc.wrapping_add(4) { self.jit_exit = 2; return 0; }
-        if self.daif != daif0 || self.fire_at_vt.to_bits() != fat0 || self.mem_epoch != ep0 || self.code_epoch != cep0
-            || (self.irq_pin && self.daif & 0x80 == 0) { return 0; }
+        if self.status != crate::Status::Ready || self.pc != next { self.jit_exit = 2; return 0; }
+        if self.daif != daif0 || self.fire_at_vt.to_bits() != fat0 || self.reg.ep != ep0 || self.code_epoch != cep0 || self.idle_skip != idle0
+            || (self.irq_pin && self.daif & 0x80 == 0) { self.jit_exit = 2; return 0; }
+        self.pc = pc;                       // still inside this page, also after its last word
         1
     }
-    /// The compiled page for the current PC, compiling it once it is hot.
+    /// The same for a SIMD&FP data-processing word, which touches neither memory nor anything the run loop looks at.
+    pub(crate) fn jit_simd<H: Host>(&mut self, h: &mut H, insn: u32, at: u32, left: u32) -> u32 {
+        #[cfg(feature = "prof")] crate::prof::hit(1, insn);
+        if self.sha_r(insn) || self.neon(insn) || self.simdx(insn) { return 1; }
+        self.jit_step(h, insn, at, left)
+    }
+    /// Forgets all compiled code (the idle PC is part of it).
+    pub(crate) fn drop_compiled(&mut self) { for s in 0..RN { self.retire(s); } self.regions.fill(REGION_EMPTY); self.jumps.fill(crate::Jump::EMPTY); self.jit_queue.clear(); self.reached.clear(); }
+    /// Region `s` no longer uses its function: nothing calls it any more, and the host may free it (jit_install tells it).
+    fn retire(&mut self, s: usize) {
+        let r = &mut self.regions[s]; let f = std::mem::take(&mut r.func);
+        if f == 0 || f >= QUEUED { return; }
+        let j = &mut self.jumps[crate::vslot(r.page)]; if j.func == f { *j = crate::Jump::EMPTY; }
+        self.jit_dead.push(f);
+    }
+    /// The compiled function for the page at the current PC.
     #[inline(always)]
-    fn region_for<H: Host>(&mut self, h: &mut H) -> Option<u32> {
+    fn compiled_at<H: Host>(&mut self, h: &mut H) -> Option<u32> {
         let pc = self.pc;
-        let host = self.fetch_ptr(pc)? as usize;
         let tag = self.vtag(pc);
-        let s = rslot(pc, host);
-        let mut r = self.regions[s];
-        if r.cep != self.code_epoch && r.tag == tag && r.host == host && r.idle == self.idle_pc {
-            // Some code page was written: this page's code is still valid unless it was this page.
-            let g = self.code_pages.get(&host).copied().unwrap_or(0);
-            if g == r.pgen { r.cep = self.code_epoch; self.regions[s].cep = r.cep; }
+        let e = &mut self.jumps[crate::vslot(pc)];
+        if e.tag == tag {
+            if e.func != 0 { return Some(e.func); }
+            e.hits += 1;
+            if e.hits < JIT_COUNT { return None; }
         }
-        if r.tag == tag && r.host == host && r.cep == self.code_epoch && r.idle == self.idle_pc {
-            if r.func != 0 {
-                if r.func == u32::MAX { return None; }
-                if self.jit_chain { self.links[s] = crate::Link { tag, host: host as u32, cep: self.code_epoch, func: r.func, _p: 0 }; }
-                return Some(r.func);
-            }
-            if r.hits + 1 < JIT_THRESHOLD { self.regions[s].hits += 1; return None; }
-            return self.compile_region(h, s, pc, host);
-        }
-        if r.func != 0 && r.func != u32::MAX { self.jit_free.push(r.func); }
-        self.links[s].func = 0;
-        let pgen = self.code_pages.get(&host).copied().unwrap_or(0);
-        self.regions[s] = Region { tag, host, cep: self.code_epoch, idle: self.idle_pc, hits: 1, func: 0, misses: 0, gen: 0, pgen };
+        self.look_up_page(h, tag)
+    }
+    /// Refills the page's entry in Machine::jumps from its region, and compiles the page once it is hot.
+    #[inline(never)]
+    fn look_up_page<H: Host>(&mut self, h: &mut H, tag: u64) -> Option<u32> {
+        #[cfg(feature = "prof")] crate::prof::ev(15);
+        if !self.jit_queue.is_empty() && self.icount.wrapping_sub(self.jit_since) > JIT_WAIT { self.jit_install(h); }
+        let pc = self.pc; let page = pc & !0xFFF;
+        let host = self.fetch_ptr(pc)? as usize;
+        let j = crate::vslot(pc);
+        let hits = if self.jumps[j].tag == tag { self.jumps[j].hits } else { 0 };
+        let s = rslot(page, host);
+        let pgen = self.code_gen.get(&host).copied().unwrap_or(0);
+        let r = &self.regions[s];
+        if r.page != page || r.host != host || r.pgen != pgen { self.retire(s); self.regions[s] = Region { page, host, pgen, ..REGION_EMPTY }; }
+        let r = &mut self.regions[s];
+        r.hits = r.hits.saturating_add(hits);
+        let func = if r.func < QUEUED { r.func } else { 0 };
+        self.jumps[j] = crate::Jump { tag, func, hits: 0 };
+        if func != 0 { return Some(func); }
+        if self.regions[s].func == 0 && self.regions[s].hits >= self.jit_threshold && self.bp == 0 { self.compile_page(h, s, page, host); }
         None
     }
-    /// The compiled page could not start at the current PC (code reached after it was compiled):
+    /// The compiled page has no entry for the current PC (code reached after it was compiled):
     /// after enough of those, retire it so it is recompiled with the code reached by then.
     #[inline(never)]
     fn region_missed(&mut self) {
-        let pc = self.pc;
-        let Some(host) = self.fetch_ptr(pc) else { return };
-        let s = rslot(pc, host as usize);
-        let r = &mut self.regions[s];
+        let page = self.pc & !0xFFF;
+        let Some(host) = self.fetch_ptr(self.pc) else { return };
+        let s = rslot(page, host as usize); let r = &mut self.regions[s];
+        if r.page != page || r.host != host as usize || r.func == 0 || r.func >= QUEUED { return; }
         r.misses += 1;
-        // At most two recompiles per page, each needing 4x the misses of the last (a page with many entry points
-        // stops being recompiled; its uncompiled entries run in the interpreter's blocks).
-        if r.gen < 2 && r.misses >= (16u32 << (2 * r.gen)) && r.func != 0 && r.func != u32::MAX {
-            self.jit_free.push(r.func);
-            self.links[s].func = 0;
-            r.func = 0; r.misses = 0; r.hits = JIT_THRESHOLD - 1; r.gen += 1;
+        #[cfg(feature = "prof")] crate::prof::ev(13);
+        // Each recompile needs twice the misses of the last, so what recompiling costs stays in proportion to what it saves.
+        if r.gen < 16 && r.misses >= 256u32 << r.gen {
+            r.misses = 0; r.hits = self.jit_threshold; r.gen += 1;
+            self.retire(s);
+            self.jumps[crate::vslot(page)] = crate::Jump::EMPTY;
         }
     }
     #[inline(never)]
-    fn compile_region<H: Host>(&mut self, h: &mut H, s: usize, pc: u64, host: usize) -> Option<u32> {
+    fn compile_page<H: Host>(&mut self, h: &mut H, s: usize, page: u64, host: usize) {
         self.mark_code_page(host as *mut u8);
-        self.regions[s].pgen = self.code_pages.get(&host).copied().unwrap_or(0);
-        // The instructions of every valid block built in this page: the code reached so far.
-        let tag = self.vtag(pc);
-        let page = pc & !0xFFF;
-        let mut pcs: Vec<u64> = Vec::new();
-        for b in self.blocks.iter() {
-            if b.tag == tag && b.len > 0 && b.ep == self.mem_epoch && b.cep == self.code_epoch && b.idle == self.idle_pc && b.pc & !0xFFF == page {
-                for i in 0..b.len as u64 { pcs.push(b.pc + 4 * i); }
-            }
+        // The code reached so far: every instruction of the blocks built in this page.
+        let known = self.reached.get(&(page, host)).filter(|k| k.0 == self.regions[s].pgen);
+        let (mut seen, mut entry) = known.map_or(([false; 1024], [false; 1024]), |k| (k.1, k.2));
+        for o in 0..1024usize {
+            let at = host as u32 + 4 * o as u32; let b = self.blocks[bslot(at)];
+            if b.host == at { entry[o] = true; for i in 0..b.len as usize { if o + i < 1024 { seen[o + i] = true; } } }
         }
-        pcs.sort_unstable(); pcs.dedup();
-        if pcs.is_empty() { return None; }
-        // A block stops before a SLOW word (system instructions), so those are never listed; the page
-        // runs them through jit_safe, so list each one that directly follows a listed word.
-        let mut extra = Vec::new();
-        for &p in pcs.iter() {
-            let q = p.wrapping_add(4);
-            if q & !0xFFF != page || pcs.binary_search(&q).is_ok() || Some(q) == self.idle_pc { continue; }
-            let w = unsafe { crate::load_n((host as *const u8).add((q & 0xFFF) as usize), 4) } as u32;
-            if decode(w).op == SLOW { extra.push(q); }
+        // A block stops before a SLOW word (system instructions); the page runs those through jit_step, so take them along.
+        for o in 1..1024 { if seen[o - 1] && !seen[o] && decode(unsafe { crate::load_n((host as *const u8).add(4 * o), 4) } as u32).op == SLOW { seen[o] = true; } }
+        if let Some(i) = self.idle_pc { if i & !0xFFF == page { seen[(i as usize & 0xFFF) >> 2] = false; } }
+        if !seen.contains(&true) { return; }
+        if self.reached.len() >= 1 << 14 { self.reached.clear(); }
+        self.reached.insert((page, host), Box::new((self.regions[s].pgen, seen, entry)));
+        let f = crate::jit::compile_page(self, page, host as *const u8, &seen, &entry, self.regions[s].gen > 0);
+        #[cfg(feature = "prof")] { crate::prof::ev(12); let g = self.regions[s].gen as usize; unsafe { crate::prof::GEN[g] += 1; crate::prof::GEN[g + 20] += f.len() as u64; } }
+        self.regions[s].func = QUEUED; self.regions[s].id = self.jit_id;
+        if self.jit_queue.is_empty() { self.jit_since = self.icount; }
+        self.jit_queue.push((s as u32, self.jit_id, f)); self.jit_id = self.jit_id.wrapping_add(1);
+        if self.jit_queue.len() >= JIT_BATCH || self.jit_queue.iter().map(|q| q.2.len()).sum::<usize>() > JIT_BYTES { self.jit_install(h); }
+    }
+    /// Hands the compiled pages waiting in the queue to the host as one module; they run from then on.
+    pub(crate) fn jit_install<H: Host>(&mut self, h: &mut H) {
+        for f in self.jit_dead.drain(..) { h.jit_drop(f); }
+        if self.jit_queue.is_empty() { return; }
+        let q = std::mem::take(&mut self.jit_queue);
+        let n = q.len() as u32; let base = h.jit_table(n);
+        let (keys, fns): (Vec<_>, Vec<_>) = q.into_iter().map(|(s, id, f)| ((s, id), f)).unzip();
+        let ok = base != 0 && h.jit(&crate::jit::module(&fns, base));
+        for (i, (s, id)) in keys.into_iter().enumerate() {
+            let r = &mut self.regions[s as usize];
+            if r.func == QUEUED && r.id == id { r.func = if ok { base + i as u32 } else { NONE }; } else if ok { self.jit_dead.push(base + i as u32); }
         }
-        if !extra.is_empty() { pcs.extend(extra); pcs.sort_unstable(); pcs.dedup(); }
-        let bytes = crate::jit::compile_page(self, page, tag, host as *const u8, self.idle_pc, &pcs);
-        let reuse = self.jit_free.pop().unwrap_or(0);
-        let idx = h.jit(&bytes, reuse);
-        #[cfg(feature = "prof")] crate::prof::ev(12);
-        self.regions[s].func = if idx == 0 { u32::MAX } else { idx };
-        if idx == 0 { None } else { Some(idx) }
+        self.jumps.fill(crate::Jump::EMPTY);
     }
 }

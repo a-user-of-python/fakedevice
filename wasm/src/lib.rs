@@ -31,9 +31,12 @@ pub trait Host {
     fn mmio_write(&mut self, _addr: u64, _val: u64, _size: u32) {}
     /// The interrupt line after a device callback (devices may raise or drop it there).
     fn irq_pin(&mut self) -> Option<bool> { None }
-    /// Compiles a JIT module (jit.rs) into the core's function table; returns its index (0 = no JIT).
-    /// `reuse` is a freed index the host may overwrite instead of growing the table.
-    fn jit(&mut self, _wasm: &[u8], _reuse: u32) -> u32 { 0 }
+    /// Reserves `n` consecutive function-table slots for compiled pages (jit.rs); returns the first (0 = no JIT).
+    fn jit_table(&mut self, _n: u32) -> u32 { 0 }
+    /// Instantiates a JIT module, which installs its functions in the table itself.
+    fn jit(&mut self, _wasm: &[u8]) -> bool { false }
+    /// Nothing calls table function `f` any more.
+    fn jit_drop(&mut self, _f: u32) {}
 }
 
 pub struct NullHost;
@@ -43,20 +46,20 @@ impl Host for NullHost {}
 type Page = *mut [u8; 4096];
 const SLAB: usize = 256;
 
-pub(crate) const VC: usize = 256;
-#[derive(Clone, Copy)]
-struct VEnt { tag: u64, ep: u32, ptr: *mut u8 }
-pub(crate) const VENT_TAG: u32 = std::mem::offset_of!(VEnt, tag) as u32;
-pub(crate) const VENT_EP: u32 = std::mem::offset_of!(VEnt, ep) as u32;
-pub(crate) const VENT_PTR: u32 = std::mem::offset_of!(VEnt, ptr) as u32;
-/// Direct-link entry of a compiled page (one per Region slot, read by compiled code in jit.rs to chain into the next page).
+/// Entries of each host-page cache and of the compiled-page cache.
+pub(crate) const VC: usize = 2048;
+/// VA page `tag` (Machine::vtag: page number, epoch, EL, MMU) is the host page at `ptr`; host address = `delta` + VA.
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub(crate) struct Link { pub tag: u64, pub host: u32, pub cep: u32, pub func: u32, pub _p: u32 }
-impl Link { pub const EMPTY: Link = Link { tag: u64::MAX, host: 0, cep: 0, func: 0, _p: 0 }; }
-impl VEnt { const EMPTY: VEnt = VEnt { tag: u64::MAX, ep: 0, ptr: std::ptr::null_mut() }; }
+pub(crate) struct VEnt { tag: u64, pub(crate) delta: usize, ptr: *mut u8 }
+impl VEnt { const EMPTY: VEnt = VEnt { tag: u64::MAX, delta: 0, ptr: std::ptr::null_mut() }; }
+/// Compiled code for the VA page `tag`: a function-table index, or 0 and the block entries counted here so far.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Jump { pub tag: u64, pub func: u32, pub hits: u32 }
+impl Jump { pub const EMPTY: Jump = Jump { tag: u64::MAX, func: 0, hits: 0 }; }
 #[inline(always)]
-fn vslot(va: u64) -> usize { ((va >> 12) ^ (va >> 20)) as usize & (VC - 1) }
+pub(crate) fn vslot(va: u64) -> usize { (va >> 12) as usize & (VC - 1) }
 #[inline(always)]
 pub(crate) unsafe fn load_n(p: *const u8, size: u32) -> u64 {
     match size {
@@ -84,16 +87,19 @@ pub struct Machine {
     /// AdvSIMD/FP registers, 128 bits each.
     pub vr: [u128; 32],
     pub pc: u64,
-    pub n: u8,
-    pub z: u8,
-    pub c: u8,
-    pub v: u8,
+    /// N, Z, C, V as 0/1; they count only while `fk` is 0.
+    pub nf: u8, pub zf: u8, pub cf: u8, pub vf: u8,
+    /// Flags not worked out yet: 0 none (nf.. are valid), 1 of fa - fb, 2 of fa + fb, 3 logical result fa. 32-bit operands
+    /// are kept shifted left by 32, which gives the same four flags as the 32-bit operation.
+    pub fk: u8, pub fa: u64, pub fb: u64,
     /// PAC strip masks from TCR_EL1 (T0SZ, T1SZ), refreshed by upd_pac() on every path that can change TCR_EL1.
     pub pac_lo: u64, pub pac_hi: u64,
+    /// The bits a signed data pointer keeps, by its bit 55: the top byte if TCR_EL1 lets programs use it.
+    pub tbi: [u64; 2],
     pub icount: u64,
     pub status: Status,
     pub last_insn: u32,
-    pub sysregs: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
+    pub sysregs: SysMap,
     pub uart_rx: std::collections::VecDeque<u8>,
     pages: HashMap<u64, Page, BuildHasherDefault<PageHasher>>,
     slabs: Vec<Box<[[u8; 4096]]>>, slab_used: usize, slab_len: usize,
@@ -118,7 +124,7 @@ pub struct Machine {
     pub tpd: u64,
     pub mmu_on: bool,
     pub in_gl: bool,
-    pub gxf_bank: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
+    pub gxf_bank: SysMap,
     pub gxf_enters: u64,
     pub exc_count: u64,
     pub async_count: u64,
@@ -137,42 +143,60 @@ pub struct Machine {
     pub(crate) last_walk_perm: u64,
     pub(crate) access_write: bool,
     pub(crate) access_fetch: bool,
-    pub(crate) tlb_map: HashMap<u64, u64, BuildHasherDefault<PageHasher>>,
-    pub(crate) tlb_tag: Box<[u64; sys::TLBN]>,
-    pub(crate) tlb_val: Box<[u64; sys::TLBN]>,
-    pub(crate) dcache: Box<[fast::D]>,
-    // Virtual-page -> host-page caches for RAM (read, write, fetch). Tag = VA page | EL | MMU;
-    // `mem_epoch` is bumped by every TLB flush and RAM clear, which invalidates them all.
+    pub(crate) tlb: Box<[sys::TlbEnt]>,
+    pub(crate) reg: Regime,
+    /// Last epoch handed out (shared by both CPUs, so their cached translations never mix).
+    pub(crate) ep_last: u32,
+    /// Times the epoch numbers (10 bits, to fit in the tags) started over.
+    pub(crate) ep_gen: u32,
+    pub(crate) dcache: Box<[(u32, fast::D)]>,
+    // Virtual-page -> host-page caches for RAM (read, write, fetch). Tag = VA page | EL | MMU; valid while the
+    // entry's epoch is the live one of its half of the address space (Regime).
     // Only filled during a step, after an access succeeded (so EL0 permission held).
     vrc: Box<[VEnt]>, vwc: Box<[VEnt]>, vfc: Box<[VEnt]>,
-    pub(crate) mem_epoch: u32,
-    /// Host pages that hold built blocks. Writes to them never use the write cache (vwc),
-    /// so every such write passes note_write(), which bumps `code_epoch` (all blocks stale).
-    pub(crate) code_pages: std::collections::HashMap<usize, u32, BuildHasherDefault<PageHasher>>,
+    /// High bits of the tags of the lower / upper half: epoch, EL, MMU (upd_tags keeps them current).
+    pub(crate) tagk: [u64; 2],
+    /// Compiled pages by VA page, looked up like the fetch cache.
+    pub(crate) jumps: Box<[Jump]>,
+    /// Host pages (bit = address >> 12) that hold built blocks. Writes to them never use the write cache (vwc), so the
+    /// first such write passes note_write(), which drops the page's blocks and its bit and bumps `code_epoch`.
+    code_bits: Box<[u64]>,
+    /// How often each host page lost its blocks to a write (jit.rs checks it).
+    pub(crate) code_gen: HashMap<usize, u32, BuildHasherDefault<PageHasher>>,
     pub(crate) code_epoch: u32,
-    /// Block JIT (wasm only; set through state 15). Freed function-table slots are reused.
+    /// Page JIT (wasm only; set through state 15).
     pub jit_on: bool,
-    /// Page JIT keeps guest X registers in wasm locals inside a compiled page (jit.rs); default OFF (measured slower on tight loops, see build/jitbench/NOTES.md); state 18 turns it on.
-    pub jit_rc: bool,
-    /// Set by a compiled page's interpreter fallback (jit_safe): 1 stop the run, 2 return to the run loop.
+    /// Set by the interpreter fallback of a compiled page (jit_step): 1 stop the run, 2 return to the run loop.
     pub(crate) jit_exit: u8,
+    /// Set by a compiled page that has no entry for the PC it was called at.
+    pub(crate) jit_miss: u32,
+    /// Functions of retired pages, for the host to free.
+    pub(crate) jit_dead: Vec<u32>,
+    /// Block entries into a page before it is compiled (fast::JIT_THRESHOLD, less in tests).
+    pub(crate) jit_threshold: u32,
+    /// icount when the oldest page of jit_queue was compiled.
+    pub(crate) jit_since: u64,
+    /// Budget left when a fallback stopped a compiled page.
+    pub(crate) jit_left: u32,
+    /// icount at which the budget of the running compiled page ends: icount = jit_end - instructions left.
+    pub(crate) jit_end: u64,
     /// Debug breakpoint PC (0: none): run() stops with status Halted before executing it.
     pub bp: u64,
     pub bp_hit: bool,
-    pub(crate) jit_free: Vec<u32>,
+    /// Compiled pages not yet handed to the host: (region slot, id, function).
+    pub(crate) jit_queue: Vec<(u32, u32, Vec<u8>)>, pub(crate) jit_id: u32,
     pub(crate) regions: Box<[fast::Region]>,
-    /// Link table mirroring `regions` (same slot): lets a compiled page tail-call the next compiled page (jit_chain).
-    pub(crate) links: Box<[Link]>,
-    /// Instructions retired by pages already left through a chain call (added to the final page's return value).
-    pub(crate) jit_acc: u32,
-    /// Compiled pages may chain into each other (needs wasm tail calls in the host engine); state 19.
+    /// Per compiled page (VA page, host page): its write count, the instructions reached and the block starts seen, kept for recompiling.
+    pub(crate) reached: HashMap<(u64, usize), Box<(u32, [bool; 1024], [bool; 1024])>, BuildHasherDefault<PageHasher>>,
+    /// Compiled pages may tail-call each other (needs wasm tail calls in the host engine); state 19.
     pub jit_chain: bool,
     /// Poll fast-forward (state 20): after 32 consecutive MMIO reads of one address returning one value, advance virtual
     /// time by this many instruction-equivalents (0 = off). Changes icount-at-event milestones, so it is opt-in.
     pub poll_chunk: u64,
     pub(crate) poll_addr: u64, pub(crate) poll_val: u64, pub(crate) poll_n: u32,
     pub(crate) blocks: Box<[fast::Blk]>,
-    pub(crate) tlb_live: bool,
+    /// Records of all blocks, appended; when full, every block is dropped.
+    pub(crate) recs: Vec<fast::D>,
     /// Debug counters (page API machine.mmuStats): TLB hits, misses, walks, walk faults, invalidations.
     pub mmu_stat: [u64; 5],
     /// Last PCs where the run loop dispatched: a block entry (fast path) or a single interpreted step.
@@ -183,13 +207,43 @@ pub struct Machine {
 
 const PCACHE: usize = 256;
 
+/// System registers by encoding (op0:op1:CRn:CRm:op2, 16 bits): a flat table, because every exception and context switch goes through it.
+/// `set` lists the registers that were ever written.
+pub struct SysMap { pub(crate) v: Box<[u64; 1 << 16]>, on: Box<[bool]>, set: Vec<u32> }
+impl Default for SysMap { fn default() -> Self { SysMap { v: vec![0; 1 << 16].try_into().unwrap(), on: vec![false; 1 << 16].into_boxed_slice(), set: Vec::new() } } }
+impl SysMap {
+    /// The value, 0 if never written.
+    #[inline(always)]
+    pub fn val(&self, k: u32) -> u64 { self.v[k as usize & 0xFFFF] }
+    pub fn get(&self, k: u32) -> Option<u64> { let k = k as usize & 0xFFFF; if self.on[k] { Some(self.v[k]) } else { None } }
+    #[inline(always)]
+    pub fn insert(&mut self, k: u32, v: u64) { let i = k as usize & 0xFFFF; self.v[i] = v; if !self.on[i] { self.on[i] = true; self.set.push(i as u32); } }
+    pub fn clear(&mut self) { for k in self.set.drain(..) { self.v[k as usize] = 0; self.on[k as usize] = false; } }
+    pub fn keys(&self) -> Vec<u32> { let mut k = self.set.clone(); k.sort_unstable(); k }
+}
+
+/// What a CPU's cached translations are valid for (sys.rs, "translation caches").
+pub struct Regime {
+    /// Live epochs of the lower (TTBR0) and upper (TTBR1) half; a cached translation counts only while its epoch is the live one of its half.
+    pub(crate) ep: [u32; 2],
+    pub(crate) gen: u32,
+    /// Address spaces (TTBR0 value, ASID included) seen lately and their lower-half epochs, so switching back finds the translations again.
+    pub(crate) spaces: Box<[(u64, u32)]>,
+    /// The upper half has cached a non-global translation (an ASID flush must then drop that half too).
+    pub(crate) hi_ng: bool,
+    /// VA ranges (first, last page number) mapped by blocks that were cached: a flush by address inside one drops the whole half.
+    pub(crate) big: Vec<(u64, u64)>,
+}
+impl Default for Regime { fn default() -> Self { Regime { ep: [0; 2], gen: 0, spaces: vec![(0, 0); sys::SPACES].into_boxed_slice(), hi_ng: false, big: Vec::new() } } }
+
 /// Page numbers are already well distributed; a multiplicative hash beats SipHash here.
 #[derive(Default)]
 pub struct PageHasher(u64);
 impl std::hash::Hasher for PageHasher {
     fn finish(&self) -> u64 { self.0 }
     fn write(&mut self, bytes: &[u8]) { for &b in bytes { self.0 = (self.0 << 8 | b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15); } }
-    fn write_u64(&mut self, v: u64) { self.0 = v.wrapping_mul(0x9E37_79B9_7F4A_7C15); }
+    fn write_u64(&mut self, v: u64) { self.0 = (self.0.rotate_left(29) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15); }
+    fn write_usize(&mut self, v: usize) { self.write_u64(v as u64); }
 }
 
 const TCR_EL1: u32 = (3 << 14) | (0 << 11) | (2 << 7) | (0 << 3) | 2;
@@ -252,25 +306,36 @@ impl Machine {
     #[inline(always)] pub fn set_sp(&mut self, v: u64) { self.r[32] = v; }
     pub fn new() -> Self {
         Machine {
-            r: [0; 34], vr: [0; 32], pc: 0, n: 0, z: 0, c: 0, v: 0, icount: 0,
+            r: [0; 34], vr: [0; 32], pc: 0, nf: 0, zf: 0, cf: 0, vf: 0, fk: 0, fa: 0, fb: 0, icount: 0,
             status: Status::Ready, last_insn: 0,
-            sysregs: HashMap::default(), uart_rx: Default::default(),
+            sysregs: SysMap::default(), uart_rx: Default::default(),
             pages: HashMap::default(), slabs: Vec::new(), slab_used: 0, slab_len: 0, pc_keys: [u64::MAX; PCACHE], pc_ptrs: [std::ptr::null_mut(); PCACHE],
             sp_alt: 0, spsel: 1, cur_el: 1, daif: 0x3C0, irq_pin: false, idle_skip: 0,
             fire_at_vt: f64::INFINITY, cntv_deadline: None, tpi: 41, tpd: 1, mmu_on: false, in_gl: false,
-            gxf_bank: HashMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
+            gxf_bank: SysMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None, host_mmio: false,
             idle_loop_skips: 0, no_skip: false, zva_size: 64, pending: None, in_step: false, quiet_walk: false,
             last_walk_level: 3, last_walk_perm: 0, access_write: false, access_fetch: false,
-            tlb_map: HashMap::default(), tlb_tag: Box::new([u64::MAX; sys::TLBN]), tlb_val: Box::new([0; sys::TLBN]),
-            pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tlb_live: false, mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
-            dcache: vec![fast::D_EMPTY; fast::DCACHE].into_boxed_slice(),
+            tlb: vec![sys::TlbEnt::EMPTY; sys::TLBN].into_boxed_slice(), reg: Regime { ep: [1, 2], ..Default::default() }, ep_last: 2, ep_gen: 0,
+            pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tbi: [0; 2], mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
+            dcache: vec![(u32::MAX, fast::D_EMPTY); fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), mem_epoch: 1, code_pages: Default::default(), code_epoch: 1, jit_on: false, jit_rc: false, jit_exit: 0, bp: 0, bp_hit: false, jit_free: Vec::new(), regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), links: vec![Link::EMPTY; fast::RN].into_boxed_slice(), jit_acc: 0, jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
-            blocks: (0..fast::BLKN).map(|_| fast::Blk::empty()).collect(),
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), tagk: [1 << 52 | 1 << 62, 2 << 52 | 1 << 62], jumps: vec![Jump::EMPTY; VC].into_boxed_slice(), code_bits: vec![0; 1 << 14].into_boxed_slice(), code_gen: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_miss: 0, jit_dead: Vec::new(), jit_threshold: fast::JIT_THRESHOLD, jit_since: 0, jit_left: 0, jit_end: 0, bp: 0, bp_hit: false, jit_queue: Vec::new(), jit_id: 0, regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), reached: Default::default(), jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
+            blocks: vec![fast::Blk::EMPTY; fast::BLKN].into_boxed_slice(), recs: Vec::with_capacity(fast::RECN),
         }
     }
 
-    pub fn nzcv(&self) -> u32 { ((self.n as u32) << 3) | ((self.z as u32) << 2) | ((self.c as u32) << 1) | self.v as u32 }
+    pub fn nzcv(&self) -> u32 { let (n, z, c, v) = self.flags(); ((n as u32) << 3) | ((z as u32) << 2) | ((c as u32) << 1) | v as u32 }
+    pub(crate) fn set_nzcv(&mut self, f: u32) { self.fk = 0; self.nf = (f >> 3 & 1) as u8; self.zf = (f >> 2 & 1) as u8; self.cf = (f >> 1 & 1) as u8; self.vf = (f & 1) as u8; }
+    /// The flags as (N, Z, C, V).
+    pub(crate) fn flags(&self) -> (bool, bool, bool, bool) {
+        let (a, b) = (self.fa, self.fb);
+        match self.fk {
+            0 => (self.nf != 0, self.zf != 0, self.cf != 0, self.vf != 0),
+            1 => { let r = a.wrapping_sub(b); (r >> 63 != 0, r == 0, a >= b, ((a ^ b) & (a ^ r)) >> 63 != 0) }
+            2 => { let r = a.wrapping_add(b); (r >> 63 != 0, r == 0, r < a, (!(a ^ b) & (a ^ r)) >> 63 != 0) }
+            _ => (a >> 63 != 0, a == 0, false, false),
+        }
+    }
 
     // ---------------- memory ----------------
     #[inline(always)]
@@ -312,40 +377,68 @@ impl Machine {
         Some(unsafe { &mut *p })
     }
 
-    pub fn clear_ram(&mut self) { self.pages.clear(); self.slabs.clear(); self.slab_used = 0; self.slab_len = 0; self.code_pages.clear(); self.pc_keys = [u64::MAX; PCACHE]; self.bump_mem_epoch(); }
-    /// A write landed in host page `p`: if blocks were built from it, they are all stale.
+    /// (page number, host pointer) of every RAM page as little-endian u64 pairs, by page number.
+    pub fn ram_pages(&self) -> Vec<u8> {
+        let mut v: Vec<(u64, u64)> = self.pages.iter().map(|(k, p)| (*k, *p as usize as u64)).collect(); v.sort_unstable();
+        v.iter().flat_map(|(k, p)| k.to_le_bytes().into_iter().chain(p.to_le_bytes())).collect()
+    }
+    pub fn clear_ram(&mut self) { self.pages.clear(); self.slabs.clear(); self.slab_used = 0; self.slab_len = 0; self.code_bits.fill(0); self.code_gen.clear(); self.drop_blocks(); self.pc_keys = [u64::MAX; PCACHE]; self.drop_translations(); }
+    /// A write landed in host page `p`: if blocks were built from it, drop them. The page is then ordinary memory until it runs again.
     #[inline(always)]
     fn note_write(&mut self, p: *mut u8) {
-        if self.code_pages.is_empty() { return; }
-        if let Some(g) = self.code_pages.get_mut(&(p as usize)) {
-            *g = g.wrapping_add(1);
-            self.code_epoch = self.code_epoch.wrapping_add(1);
-            #[cfg(feature = "prof")] crate::prof::ev(9);
-        }
+        let i = p as usize >> 12;
+        if self.code_bits[(i >> 6) & 0x3FFF] >> (i & 63) & 1 != 0 { self.code_written(p); }
     }
+    #[inline(never)]
+    fn code_written(&mut self, p: *mut u8) {
+        let i = p as usize >> 12;
+        self.code_bits[(i >> 6) & 0x3FFF] &= !(1 << (i & 63));
+        *self.code_gen.entry(p as usize).or_insert(0) += 1;
+        self.code_epoch = self.code_epoch.wrapping_add(1);
+        self.drop_page_blocks(p as usize);
+        self.jumps.fill(Jump::EMPTY);
+        #[cfg(feature = "prof")] crate::prof::ev(9);
+    }
+    #[inline(always)]
+    fn is_code_page(&self, p: *mut u8) -> bool { let i = p as usize >> 12; self.code_bits[(i >> 6) & 0x3FFF] >> (i & 63) & 1 != 0 }
     /// Page `p` now holds blocks: drop it from the write cache so writes reach note_write().
     pub(crate) fn mark_code_page(&mut self, p: *mut u8) {
-        if self.code_pages.insert(p as usize, 0).is_none() {
+        if !self.is_code_page(p) {
+            let i = p as usize >> 12;
+            self.code_bits[(i >> 6) & 0x3FFF] |= 1 << (i & 63);
             for e in self.vwc.iter_mut() { if e.ptr == p { *e = VEnt::EMPTY; } }
         }
     }
     pub(crate) fn vrc_ptr(&self) -> *const u8 { self.vrc.as_ptr() as *const u8 }
     pub(crate) fn vfc_ptr(&self) -> *const u8 { self.vfc.as_ptr() as *const u8 }
-    pub(crate) fn links_ptr(&self) -> *const u8 { self.links.as_ptr() as *const u8 }
+    pub(crate) fn jumps_ptr(&self) -> *const u8 { self.jumps.as_ptr() as *const u8 }
     pub(crate) fn vwc_ptr(&self) -> *const u8 { self.vwc.as_ptr() as *const u8 }
-    pub(crate) fn bump_mem_epoch(&mut self) {
-        self.mem_epoch = self.mem_epoch.wrapping_add(1);
-        if self.mem_epoch == 0 { self.vrc.fill(VEnt::EMPTY); self.vwc.fill(VEnt::EMPTY); self.vfc.fill(VEnt::EMPTY); self.mem_epoch = 1; }
+    /// Empties every translation cache (both CPUs').
+    pub(crate) fn drop_translations(&mut self) {
+        self.vrc.fill(VEnt::EMPTY); self.vwc.fill(VEnt::EMPTY); self.vfc.fill(VEnt::EMPTY); self.jumps.fill(Jump::EMPTY); self.tlb.fill(sys::TlbEnt::EMPTY);
     }
+    /// Drops what the caches hold for the 4 KiB page at `va`, whatever address space or CPU it belongs to.
+    pub(crate) fn drop_va(&mut self, va: u64) {
+        let s = vslot(va); self.vrc[s] = VEnt::EMPTY; self.vwc[s] = VEnt::EMPTY; self.vfc[s] = VEnt::EMPTY; self.jumps[s] = Jump::EMPTY;
+    }
+    /// The epoch cached translations of `va` must carry.
     #[inline(always)]
-    pub(crate) fn vtag(&self, va: u64) -> u64 { (va >> 12) | ((self.cur_el as u64) << 60) | ((self.mmu_on as u64) << 61) }
+    pub(crate) fn epoch(&self, va: u64) -> u32 { self.reg.ep[(va >> 55) as usize & 1] }
+    #[inline(always)]
+    pub(crate) fn vtag(&self, va: u64) -> u64 { (va >> 12) | self.tagk[(va >> 55) as usize & 1] }
+    /// Must follow every change of the EL, the MMU switch or a live epoch.
+    #[inline(always)]
+    pub(crate) fn upd_tags(&mut self) {
+        let k = (self.cur_el as u64 & 1) << 62 | (self.mmu_on as u64) << 63;
+        self.tagk = [k | (self.reg.ep[0] as u64) << 52, k | (self.reg.ep[1] as u64) << 52];
+    }
     /// Remembers that VA page `va` maps to RAM page `pa` (for the given cache).
     #[inline(never)]
     fn vfill(&mut self, which: u8, va: u64, pa: u64) {
         if !self.in_step || !Self::is_ram(pa) { return; }
         let Some(p) = self.page(pa, which == 1).map(|p| p.as_mut_ptr()) else { return };
-        if which == 1 && self.code_pages.contains_key(&(p as usize)) { return; }
-        let e = VEnt { tag: self.vtag(va), ep: self.mem_epoch, ptr: p };
+        if which == 1 && self.is_code_page(p) { return; }
+        let e = VEnt { tag: self.vtag(va), delta: (p as usize).wrapping_sub(va as usize & !0xFFF), ptr: p };
         let s = vslot(va);
         match which { 0 => self.vrc[s] = e, 1 => self.vwc[s] = e, _ => self.vfc[s] = e }
     }
@@ -449,7 +542,7 @@ impl Machine {
         let off = addr & 0xFFF;
         if off + size as u64 <= 4096 {
             let e = self.vrc[vslot(addr)];
-            if e.tag == self.vtag(addr) && e.ep == self.mem_epoch { return Ok(unsafe { load_n(e.ptr.add(off as usize), size) }); }
+            if e.tag == self.vtag(addr) { return Ok(unsafe { load_n(e.delta.wrapping_add(addr as usize) as *const u8, size) }); }
         }
         self.read_mem_slow(h, addr, size)
     }
@@ -478,7 +571,7 @@ impl Machine {
         let off = addr & 0xFFF;
         if off + size as u64 <= 4096 {
             let e = self.vwc[vslot(addr)];
-            if e.tag == self.vtag(addr) && e.ep == self.mem_epoch { unsafe { store_n(e.ptr.add(off as usize), val, size) }; return Ok(()); }
+            if e.tag == self.vtag(addr) { unsafe { store_n(e.delta.wrapping_add(addr as usize) as *mut u8, val, size) }; return Ok(()); }
         }
         self.write_mem_slow(h, addr, val, size)
     }
@@ -523,41 +616,31 @@ impl Machine {
         if i == 31 { if is_sp { self.r[32] = val; } return; }
         self.r[i as usize] = val;
     }
+    pub(crate) fn flags_add(&mut self, a: u64, b: u64, bits: u32) { let s = 64 - bits; self.fa = a << s; self.fb = b << s; self.fk = 2; }
     #[inline(always)]
-    pub(crate) fn flags_add(&mut self, a: u64, b: u64, r: u64, bits: u32) {
-        let mask = wmask(bits);
-        self.n = ((r & sign_bit(bits)) != 0) as u8;
-        self.z = ((r & mask) == 0) as u8;
-        self.c = ((((a & mask) as u128 + (b & mask) as u128) >> bits) & 1) as u8;
-        self.v = (((!(a ^ b)) & (a ^ r) & sign_bit(bits)) != 0) as u8;
-    }
+    pub(crate) fn flags_sub(&mut self, a: u64, b: u64, bits: u32) { let s = 64 - bits; self.fa = a << s; self.fb = b << s; self.fk = 1; }
     #[inline(always)]
-    pub(crate) fn flags_sub(&mut self, a: u64, b: u64, r: u64, bits: u32) {
-        let mask = wmask(bits);
-        self.n = ((r & sign_bit(bits)) != 0) as u8;
-        self.z = ((r & mask) == 0) as u8;
-        self.c = ((a & mask) >= (b & mask)) as u8;
-        self.v = (((a ^ b) & (a ^ r) & sign_bit(bits)) != 0) as u8;
-    }
-    #[inline(always)]
-    fn flags_logic(&mut self, r: u64, bits: u32) {
-        self.n = ((r & sign_bit(bits)) != 0) as u8;
-        self.z = (r == 0) as u8;
-        self.c = 0;
-        self.v = 0;
+    fn flags_logic(&mut self, r: u64, bits: u32) { self.fa = r << (64 - bits); self.fk = 3; }
+    #[inline(never)]
+    fn cond_slow(&self, cond: u32) -> bool {
+        let (n, z, c, v) = self.flags();
+        match cond >> 1 { 0 => z, 1 => c, 2 => n, 3 => v, 4 => c && !z, 5 => n == v, 6 => n == v && !z, _ => true }
     }
     #[inline(always)]
     pub(crate) fn cond_holds(&self, cond: u32) -> bool {
-        let r = match cond >> 1 {
-            0 => self.z == 1,
-            1 => self.c == 1,
-            2 => self.n == 1,
-            3 => self.v == 1,
-            4 => self.c == 1 && self.z == 0,
-            5 => self.n == self.v,
-            6 => self.n == self.v && self.z == 0,
-            _ => true,
-        };
+        let (a, b) = (self.fa, self.fb);
+        let r = if self.fk == 1 {
+            match cond >> 1 {
+                0 => a == b,
+                1 => a >= b,
+                2 => (a.wrapping_sub(b) as i64) < 0,
+                3 => ((a ^ b) & (a ^ a.wrapping_sub(b))) >> 63 != 0,
+                4 => a > b,
+                5 => a as i64 >= b as i64,
+                6 => a as i64 > b as i64,
+                _ => true,
+            }
+        } else { self.cond_slow(cond) };
         if (cond & 1) != 0 && cond != 15 { !r } else { r }
     }
     #[inline(always)]
@@ -565,14 +648,14 @@ impl Machine {
     /// Authentication / XPACD of a data pointer: with top byte ignore on, bits 63:56 are the program's tag and stay.
     #[inline(always)]
     pub(crate) fn pac_strip_data(&self, p: u64) -> u64 {
-        let upper = (p >> 55) & 1 == 1;
-        let tbi = (self.sysregs.get(&TCR_EL1).copied().unwrap_or(0) >> (37 + upper as u32)) & 1 != 0;
-        if tbi { (self.pac_strip(p) & (!0 >> 8)) | (p & (0xFF << 56)) } else { self.pac_strip(p) }
+        let s = self.pac_strip(p);
+        s ^ ((s ^ p) & self.tbi[(p >> 55) as usize & 1])
     }
     pub(crate) fn upd_pac(&mut self) {
-        let tcr = self.sysregs.get(&TCR_EL1).copied().unwrap_or(0);
+        let tcr = self.sysregs.val(TCR_EL1);
         let m = |t: u64| { let t = if t == 0 { 25 } else { t }; (1u64 << (64 - t)) - 1 };
         self.pac_lo = m(tcr & 0x3F); self.pac_hi = m((tcr >> 16) & 0x3F);
+        self.tbi = [37, 38].map(|b| if tcr >> b & 1 != 0 { 0xFF << 56 } else { 0 });
     }
 
     #[inline(always)]
@@ -584,7 +667,7 @@ impl Machine {
         let pc = self.pc;
         if pc & 0xFFF <= 4092 {
             let e = self.vfc[vslot(pc)];
-            if e.tag == self.vtag(pc) && e.ep == self.mem_epoch { return Ok(Some(unsafe { load_n(e.ptr.add((pc & 0xFFF) as usize), 4) } as u32)); }
+            if e.tag == self.vtag(pc) { return Ok(Some(unsafe { load_n(e.ptr.add((pc & 0xFFF) as usize), 4) } as u32)); }
         }
         self.fetch_slow(h)
     }
@@ -611,6 +694,7 @@ impl Machine {
     /// Runs up to `max` instructions (emu.js run): async interrupts, idle skip, step.
     pub fn run<H: Host>(&mut self, h: &mut H, max: u64) -> Status {
         let mut n = 0;
+        self.jit_install(h);
         while n < max {
             if self.status != Status::Ready { break; }
             if self.bp != 0 && self.pc == self.bp { self.status = Status::Halted; self.bp_hit = true; break; }
@@ -665,7 +749,7 @@ impl Machine {
     /// Host pointer of the RAM page holding `pc`, if the fetch cache has it for the current state.
     pub(crate) fn fetch_ptr(&self, pc: u64) -> Option<*mut u8> {
         let e = self.vfc[vslot(pc)];
-        if e.tag == self.vtag(pc) && e.ep == self.mem_epoch { Some(e.ptr) } else { None }
+        if e.tag == self.vtag(pc) { Some(e.ptr) } else { None }
     }
     #[inline(always)]
     fn finish(&mut self, r: Result<bool, sys::Exc>, start: u64) -> bool {
@@ -723,7 +807,7 @@ impl Machine {
                     if (insn >> 22) & 1 != 0 { imm <<= 12; }
                     let a = self.get(rn, true) & wm;
                     let r = if is_sub { a.wrapping_sub(imm) } else { a.wrapping_add(imm) };
-                    if set_f { if is_sub { self.flags_sub(a, imm, r, bits) } else { self.flags_add(a, imm, r, bits) } }
+                    if set_f { if is_sub { self.flags_sub(a, imm, bits) } else { self.flags_add(a, imm, bits) } }
                     if !(set_f && rd == 31) { self.set(rd, r & wm, !set_f); }
                     self.pc = next; return Ok(true);
                 }
@@ -987,8 +1071,8 @@ impl Machine {
         // --- data-processing register ---
         // --- PACGA ---
         if insn & 0xFFE0_FC00 == 0x9AC0_3000 {
-            let klo = self.sysregs.get(&APGAKEYLO).copied().unwrap_or(0);
-            let khi = self.sysregs.get(&APGAKEYHI).copied().unwrap_or(0);
+            let klo = self.sysregs.val(APGAKEYLO);
+            let khi = self.sysregs.val(APGAKEYHI);
             let mut x = self.get(rn, false) ^ klo;
             let m = self.get(rm, false);
             for i in 0..6u64 {
@@ -1015,7 +1099,7 @@ impl Machine {
             let b = shift_reg(self.get(rm, false), sht, amt, bits);
             let a = self.get(rn, false) & wm;
             let r = if is_sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
-            if set_f { if is_sub { self.flags_sub(a, b, r, bits) } else { self.flags_add(a, b, r, bits) } }
+            if set_f { if is_sub { self.flags_sub(a, b, bits) } else { self.flags_add(a, b, bits) } }
             if !(set_f && rd == 31) { self.set(rd, r & wm, false); }
             self.pc = next; return Ok(true);
         }
@@ -1036,14 +1120,15 @@ impl Machine {
             let a = self.get(rn, false) & wm;
             let mut b = self.get(rm, false) & wm;
             if is_sub { b = !b & wm; }
-            let cin = self.c as u64;
+            let cin = self.flags().2 as u64;
             let r = a.wrapping_add(b).wrapping_add(cin);
             if set_f {
                 let full = a as u128 + b as u128 + cin as u128;
-                self.n = ((r & sign_bit(bits)) != 0) as u8;
-                self.z = ((r & wm) == 0) as u8;
-                self.c = ((full >> bits) & 1) as u8;
-                self.v = (((!(a ^ b)) & (a ^ r) & sign_bit(bits)) != 0) as u8;
+                self.fk = 0;
+                self.nf = ((r & sign_bit(bits)) != 0) as u8;
+                self.zf = ((r & wm) == 0) as u8;
+                self.cf = ((full >> bits) & 1) as u8;
+                self.vf = (((!(a ^ b)) & (a ^ r) & sign_bit(bits)) != 0) as u8;
             }
             self.set(rd, r & wm, false);
             self.pc = next; return Ok(true);
@@ -1210,7 +1295,7 @@ impl Machine {
             let ext = ext.wrapping_shl(sh);
             let a = self.get(rn, true) & wm;
             let r = if is_sub { a.wrapping_sub(ext) } else { a.wrapping_add(ext) };
-            if set_f { if is_sub { self.flags_sub(a, ext, r, bits) } else { self.flags_add(a, ext, r, bits) } }
+            if set_f { if is_sub { self.flags_sub(a, ext, bits) } else { self.flags_add(a, ext, bits) } }
             if !(set_f && rd == 31) { self.set(rd, r & wm, !set_f); }
             self.pc = next; return Ok(true);
         
@@ -1230,10 +1315,9 @@ impl Machine {
             let a = self.get(rn, false) & wm;
             let b = if (insn >> 11) & 1 == 1 { ((insn >> 16) & 0x1F) as u64 } else { self.get(rm, false) & wm };
             if self.cond_holds(cond) {
-                if is_sub { self.flags_sub(a, b, a.wrapping_sub(b), bits) } else { self.flags_add(a, b, a.wrapping_add(b), bits) }
+                if is_sub { self.flags_sub(a, b, bits) } else { self.flags_add(a, b, bits) }
             } else {
-                self.n = ((nzcv >> 3) & 1) as u8; self.z = ((nzcv >> 2) & 1) as u8;
-                self.c = ((nzcv >> 1) & 1) as u8; self.v = (nzcv & 1) as u8;
+                self.set_nzcv(nzcv);
             }
             self.pc = next; return Ok(true);
         
@@ -1379,41 +1463,42 @@ pub mod prof;
 pub mod sys;
 
 /// The per-CPU half of a Machine: everything a second ARM64 core needs of its own while it shares
-/// physical RAM (pages, code_pages) and the decode/block caches' backing store with the first.
+/// physical RAM (pages, code_bits) and the decode/block caches' backing store with the first.
 /// `Machine::swap_ctx` exchanges it with the live CPU state; the caches that depend on the
 /// translation regime (TLB, VA->host-page caches, built blocks) are invalidated by epoch bumps.
 pub struct CpuCtx {
     pub r: [u64; 34], pub vr: [u128; 32], pub pc: u64, pub nzcv: [u8; 4],
-    pub pac_lo: u64, pub pac_hi: u64, pub icount: u64, pub status: Status, pub last_insn: u32,
-    pub sysregs: HashMap<u32, u64, BuildHasherDefault<PageHasher>>,
+    pub pac_lo: u64, pub pac_hi: u64, pub tbi: [u64; 2], pub icount: u64, pub status: Status, pub last_insn: u32,
+    pub sysregs: SysMap,
     pub sp_alt: u64, pub spsel: u8, pub cur_el: u8, pub daif: u32, pub irq_pin: bool, pub idle_skip: u64,
     pub fire_at_vt: f64, pub cntv_deadline: Option<i128>, pub mmu_on: bool, pub in_gl: bool,
-    pub gxf_bank: HashMap<u32, u64, BuildHasherDefault<PageHasher>>, pub gxf_enters: u64,
+    pub gxf_bank: SysMap, pub gxf_enters: u64,
     pub exc_count: u64, pub async_count: u64, pub idle_pc: Option<u64>,
     pub(crate) pending: Option<sys::Fault>,
+    pub(crate) reg: Regime,
     pub pc_ring: [u64; 64], pub pc_ring_idx: usize, pub bp: u64, pub bp_hit: bool,
 }
 impl CpuCtx {
     /// A core held in reset: EL1, interrupts masked, MMU off, SP_EL1 selected.
     pub fn new() -> Self {
-        CpuCtx { r: [0; 34], vr: [0; 32], pc: 0, nzcv: [0; 4], pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1,
-            icount: 0, status: Status::Ready, last_insn: 0, sysregs: HashMap::default(), sp_alt: 0, spsel: 1, cur_el: 1,
+        CpuCtx { r: [0; 34], vr: [0; 32], pc: 0, nzcv: [0; 4], pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tbi: [0; 2],
+            icount: 0, status: Status::Ready, last_insn: 0, sysregs: SysMap::default(), sp_alt: 0, spsel: 1, cur_el: 1,
             daif: 0x3C0, irq_pin: false, idle_skip: 0, fire_at_vt: f64::INFINITY, cntv_deadline: None, mmu_on: false,
-            in_gl: false, gxf_bank: HashMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None,
-            pending: None, pc_ring: [0; 64], pc_ring_idx: 0, bp: 0, bp_hit: false }
+            in_gl: false, gxf_bank: SysMap::default(), gxf_enters: 0, exc_count: 0, async_count: 0, idle_pc: None,
+            pending: None, reg: Regime::default(), pc_ring: [0; 64], pc_ring_idx: 0, bp: 0, bp_hit: false }
     }
 }
 impl Default for CpuCtx { fn default() -> Self { Self::new() } }
 
 impl Machine {
     /// Exchange the live CPU with `o` (the other core). RAM is shared; every cache keyed by the
-    /// translation regime is invalidated (TLB flush + mem_epoch bump; code_epoch bump for blocks).
+    /// translation regime carries epochs (Regime) that only its own CPU has, so nothing needs flushing.
     pub fn swap_ctx(&mut self, o: &mut CpuCtx) {
         use std::mem::swap;
         swap(&mut self.r, &mut o.r); swap(&mut self.vr, &mut o.vr); swap(&mut self.pc, &mut o.pc);
-        let mut f = [self.n, self.z, self.c, self.v]; swap(&mut f, &mut o.nzcv);
-        self.n = f[0]; self.z = f[1]; self.c = f[2]; self.v = f[3];
-        swap(&mut self.pac_lo, &mut o.pac_lo); swap(&mut self.pac_hi, &mut o.pac_hi);
+        let f = self.nzcv(); let [n, z, c, v] = o.nzcv.map(|x| x as u32); self.set_nzcv(n << 3 | z << 2 | c << 1 | v);
+        o.nzcv = [(f >> 3 & 1) as u8, (f >> 2 & 1) as u8, (f >> 1 & 1) as u8, (f & 1) as u8];
+        swap(&mut self.pac_lo, &mut o.pac_lo); swap(&mut self.pac_hi, &mut o.pac_hi); swap(&mut self.tbi, &mut o.tbi);
         swap(&mut self.icount, &mut o.icount); swap(&mut self.status, &mut o.status); swap(&mut self.last_insn, &mut o.last_insn);
         swap(&mut self.sysregs, &mut o.sysregs); swap(&mut self.sp_alt, &mut o.sp_alt); swap(&mut self.spsel, &mut o.spsel);
         swap(&mut self.cur_el, &mut o.cur_el); swap(&mut self.daif, &mut o.daif); swap(&mut self.irq_pin, &mut o.irq_pin);
@@ -1424,7 +1509,8 @@ impl Machine {
         swap(&mut self.idle_pc, &mut o.idle_pc); swap(&mut self.pending, &mut o.pending);
         swap(&mut self.pc_ring, &mut o.pc_ring); swap(&mut self.pc_ring_idx, &mut o.pc_ring_idx);
         swap(&mut self.bp, &mut o.bp); swap(&mut self.bp_hit, &mut o.bp_hit);
-        self.flush_tlb();
-        self.code_epoch = self.code_epoch.wrapping_add(1);
+        swap(&mut self.reg, &mut o.reg);
+        if self.reg.ep[0] == 0 || self.reg.gen != self.ep_gen { self.flush_tlb(); }      // just out of reset, or its epochs were recycled meanwhile
+        self.upd_tags();
     }
 }

@@ -276,8 +276,63 @@ impl Machine {
         self.advsimd(h, insn)
     }
 
+    /// SHA1 / SHA256 three-register instructions; false if `insn` is not one.
+    pub(crate) fn sha_r(&mut self, insn: u32) -> bool {
+        if insn & 0xFF20_8C00 != 0x5E00_0000 { return false; }
+        let rd = (insn & 31) as usize; let rn = ((insn >> 5) & 31) as usize; let rm = ((insn >> 16) & 31) as usize;
+        let v = &self.vr;
+        let sub = (insn >> 12) & 0xF;
+        let (d, n_, m) = (v[rd], v[rn], v[rm]);
+        if sub <= 2 {
+            let (mut a, mut b, mut c, mut dd) = (w32(d, 0), w32(d, 1), w32(d, 2), w32(d, 3));
+            let mut e = w32(n_, 0);
+            for i in 0..4 {
+                let f = match sub { 0 => (b & c) | (!b & dd), 1 => b ^ c ^ dd, _ => (b & c) | (b & dd) | (c & dd) };
+                let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(w32(m, i));
+                e = dd; dd = c; c = b.rotate_left(30); b = a; a = t;
+            }
+            self.vr[rd] = from_w32([a, b, c, dd]);
+            return true;
+        }
+        if sub == 3 {
+            let mut o = [0u32; 4];
+            for j in 0..4u32 { o[j as usize] = w32(d, j) ^ w32(m, j) ^ if j < 2 { w32(d, j + 2) } else { w32(n_, j - 2) }; }
+            self.vr[rd] = from_w32(o);
+            return true;
+        }
+        if sub == 4 || sub == 5 {
+            let bs0 = |x: u32| x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22);
+            let bs1 = |x: u32| x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25);
+            let (hx, hy) = if sub == 4 { (d, n_) } else { (n_, d) };
+            let mut abcd = [w32(hx, 0), w32(hx, 1), w32(hx, 2), w32(hx, 3)];
+            let mut efgh = [w32(hy, 0), w32(hy, 1), w32(hy, 2), w32(hy, 3)];
+            for i in 0..4 {
+                let [a, b, c, dd] = abcd;
+                let [e, f, g, hh] = efgh;
+                let t1 = hh.wrapping_add(bs1(e)).wrapping_add((e & f) ^ (!e & g)).wrapping_add(w32(m, i));
+                let t2 = bs0(a).wrapping_add((a & b) ^ (a & c) ^ (b & c));
+                efgh = [dd.wrapping_add(t1), e, f, g];
+                abcd = [t1.wrapping_add(t2), a, b, c];
+            }
+            self.vr[rd] = from_w32(if sub == 4 { abcd } else { efgh });
+            return true;
+        }
+        if sub == 6 {
+            let ss1 = |x: u32| x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10);
+            let mut o = [0u32; 4];
+            for j in 0..4usize {
+                let t = if j < 3 { w32(n_, j as u32 + 1) } else { w32(m, 0) };
+                let s = if j < 2 { w32(m, j as u32 + 2) } else { o[j - 2] };
+                o[j] = w32(d, j as u32).wrapping_add(t).wrapping_add(ss1(s));
+            }
+            self.vr[rd] = from_w32(o);
+            return true;
+        }
+        false
+    }
+
     // ================= simdx.js =================
-    fn simdx(&mut self, insn: u32) -> bool {
+    pub(crate) fn simdx(&mut self, insn: u32) -> bool {
         let rd = (insn & 31) as usize;
         let rn = ((insn >> 5) & 31) as usize;
         let rm = ((insn >> 16) & 31) as usize;
@@ -1110,11 +1165,11 @@ impl Machine {
                 let a = get(rn);
                 let b = if (insn >> 3) & 1 == 1 { 0.0 } else { get(rm) };
                 let (n, z, c, vv) = if a.is_nan() || b.is_nan() { (0, 0, 1, 1) } else if a == b { (0, 1, 1, 0) } else if a < b { (1, 0, 0, 0) } else { (0, 0, 1, 0) };
-                m.n = n; m.z = z; m.c = c; m.v = vv;
+                m.fk = 0; m.nf = n; m.zf = z; m.cf = c; m.vf = vv;
             };
             if low == 1 {
                 if self.cond_holds(opc4) { cmp(self); }
-                else { let nz = insn & 0xF; self.n = ((nz >> 3) & 1) as u8; self.z = ((nz >> 2) & 1) as u8; self.c = ((nz >> 1) & 1) as u8; self.v = (nz & 1) as u8; }
+                else { self.set_nzcv(insn & 0xF); }
                 done!();
             }
             if opc4 == 2 { cmp(self); done!(); }
@@ -1208,55 +1263,8 @@ impl Machine {
             self.vr[rd] = u128::from_le_bytes(b);
             done!();
         }
-        // SHA1 / SHA256 three-register
         if insn & 0xFF00_0000 == 0x5E00_0000 && (insn >> 10) & 3 == 0 {
-            let sub = (insn >> 12) & 0xF;
-            let (d, n_, m) = (v[rd], v[rn], v[rm]);
-            if sub <= 2 {
-                let (mut a, mut b, mut c, mut dd) = (w32(d, 0), w32(d, 1), w32(d, 2), w32(d, 3));
-                let mut e = w32(n_, 0);
-                for i in 0..4 {
-                    let f = match sub { 0 => (b & c) | (!b & dd), 1 => b ^ c ^ dd, _ => (b & c) | (b & dd) | (c & dd) };
-                    let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(w32(m, i));
-                    e = dd; dd = c; c = b.rotate_left(30); b = a; a = t;
-                }
-                self.vr[rd] = from_w32([a, b, c, dd]);
-                done!();
-            }
-            if sub == 3 {
-                let mut o = [0u32; 4];
-                for j in 0..4u32 { o[j as usize] = w32(d, j) ^ w32(m, j) ^ if j < 2 { w32(d, j + 2) } else { w32(n_, j - 2) }; }
-                self.vr[rd] = from_w32(o);
-                done!();
-            }
-            if sub == 4 || sub == 5 {
-                let bs0 = |x: u32| x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22);
-                let bs1 = |x: u32| x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25);
-                let (hx, hy) = if sub == 4 { (d, n_) } else { (n_, d) };
-                let mut abcd = [w32(hx, 0), w32(hx, 1), w32(hx, 2), w32(hx, 3)];
-                let mut efgh = [w32(hy, 0), w32(hy, 1), w32(hy, 2), w32(hy, 3)];
-                for i in 0..4 {
-                    let [a, b, c, dd] = abcd;
-                    let [e, f, g, hh] = efgh;
-                    let t1 = hh.wrapping_add(bs1(e)).wrapping_add((e & f) ^ (!e & g)).wrapping_add(w32(m, i));
-                    let t2 = bs0(a).wrapping_add((a & b) ^ (a & c) ^ (b & c));
-                    efgh = [dd.wrapping_add(t1), e, f, g];
-                    abcd = [t1.wrapping_add(t2), a, b, c];
-                }
-                self.vr[rd] = from_w32(if sub == 4 { abcd } else { efgh });
-                done!();
-            }
-            if sub == 6 {
-                let ss1 = |x: u32| x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10);
-                let mut o = [0u32; 4];
-                for j in 0..4usize {
-                    let t = if j < 3 { w32(n_, j as u32 + 1) } else { w32(m, 0) };
-                    let s = if j < 2 { w32(m, j as u32 + 2) } else { o[j - 2] };
-                    o[j] = w32(d, j as u32).wrapping_add(t).wrapping_add(ss1(s));
-                }
-                self.vr[rd] = from_w32(o);
-                done!();
-            }
+            if self.sha_r(insn) { done!(); }
             undef!();
         }
         // load/store SINGLE structure + replicate

@@ -94,7 +94,7 @@ impl Machine {
         if insn & 0xFFFF_FC00 == 0x1E7E_0000 {                                                            // FJCVTZS Wd, Dn: modulo 2^32, Z = exact
             let x = f64::from_bits(self.vr[rn] as u64);
             let t = x.trunc(); let v = if x.is_finite() { (t % 4294967296.0) as i64 as u32 } else { 0 };
-            self.n = 0; self.c = 0; self.v = 0; self.z = (x.is_finite() && (v as i32) as f64 == x && !(x == 0.0 && x.is_sign_negative())) as u8;
+            self.set_nzcv(0); self.zf = (x.is_finite() && (v as i32) as f64 == x && !(x == 0.0 && x.is_sign_negative())) as u8;
             self.set(rd as u32, v as u64, false); return true;
         }
         let scalar = insn & 0xDF00_0000 == 0x5E00_0000 || insn & 0xDF00_0000 == 0x5F00_0000;

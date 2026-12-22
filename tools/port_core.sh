@@ -1,4 +1,5 @@
 #!/bin/sh
+# Only for whole-memory snapshots from before r153; later ones restore on any core build.
 # port_core.sh <old.wasm> <out.wasm>: build the current core so that it can restore snapshots made by <old.wasm> (tools/port_snap.cjs). Its static data must sit at
 # the same addresses: drop the panic locations from the read-only data and pad it to the old size. Valid only while Machine / CpuCtx and the statics are unchanged.
 set -e

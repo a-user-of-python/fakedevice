@@ -9,9 +9,9 @@
 //! With VBAR unarmed the JS sets status "trap", the access yields 0 and the
 //! instruction runs on — mirrored by returning `Ok(None)` from translate.
 //!
-//! TLB: emu.js keeps every translation in a Map (VA 4K-slice -> PA base | perms)
-//! until a flush. The same map is kept here (so stale entries behave identically),
-//! fronted by a direct-mapped array so the hot path is one compare.
+//! Translation caches: the TLB (4 KiB slices of VA -> PA | permissions) and lib.rs's host-page caches. Every entry
+//! carries an epoch; it counts only while that is the live epoch of its half of the address space (crate::Regime). Each
+//! TTBR0 value keeps its own epoch, so a context switch flushes nothing. TLBI drops what the instruction names, or more.
 
 use crate::{Host, Machine, Status};
 
@@ -54,18 +54,25 @@ pub const APPLE_CORE_READY: u32 = k(3, 4, 15, 0, 4);
 const GXF_BANKED: [u32; 5] = [ELR, SPSR, ESR, FAR, VBAR];
 
 const PA48: u64 = (1 << 48) - 1;
-pub const TLBN: usize = 4096;
+pub const TLBN: usize = 8192;
+pub const SPACES: usize = 256;
+#[derive(Clone, Copy)]
+pub(crate) struct TlbEnt { key: u64, val: u64, ep: u32 }
+impl TlbEnt { pub(crate) const EMPTY: TlbEnt = TlbEnt { key: u64::MAX, val: 0, ep: 0 }; }
+
+/// Reading system register `key` gives what was last written to it, with nothing worked out by Machine::mrs.
+pub(crate) fn reads_plain(key: u32) -> bool { matches!(key, TPIDR_EL1 | ELR | SPSR | ESR | FAR | TTBR0 | TTBR1) || key == k(3, 3, 13, 0, 3) }
 
 impl Machine {
     #[inline(always)]
-    pub(crate) fn sr(&self, key: u32) -> u64 { self.sysregs.get(&key).copied().unwrap_or(0) }
+    pub(crate) fn sr(&self, key: u32) -> u64 { self.sysregs.val(key) }
     #[inline(always)]
     fn vbar_armed(&self) -> bool { self.sr(VBAR) != 0 }
     pub(crate) fn set_spsel(&mut self, n: u8) {
         if n != self.spsel { std::mem::swap(&mut self.r[32], &mut self.sp_alt); self.spsel = n; }
     }
     #[inline(always)]
-    fn nzcv_bits(&self) -> u64 { ((self.n as u64) << 31) | ((self.z as u64) << 30) | ((self.c as u64) << 29) | ((self.v as u64) << 28) }
+    fn nzcv_bits(&self) -> u64 { (self.nzcv() as u64) << 28 }
     #[inline(always)]
     fn ticks_now(&self) -> i128 { (self.icount as i128 + self.idle_skip as i128) * self.tpi as i128 / self.tpd.max(1) as i128 }
     #[inline(always)]
@@ -113,6 +120,7 @@ impl Machine {
     fn enter_el1(&mut self, vector: u64) {
         self.pc = vector;
         self.cur_el = 1;
+        self.upd_tags();
         self.set_spsel(1);
         self.daif = 0x3C0;
     }
@@ -193,11 +201,60 @@ impl Machine {
         (((desc >> 6) & 3) << 48) | (((desc >> 54) & 1) << 50) | (((desc >> 53) & 1) << 51) | ((level as u64) << 52)
     }
 
+    /// Makes room for `n` new epochs. False: the numbers ran out and start over, so nothing cached counts any more.
+    fn epochs_left(&mut self, n: u32) -> bool {
+        if self.ep_last + n < 1023 { return true; }
+        self.drop_translations(); self.ep_last = 0; self.ep_gen += 1;
+        false
+    }
+    fn new_epoch(&mut self) -> u32 { self.ep_last += 1; self.ep_last }
+    /// Forgets every translation of this CPU.
     pub(crate) fn flush_tlb(&mut self) {
         self.mmu_stat[4] += 1;
         self.upd_pac();
-        self.bump_mem_epoch();
-        if !self.tlb_map.is_empty() || self.tlb_live { self.tlb_map.clear(); self.tlb_tag.fill(u64::MAX); self.tlb_live = false; }
+        self.epochs_left(2);
+        self.reg.spaces.fill((0, 0)); self.reg.big.clear(); self.reg.hi_ng = false;
+        self.reg.gen = self.ep_gen;
+        self.reg.ep = [self.new_epoch(), self.new_epoch()];
+        self.keep_space();
+        self.upd_tags();
+    }
+    fn space_slot(ttbr0: u64) -> usize { ((ttbr0 >> 14) ^ (ttbr0 >> 22) ^ (ttbr0 >> 48)) as usize & (SPACES - 1) }
+    /// Files the live lower-half epoch under the current TTBR0.
+    fn keep_space(&mut self) { let t = self.sr(TTBR0); self.reg.spaces[Self::space_slot(t)] = (t, self.reg.ep[0]); }
+    /// TTBR0 now holds another value: take up that address space's epoch, or a new one.
+    fn switch_space(&mut self) {
+        let t = self.sr(TTBR0); let (t0, ep) = self.reg.spaces[Self::space_slot(t)];
+        if t0 == t && ep != 0 { self.reg.ep[0] = ep; }
+        else if !self.epochs_left(1) { return self.flush_tlb(); }
+        else { self.reg.ep[0] = self.new_epoch(); self.keep_space(); }
+        self.upd_tags();
+    }
+    /// TLBI. By address (VAE1, VAAE1, VALE1, VAALE1) and by ASID precisely; every other form flushes everything.
+    fn tlbi(&mut self, op1: u32, crm: u32, op2: u32, x: u64) {
+        if op1 != 0 || !matches!(crm, 1 | 3 | 7) { return self.flush_tlb(); }
+        match op2 {
+            1 | 3 | 5 | 7 => {
+                let page = x & 0xFFF_FFFF_FFFF;                                   // VA[55:12]
+                if self.reg.big.iter().any(|&(a, b)| page >= a && page <= b) { return self.flush_tlb(); }
+                let hi = page >> 43 & 1;
+                let tg = if hi == 1 { [16, 14, 12, 16][(self.sr(TCR) >> 30) as usize & 3] } else { [12, 16, 14, 12][(self.sr(TCR) >> 14) as usize & 3] };
+                let n = 1u64 << (tg - 12);                                         // one guest page is n slices
+                for i in 0..n {
+                    let k = (page & !(n - 1)) + i;
+                    // the slots depend on VA bits below 56 only, so every top-byte tag is covered; the entry is dropped whoever owns it
+                    let va = k << 12 | if hi == 1 { 0xFF << 56 } else { 0 };
+                    self.tlb[Self::tlb_slot(va >> 12)] = TlbEnt::EMPTY; self.drop_va(va);
+                }
+            }
+            2 => {
+                let asid = x >> 48;
+                if self.reg.hi_ng || !self.epochs_left(1) { return self.flush_tlb(); }
+                for s in self.reg.spaces.iter_mut() { if s.0 >> 48 == asid { *s = (0, 0); } }
+                if self.sr(TTBR0) >> 48 == asid { self.reg.ep[0] = self.new_epoch(); self.keep_space(); self.upd_tags(); }
+            }
+            _ => self.flush_tlb(),
+        }
     }
 
     /// emu.js walkTables. Ok(None): failed without an exception (quiet walk or VBAR unarmed).
@@ -245,12 +302,16 @@ impl Machine {
             if l == 3 {
                 if ty != 3 { return self.fault(full_va, 3, false); }
                 self.last_walk_perm = Self::pack_perm(desc, 3);
+                if is_t1 && desc >> 11 & 1 != 0 { self.reg.hi_ng = true; }
                 if self.in_step && !self.quiet_walk && self.packed_denied(self.last_walk_perm) { return self.fault(full_va, 3, true); }
                 return Ok(Some((desc & (PA48 & !lowmask(g))) | (va & lowmask(g))));
             }
             if ty == 1 {
                 self.last_walk_perm = Self::pack_perm(desc, l as u32);
                 if self.in_step && !self.quiet_walk && self.packed_denied(self.last_walk_perm) { return self.fault(full_va, l as u32, true); }
+                if is_t1 && desc >> 11 & 1 != 0 { self.reg.hi_ng = true; }
+                let first = (va & !lowmask(shift)) >> 12 & 0xFFF_FFFF_FFFF; let big = (first, first + (lowmask(shift) >> 12));
+                if !self.reg.big.contains(&big) { self.reg.big.push(big); }
                 return Ok(Some((desc & PA48 & !lowmask(shift)) | (va & lowmask(shift))));
             }
             // ty == 3: table descriptor (ty == 2 is reserved, but JS only checks 0/1/3)
@@ -268,16 +329,13 @@ impl Machine {
     pub(crate) fn translate<H: Host>(&mut self, h: &mut H, va: u64) -> Result<Option<u64>, Exc> {
         let key = va >> 12;
         let slot = Self::tlb_slot(key);
-        let packed = if self.tlb_tag[slot] == key { self.mmu_stat[0] += 1; self.tlb_val[slot] } else {
-            match self.tlb_map.get(&key) {
-                Some(&p) => { self.mmu_stat[0] += 1; self.tlb_tag[slot] = key; self.tlb_val[slot] = p; self.tlb_live = true; p }
-                None => return self.translate_miss(h, va, key, slot),
-            }
-        };
-        if self.in_step && !self.quiet_walk && self.cur_el == 0 && self.packed_denied(packed) {
-            return self.fault(va, ((packed >> 52) & 7) as u32, true);
+        let e = self.tlb[slot];
+        if e.key != key || e.ep != self.epoch(va) { return self.translate_miss(h, va, key, slot); }
+        self.mmu_stat[0] += 1;
+        if self.in_step && !self.quiet_walk && self.cur_el == 0 && self.packed_denied(e.val) {
+            return self.fault(va, ((e.val >> 52) & 7) as u32, true);
         }
-        Ok(Some((packed & PA48) + (va & 0xFFF)))
+        Ok(Some((e.val & PA48) + (va & 0xFFF)))
     }
     #[inline(never)]
     fn translate_miss<H: Host>(&mut self, h: &mut H, va: u64, key: u64, slot: usize) -> Result<Option<u64>, Exc> {
@@ -286,11 +344,7 @@ impl Machine {
         let w = self.walk(h, va);
         if !matches!(w, Ok(Some(_))) { self.mmu_stat[3] += 1; }
         let Some(pa) = w? else { return Ok(None) };
-        let packed = (pa & !0xFFF) | self.last_walk_perm;
-        self.tlb_map.insert(key, packed);
-        self.tlb_tag[slot] = key;
-        self.tlb_val[slot] = packed;
-        self.tlb_live = true;
+        self.tlb[slot] = TlbEnt { key, val: (pa & !0xFFF) | self.last_walk_perm, ep: self.epoch(va) };
         Ok(Some(pa))
     }
 
@@ -300,7 +354,7 @@ impl Machine {
             SP_EL0 => if self.spsel != 0 { self.sp_alt } else { self.r[32] },
             SPSEL => self.spsel as u64,
             DAIF => self.daif as u64,
-            0xC000 => self.sysregs.get(&0xC000).copied().unwrap_or(0x611F_01A0),   // MIDR_EL1 (3,0,0,0,0); a coprocessor context sets its own
+            0xC000 => self.sysregs.get(0xC000).unwrap_or(0x611F_01A0),   // MIDR_EL1 (3,0,0,0,0); a coprocessor context sets its own
             k if k == k5(3, 0, 0, 0, 5) => 0,            // MPIDR_EL1
             CURRENT_EL => (self.cur_el as u64) << 2,
             k if k == k5(3, 3, 0, 0, 1) => 0x8444_C004, // CTR_EL0
@@ -328,12 +382,13 @@ impl Machine {
             DAIF => { self.daif = (val & 0x3C0) as u32; return; }
             _ => {}
         }
+        let old = self.sr(key);
         self.sysregs.insert(key, val);
         if key == GXF_C9_1 { self.sysregs.insert(TPIDR_EL1, val); }
         if key == CNTV_TVAL { self.cntv_deadline = Some(self.ticks_now() + (val as u32 as i32) as i128); }
         if key == CNTV_CVAL { self.cntv_deadline = Some(val as i128); }
         if key >> 3 == CNTV_TVAL >> 3 { self.recompute_timer(); }   // 3,3,14,3,*
-        if key == TTBR0 || key == TTBR1 || key == TCR { self.flush_tlb(); }
+        if val != old { if key == TTBR0 { self.switch_space(); } else if key == TTBR1 || key == TCR { self.flush_tlb(); } }
         if key == SCTLR {
             let on = val & 1 != 0;
             if on != self.mmu_on { self.mmu_on = on; self.flush_tlb(); }
@@ -351,7 +406,7 @@ impl Machine {
             if enter == self.in_gl { return Ok(Some(self.trap())); }
             for kk in GXF_BANKED {
                 let a = self.sr(kk);
-                let b = self.gxf_bank.get(&kk).copied().unwrap_or(0);
+                let b = self.gxf_bank.val(kk);
                 self.sysregs.insert(kk, b);
                 self.gxf_bank.insert(kk, a);
             }
@@ -368,9 +423,9 @@ impl Machine {
                 self.pc = self.sr(GXF_ENTER) & !3;
                 if self.pc == 0 { return Ok(Some(self.trap())); }
             } else {
-                let spsr = self.gxf_bank.get(&SPSR).copied().unwrap_or(0);
+                let spsr = self.gxf_bank.val(SPSR);
                 self.restore_pstate(spsr);
-                self.pc = self.gxf_bank.get(&ELR).copied().unwrap_or(0);
+                self.pc = self.gxf_bank.val(ELR);
             }
             return Ok(Some(true));
         }
@@ -431,7 +486,7 @@ impl Machine {
                 }
                 self.pc = next; return Ok(Some(true));
             }
-            if l == 0 && crn == 8 { self.flush_tlb(); self.pc = next; return Ok(Some(true)); } // TLBI
+            if l == 0 && crn == 8 { let x = self.get(rd, false); self.tlbi(op1, crm, op2, x); self.pc = next; return Ok(Some(true)); } // TLBI
             if l == 0 && op0 == 0 && crn == 4 && op1 == 3 && (op2 == 6 || op2 == 7) {           // DAIFSet / DAIFClr
                 if op2 == 6 { self.daif |= crm << 6; } else { self.daif &= !(crm << 6); }
                 self.pc = next; return Ok(Some(true));
@@ -447,11 +502,11 @@ impl Machine {
 
     /// PSTATE from an SPSR (ERET / GEXIT): NZCV, PAN, SPSel, EL, DAIF.
     fn restore_pstate(&mut self, spsr: u64) {
-        self.n = ((spsr >> 31) & 1) as u8; self.z = ((spsr >> 30) & 1) as u8;
-        self.c = ((spsr >> 29) & 1) as u8; self.v = ((spsr >> 28) & 1) as u8;
+        self.set_nzcv((spsr >> 28) as u32 & 15);
         self.sysregs.insert(PAN, (spsr >> 22) & 1);
         self.set_spsel((spsr & 1) as u8);
         self.cur_el = if spsr & 0xF == 0 { 0 } else { 1 };
+        self.upd_tags();
         self.daif = (spsr & 0x3C0) as u32;
     }
 }

@@ -15,12 +15,14 @@ export async function createWasmMachine(onUart = () => {}, host = {}) {
       host_uart_tx: b => onUart(b),
       host_mmio_read: (a, s) => BigInt.asIntN(64, host.mmioRead ? host.mmioRead(u(a), s) : 0n),
       host_mmio_write: (a, v, s) => { if (host.mmioWrite) host.mmioWrite(u(a), u(v), s); },
-      host_jit: (ptr, len, reuse) => {
-        const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr, len).slice());
-        const f = new WebAssembly.Instance(mod, { env: { mem: e.memory, tab: e.__indirect_function_table, h: e.krnl_jit_safe } }).exports.f;
-        const t = e.__indirect_function_table, idx = reuse || t.grow(1);
-        t.set(idx, f); return idx;
+      // page JIT: a module of compiled pages puts its functions into the core's table (see wasm/src/jit.rs)
+      host_jit_table: n => e.__indirect_function_table.grow(n),
+      host_jit: (ptr, len) => {
+        const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr >>> 0, len).slice());
+        new WebAssembly.Instance(mod, { env: { mem: e.memory, tab: e.__indirect_function_table, step: e.krnl_jit_step, cond: e.krnl_jit_cond, simd: e.krnl_jit_simd } });
+        return 1;
       },
+      host_jit_drop: f => e.__indirect_function_table.set(f, null),
       host_irq_pin: () => (host.irqPin ? (host.irqPin() ? 1 : 0) : (e ? Number(e.krnl_get_state(6)) : 0)),
     },
   });
@@ -30,7 +32,7 @@ export async function createWasmMachine(onUart = () => {}, host = {}) {
   return {
     exports: e,
     loadBytes(addr, bytes) {
-      const p = e.krnl_buf(bytes.length);
+      const p = e.krnl_buf(bytes.length) >>> 0;
       new Uint8Array(e.memory.buffer, p, bytes.length).set(bytes);
       e.krnl_load(i64(addr));
     },

@@ -1,3 +1,4 @@
+// Only for whole-memory snapshots from before r153; later ones restore on any core build.
 // port_snap.cjs <old.wasm> <new.wasm> <in.snap> <out.snap>: make a snapshot of one core build restorable by another whose static data has the same layout (build it with
 // tools/port_core.sh). A snapshot is the core's whole memory, so only the read-only data has to become the new build's. For scouting ahead after a core fix: whatever the
 // old core computed wrongly is still in guest memory, so results that count come from a boot from power-on.

@@ -1,5 +1,13 @@
 # Speed experiments log (emulator core)
 
+**2026-12-22: the page JIT was rewritten and is on by default (STAGE5-LOG r153). What follows is about the old one, except the list below.**
+
+Tried with the new one on the boot (12e9 + 2e9 instructions):
+- Compiling earlier (2,048 or 4,096 block entries instead of 8,192 to 32,768) is slower: twice the code for the browser to compile, for pages that run little.
+- Installing pages sooner than the end of the run slice is slower: four times the modules.
+- One module per page is far slower: instantiation took half the run time.
+- What remains outside compiled code is about 6 % of the instructions but a quarter of the time: cold code, which misses the host's caches. Compiling it does not pay back.
+
 Harness: `build/jitbench/` — `./build.sh` compiles C workloads (clang, aarch64 freestanding) to flat
 binaries at DRAM_BASE; `node run.mjs` runs each on the Wasm core as interpreter and as page JIT
 (state 15), checks that the full end state (x0-x30, V0-V31, NZCV, PC, icount, 2 MB RAM hash) is

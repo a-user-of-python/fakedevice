@@ -1,23 +1,25 @@
-//! Page JIT: compiles every instruction of a hot 4 KB code page into one WebAssembly function
-//! `(machine: i32, budget: i32) -> i32`. The host (JS) compiles it against the core's own memory
-//! and installs it in the core's function table; the core calls it by table index.
+//! Page JIT: compiles the code reached so far in a hot 4 KB page into one WebAssembly function `(machine, left) -> left`,
+//! where `left` is the number of instructions that may still run. The host compiles functions in batches (one module each)
+//! against the core's own memory; the module puts them into the core's function table and the core calls them by index.
 //!
-//! Each instruction of the page has an entry point (a br_table dispatch on the PC); straight-line
-//! code falls through, and branches re-dispatch, so loops inside the page never leave the
-//! function. Guest state (Machine::r, flags, pc, icount) is read and written in place through the
-//! machine pointer the core passes in. Guest memory goes through the interpreter's virtual-page
-//! caches (vrc / vwc), inline. The code never calls back into the core: before any instruction it
-//! does not handle (unsupported op, cache miss, page-crossing access, the idle PC, the budget
-//! reached, leaving the page) it stores that instruction's PC, adds the completed count to icount
-//! and returns it. The interpreter then runs that instruction itself, so faults, MMIO, system
-//! instructions and code-page writes all take the exact interpreter path. An instruction is only
-//! abandoned before it has changed any state, so the replay is exact.
+//! Shape: the page is cut into runs of instructions, each starting at an entry (a branch target, a return address, a place the
+//! interpreter entered). A br_table on the PC picks the run; a direct branch forward inside the page is a wasm branch, a
+//! backward or indirect one goes through the br_table again, and one to another page tail-calls that page's function if
+//! Machine::jumps has it. A run takes its whole length off `left` up front, so the budget is checked once per run; whoever
+//! leaves a run early gives the rest back.
+//!
+//! Guest state lives in the Machine and is written there at once (registers, flags as an operand pair), so nothing has to be
+//! saved before a fallback or exit. Within a run, registers already loaded or written are kept in wasm locals.
+//! Loads and stores go through the interpreter's host-page caches (vrc / vwc) inline. Whatever the code does not handle
+//! (a cache miss, a page-crossing access, MMIO, system words, most NEON) is run by Machine::jit_step, i.e. by the interpreter, and
+//! the page goes on unless that changed something the run loop must act on. So faults and code-page writes take
+//! the interpreter's path, and the result is the same instruction by instruction.
 use crate::fast::D;
 use crate::Machine;
 
 // ---- wasm opcodes ----
 const I32_CONST: u8 = 0x41; const I64_CONST: u8 = 0x42;
-const LGET: u8 = 0x20; const LSET: u8 = 0x21;
+const LGET: u8 = 0x20; const LSET: u8 = 0x21; const LTEE: u8 = 0x22;
 const I64_ADD: u8 = 0x7c; const I64_SUB: u8 = 0x7d; const I64_MUL: u8 = 0x7e; const I64_AND: u8 = 0x83;
 const I64_OR: u8 = 0x84; const I64_XOR: u8 = 0x85; const I64_SHL: u8 = 0x86; const I64_SHR_S: u8 = 0x87;
 const I64_SHR_U: u8 = 0x88; const I64_ROTR: u8 = 0x8a;
@@ -35,18 +37,20 @@ const VOID: u8 = 0x40;
 const BR_IF: u8 = 0x0d; const I32_STORE: u8 = 0x36; const LOOP: u8 = 0x03; const BLOCK: u8 = 0x02; const BR: u8 = 0x0c; const BR_TABLE: u8 = 0x0e; const ELSE: u8 = 0x05;
 const I64_DIV_U: u8 = 0x80; const I64_DIV_S: u8 = 0x7f; const I64_CLZ: u8 = 0x79; const I32_CLZ: u8 = 0x67;
 const I64_EQ: u8 = 0x51; const I32_MUL: u8 = 0x6c; const I32_SHR_U: u8 = 0x76; const I32_AND_: u8 = 0x71; const I32_EQ_: u8 = 0x46; const RETURN_CALL_INDIRECT: u8 = 0x13; const I32_GE_U: u8 = 0x4f; const I32_LT_U: u8 = 0x49;
+const BRT: u8 = BR_TABLE;
 
-// params: 0 machine base (i32), 1 budget (i32); locals: i64 2..=7, i32 8..=12
-const LBASE: u32 = 0; const LBUDGET: u32 = 1;
-const LA: u32 = 2; const LB: u32 = 3; const LR: u32 = 4; const LADDR: u32 = 5; const LADDR2: u32 = 6; const LPC: u32 = 7;
-const LE: u32 = 8; const LP: u32 = 9; const LP2: u32 = 10; const LN: u32 = 11;
-/// Instructions already added to icount (and taken off LBUDGET) before an interpreter fallback.
-const LT: u32 = 12;
-/// First of 34 i64 locals caching Machine::r[0..34) while a page runs (register caching, `jit_rc`).
-const LRC: u32 = 13;
+// params: 0 machine base, 1 instructions left; locals: i64 2..=8, i32 9..=11
+const LBASE: u32 = 0; const LLEFT: u32 = 1;
+const LA: u32 = 2; const LB: u32 = 3; const LR: u32 = 4; const LADDR: u32 = 5; const LPC: u32 = 6;
+/// Operands of the last flag-setting instruction of this run, as in Machine::fa / fb.
+const LFA: u32 = 7; const LFB: u32 = 8;
+const LE: u32 = 9; const LP: u32 = 10; const LS: u32 = 11;
+/// NBASE i32 locals: host addresses worked out once for several accesses off the same base (G::reach).
+const LBS: u32 = 12; const NBASE: u32 = 6;
+/// First of 34 i64 locals holding Machine::r[0..34) within a run.
+const LRC: u32 = LBS + NBASE;
 const NREG: u32 = 34;
-const CALL: u8 = 0x10; const I32_SUB: u8 = 0x6b;
-
+const CALL: u8 = 0x10; const I32_SUB: u8 = 0x6b; const I64_LT_S: u8 = 0x53; const I64_GT_S: u8 = 0x55; const I64_GE_S: u8 = 0x59; const T_I32: u8 = 0x7f;
 
 struct E { c: Vec<u8> }
 impl E {
@@ -67,175 +71,192 @@ impl E {
 }
 
 /// Field offsets (from the machine pointer) and the cache arrays' absolute addresses.
-pub(crate) struct Addrs { r: u32, n: u32, z: u32, c: u32, v: u32, pc: u32, icount: u32, mem_epoch: u32, code_epoch: u32, jit_acc: u32, vfc: u32, links: u32, chain: bool, vrc: u32, vwc: u32, pac_lo: u32, pac_hi: u32, helper: u32, vr: u32 }
+pub(crate) struct Addrs { r: u32, fk: u32, fa: u32, fb: u32, pc: u32, tagk: u32, miss: u32, left: u32, chain: bool, tbi: u32, sys: u32, zva: bool, vrc: u32, vwc: u32, jumps: u32, nf: [u32; 4], pac_lo: u32, pac_hi: u32, vr: u32 }
 impl Addrs {
     pub(crate) fn of(m: &Machine) -> Addrs {
-        Addrs {
-            r: std::mem::offset_of!(Machine, r) as u32, n: std::mem::offset_of!(Machine, n) as u32,
-            z: std::mem::offset_of!(Machine, z) as u32, c: std::mem::offset_of!(Machine, c) as u32,
-            v: std::mem::offset_of!(Machine, v) as u32, pc: std::mem::offset_of!(Machine, pc) as u32,
-            icount: std::mem::offset_of!(Machine, icount) as u32, mem_epoch: std::mem::offset_of!(Machine, mem_epoch) as u32,
-            code_epoch: std::mem::offset_of!(Machine, code_epoch) as u32, jit_acc: std::mem::offset_of!(Machine, jit_acc) as u32,
-            vfc: m.vfc_ptr() as usize as u32, links: m.links_ptr() as usize as u32, chain: m.jit_chain && cfg!(target_arch = "wasm32"),
-            vrc: m.vrc_ptr() as usize as u32, vwc: m.vwc_ptr() as usize as u32,
-            pac_lo: std::mem::offset_of!(Machine, pac_lo) as u32, pac_hi: std::mem::offset_of!(Machine, pac_hi) as u32, vr: std::mem::offset_of!(Machine, vr) as u32,
-            #[cfg(target_arch = "wasm32")]
-            helper: 1,
-            #[cfg(not(target_arch = "wasm32"))]
-            helper: 0,
-        }
+        macro_rules! at { ($f:ident) => { std::mem::offset_of!(Machine, $f) as u32 } }
+        Addrs { r: at!(r), fk: at!(fk), fa: at!(fa), fb: at!(fb), pc: at!(pc), tagk: at!(tagk), miss: at!(jit_miss), left: at!(jit_left), chain: m.jit_chain,
+            vrc: m.vrc_ptr() as usize as u32, vwc: m.vwc_ptr() as usize as u32, jumps: m.jumps_ptr() as usize as u32,
+            nf: [at!(nf), at!(zf), at!(cf), at!(vf)], pac_lo: at!(pac_lo), pac_hi: at!(pac_hi), vr: at!(vr),
+            tbi: at!(tbi), sys: at!(sysregs) + std::mem::offset_of!(crate::SysMap, v) as u32, zva: m.zva_size == 64 }
     }
 }
+// functions every module imports
+const F_STEP: u32 = 0; const F_COND: u32 = 1; const F_SIMD: u32 = 2; const NIMPORT: u32 = 3;
 
-struct G<'a> { e: E, a: &'a Addrs, hi: u64, depth: u32, rc: bool, used: u64, dirty: u64, used_all: u64, dirty_all: u64 }
+/// A memory access of a run: bytes lo..hi from value `val`.
+struct Acc { val: u32, store: bool, lo: i64, hi: i64 }
+/// How to do it: alone (local 0), or through local `l`, which holds the host address of byte `lo` of the span lo..hi all accesses
+/// sharing it cover (0 if the span is not one cached page), and which the first of them sets.
+#[derive(Clone, Copy)]
+struct Place { l: u32, first: bool, lo: i64, hi: i64 }
+/// Longest span looked up at once: a span that crosses a page sends all its accesses to the interpreter.
+const SPAN: i64 = 512;
+
+/// Lets accesses of the same kind off the same value share one lookup.
+fn plan(acc: &[Acc]) -> Vec<Place> {
+    struct Set { val: u32, store: bool, lo: i64, hi: i64, first: usize, last: usize, n: u32, l: u32 }
+    let mut sets: Vec<Set> = Vec::new(); let mut of = Vec::new();
+    for (i, a) in acc.iter().enumerate() {
+        let k = sets.iter().rposition(|s| s.val == a.val && s.store == a.store).filter(|&k| sets[k].hi.max(a.hi) - sets[k].lo.min(a.lo) <= SPAN);
+        match k {
+            Some(k) => { let s = &mut sets[k]; s.lo = s.lo.min(a.lo); s.hi = s.hi.max(a.hi); s.last = i; s.n += 1; of.push(k); }
+            None => { of.push(sets.len()); sets.push(Set { val: a.val, store: a.store, lo: a.lo, hi: a.hi, first: i, last: i, n: 1, l: 0 }); }
+        }
+    }
+    let mut busy = [None::<usize>; NBASE as usize];                 // the access each local is needed up to
+    for s in sets.iter_mut().filter(|s| s.n > 1) {
+        if let Some(l) = busy.iter().position(|b| b.map_or(true, |b| b < s.first)) { busy[l] = Some(s.last); s.l = LBS + l as u32; }
+    }
+    of.iter().enumerate().map(|(i, &k)| { let s = &sets[k]; Place { l: s.l, first: s.first == i, lo: s.lo, hi: s.hi } }).collect()
+}
+
+/// `have`: registers whose local is current; `fl`: what LFA / LFB hold (Machine::fk), if known; `rest`: instructions of the run after this one.
+/// `org`: what each register is relative to: a value (by number) plus a constant, so accesses off one base can be told.
+/// `acc`: the run's memory accesses with a known base, in order; `plan`: how to do them, once they are all known.
+struct G<'a> { org: [(u32, i64); NREG as usize], vals: u32, acc: Vec<Acc>, plan: Vec<Place>, e: E, a: &'a Addrs, page: u64, depth: u32, have: u64, fl: Option<u8>, rest: u32, run: usize, nrun: usize, entry_of: &'a [u32] }
 
 impl<'a> G<'a> {
     // ---- guest state through the machine pointer ----
     fn ld_reg(&mut self, slot: u8) {
         if slot == 31 { self.e.i64c(0); return; }
-        if self.rc { self.used |= 1 << slot; self.e.get(LRC + slot as u32); return; }
-        self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * slot as u32);
+        if self.have >> slot & 1 != 0 { self.e.get(LRC + slot as u32); return; }
+        self.have |= 1 << slot;
+        self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * slot as u32); self.e.b(LTEE); self.e.u((LRC + slot as u32) as u64);
     }
     fn st_reg(&mut self, slot: u8, l: u32) {
-        if self.rc { self.used |= 1 << slot; self.dirty |= 1 << slot; self.e.get(l); self.e.set(LRC + slot as u32); return; }
-        self.e.get(LBASE); self.e.get(l); self.e.mem(I64_STORE, 3, self.a.r + 8 * slot as u32);
+        if slot == 33 { return; }
+        self.have |= 1 << slot; self.new_val(slot);
+        self.e.get(LBASE); self.e.get(l); self.e.b(LTEE); self.e.u((LRC + slot as u32) as u64); self.e.mem(I64_STORE, 3, self.a.r + 8 * slot as u32);
     }
-    /// Register caching: write the cached registers in `mask` back to the machine / reload them from it.
-    fn spill(&mut self, mask: u64) {
-        for s in 0..NREG { if mask >> s & 1 != 0 { self.e.get(LBASE); self.e.get(LRC + s); self.e.mem(I64_STORE, 3, self.a.r + 8 * s); } }
+    /// Brings a register's local up to date after a fallback changed the register.
+    fn reload(&mut self, slot: u8) {
+        if slot >= 33 || slot == 31 { return; }
+        self.have |= 1 << slot;
+        self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * slot as u32); self.e.set(LRC + slot as u32);
     }
-    fn reload(&mut self, mask: u64) {
-        for s in 0..NREG { if mask >> s & 1 != 0 { self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.r + 8 * s); self.e.set(LRC + s); } }
-    }
+    fn new_val(&mut self, slot: u8) { self.vals += 1; self.org[slot as usize] = (self.vals, 0); }
+    /// Nothing is known about any register any more.
+    fn forget(&mut self) { self.have = 0; self.fl = None; for i in 0..NREG as u8 { self.new_val(i); } }
     fn mask(&mut self, w64: bool) { if !w64 { self.e.i64c(0xFFFF_FFFF); self.e.b(I64_AND); } }
-    fn flag(&mut self, off: u32, emit_i32: impl FnOnce(&mut Self)) { self.e.get(LBASE); emit_i32(self); self.e.mem(I32_STORE8, 0, off); }
-    fn ld_flag(&mut self, off: u32) { self.e.get(LBASE); self.e.mem(I32_LOAD8_U, 0, off); }
     // ---- control ----
     fn open_if(&mut self) { self.e.b(IF); self.e.b(VOID); self.depth += 1; }
     fn else_(&mut self) { self.e.b(ELSE); }
     fn close(&mut self) { self.e.b(END); self.depth -= 1; }
-    /// Leave the function before the instruction at `pc` (none of it done).
-    fn exit_at(&mut self, pc: u64) { self.e.i64c(pc); self.e.set(LPC); self.e.b(BR); self.e.u(self.depth as u64); }
-    /// The instruction completed and the next PC is in LPC: count it, re-dispatch.
-    fn redispatch(&mut self) { self.count(); self.e.b(BR); self.e.u(self.depth as u64 + 1); }
-    /// Page chaining: the target PC is outside this page (LP2 == 1024), the budget has room and the target page is
-    /// compiled and still valid (fetch cache, region link table): store pc/icount, hand the instruction count to
-    /// Machine::jit_acc and tail-call the target page. Anything else falls through to the normal exit.
-    fn chain(&mut self, va_page: u64, rc: bool, dirty_all: u64) {
-        let (vfc, links, hi) = (self.a.vfc, self.a.links, self.hi);
-        let e = &mut self.e;
-        e.get(LP2); e.i32c(1024); e.b(I32_EQ_);
-        e.get(LN); e.get(LBUDGET); e.b(I32_LT_U); e.b(I32_AND_);
-        e.get(LPC); e.i64c(3); e.b(I64_AND); e.b(I64_EQZ); e.b(I32_AND_);
-        e.b(IF); e.b(VOID); e.b(BLOCK); e.b(VOID);
-        // fetch cache entry of the target page
-        e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.get(LPC); e.i64c(20); e.b(I64_SHR_U); e.b(I64_XOR);
-        e.i64c((crate::VC - 1) as u64); e.b(I64_AND); e.b(I32_WRAP); e.i32c(4); e.b(I32_SHL); e.i32c(vfc); e.b(I32_ADD); e.set(LE);
-        e.get(LE); e.mem(I64_LOAD, 3, crate::VENT_TAG); e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.i64c(hi); e.b(I64_OR); e.b(I64_NE);
-        e.get(LE); e.mem(I32_LOAD, 2, crate::VENT_EP); e.get(LBASE); e.mem(I32_LOAD, 2, self.a.mem_epoch); e.b(I32_NE); e.b(I32_OR);
-        e.b(BR_IF); e.u(0);
-        e.get(LE); e.mem(I32_LOAD, 2, crate::VENT_PTR); e.set(LP);
-        // link slot = rslot(pc, host)
-        e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.get(LPC); e.i64c(22); e.b(I64_SHR_U); e.b(I64_XOR); e.b(I32_WRAP);
-        e.get(LP); e.i32c(12); e.b(I32_SHR_U); e.i32c(0x9E37); e.b(I32_MUL); e.b(I32_XOR);
-        e.i32c(crate::fast::RN as u32 - 1); e.b(I32_AND_); e.i32c(24); e.b(I32_MUL); e.i32c(links); e.b(I32_ADD); e.set(LE);
-        e.get(LE); e.mem(I64_LOAD, 3, 0); e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.i64c(hi); e.b(I64_OR); e.b(I64_NE); e.b(BR_IF); e.u(0);
-        e.get(LE); e.mem(I32_LOAD, 2, 8); e.get(LP); e.b(I32_NE); e.b(BR_IF); e.u(0);
-        e.get(LE); e.mem(I32_LOAD, 2, 12); e.get(LBASE); e.mem(I32_LOAD, 2, self.a.code_epoch); e.b(I32_NE); e.b(BR_IF); e.u(0);
-        e.get(LE); e.mem(I32_LOAD, 2, 16); e.b(I32_EQZ); e.b(BR_IF); e.u(0);
-        let _ = va_page;
-        // commit: pc, icount += LN, jit_acc += LN + LT
-        let (icount, mpc, acc) = (self.a.icount, self.a.pc, self.a.jit_acc);
-        e.get(LBASE); e.get(LPC); e.mem(I64_STORE, 3, mpc);
-        e.get(LBASE); e.get(LBASE); e.mem(I64_LOAD, 3, icount); e.get(LN); e.b(I64_EXT_U); e.b(I64_ADD); e.mem(I64_STORE, 3, icount);
-        e.get(LBASE); e.get(LBASE); e.mem(I32_LOAD, 2, acc); e.get(LN); e.b(I32_ADD); e.get(LT); e.b(I32_ADD); e.mem(I32_STORE, 2, acc);
-        if rc { let _ = dirty_all; }
-        if rc { self.spill(dirty_all); }
-        let e = &mut self.e;
-        e.get(LBASE); e.get(LBUDGET); e.get(LN); e.b(I32_SUB);
-        e.get(LE); e.mem(I32_LOAD, 2, 16);
-        e.b(RETURN_CALL_INDIRECT); e.u(0); e.u(0);
-        e.b(END); e.b(END);
+    // Labels outside the current run k: the starts of runs k+1.., then MISS, RET, OUT, STOP, LOOP.
+    fn br(&mut self, outer: usize) { self.e.b(BR); self.e.u((self.depth as usize + outer) as u64); }
+    fn miss(&self) -> usize { self.nrun - 1 - self.run }
+    fn br_ret(&mut self) { let l = self.miss() + 1; self.br(l); }
+    fn br_out(&mut self) { let l = self.miss() + 2; self.br(l); }
+    fn br_loop(&mut self) { let l = self.miss() + 4; self.br(l); }
+    /// Gives back the instructions of the run that will not run.
+    fn give_back(&mut self, n: u32) { if n != 0 { self.e.get(LLEFT); self.e.i32c(n); self.e.b(I32_ADD); self.e.set(LLEFT); } }
+    /// Leaves for `target`, a VA known now.
+    fn go(&mut self, target: u64) {
+        if target & !0xFFF == self.page {
+            let o = (target & 0xFFF) as usize >> 2; let r = self.entry_of[o] as usize;
+            if r != NO_RUN && r > self.run { self.br(r - self.run - 1); return; }
+            self.e.i64c(target); self.e.set(LPC);
+            if r == NO_RUN { let l = self.miss(); self.br(l); } else { self.br_loop(); }
+        } else { self.e.i64c(target); self.e.set(LPC); self.br_out(); }
     }
-    /// Runs word `insn` at `pc` in the interpreter (Machine::jit_safe through the function table):
-    /// icount is brought up to date first; if the word did not simply fall through, leave with the
-    /// PC it left in the machine.
-    fn safe(&mut self, insn: u32, pc: u64) {
-        let (icount, mpc, helper) = (self.a.icount, self.a.pc, self.a.helper);
-        let e = &mut self.e;
-        e.get(LBASE); e.get(LBASE); e.mem(I64_LOAD, 3, icount); e.get(LN); e.b(I64_EXT_U); e.b(I64_ADD); e.mem(I64_STORE, 3, icount);
-        e.get(LT); e.get(LN); e.b(I32_ADD); e.i32c(1); e.b(I32_ADD); e.set(LT);
-        e.get(LBUDGET); e.get(LN); e.b(I32_SUB); e.i32c(1); e.b(I32_SUB); e.set(LBUDGET);
-        e.i32c(0); e.set(LN);
-        e.get(LBASE); e.i64c(pc); e.mem(I64_STORE, 3, mpc);
-        if self.rc { let d = self.dirty_all; self.spill(d); }
-        let e = &mut self.e;
-        let _ = helper; e.get(LBASE); e.i32c(insn); e.b(CALL); e.u(0);              // import 0: env.h = krnl_jit_safe
-        if self.rc { let u = self.used_all; self.reload(u); }
-        self.e.b(I32_EQZ);
-        self.open_if(); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, mpc); self.e.set(LPC); self.e.b(BR); self.e.u(self.depth as u64); self.close();
+    /// Runs the word at page offset `off` in the interpreter; returns from the page if that says so.
+    fn step(&mut self, insn: u32, off: u32) { self.fallback(F_STEP, insn, off); }
+    fn fallback(&mut self, f: u32, insn: u32, off: u32) {
+        let stop = self.depth as usize + self.miss() + 3;
+        self.e.get(LBASE); self.e.i32c(insn); self.e.i32c(off | self.rest << 12); self.e.get(LLEFT);
+        self.e.b(CALL); self.e.u(f as u64); self.e.b(I32_EQZ); self.e.b(BR_IF); self.e.u(stop as u64);
     }
-    fn count(&mut self) { self.e.get(LN); self.e.i32c(1); self.e.b(I32_ADD); self.e.set(LN); }
-    /// Guest VA in local `la` (size bytes) through cache `cache` -> host address in i32 local `lp`;
-    /// leaves before instruction `pc` on a miss or a page-crossing access.
-    fn translate(&mut self, la: u32, size: u32, cache: u32, lp: u32, pc: u64) {
-        self.e.get(la); self.e.i64c(0xFFF); self.e.b(I64_AND); self.e.i64c(size as u64); self.e.b(I64_ADD); self.e.i64c(4096); self.e.b(I64_GT_U);
-        self.open_if(); self.exit_at(pc); self.close();
-        let e = &mut self.e;
-        e.get(la); e.i64c(12); e.b(I64_SHR_U); e.get(la); e.i64c(20); e.b(I64_SHR_U); e.b(I64_XOR);
-        e.i64c((crate::VC - 1) as u64); e.b(I64_AND); e.b(I32_WRAP); e.i32c(4); e.b(I32_SHL); e.i32c(cache); e.b(I32_ADD); e.set(LE);
-        e.get(LE); e.mem(I64_LOAD, 3, crate::VENT_TAG); e.get(la); e.i64c(12); e.b(I64_SHR_U); e.i64c(self.hi); e.b(I64_OR); e.b(I64_NE);
-        e.get(LE); e.mem(I32_LOAD, 2, crate::VENT_EP); e.get(LBASE); e.mem(I32_LOAD, 2, self.a.mem_epoch); e.b(I32_NE); e.b(I32_OR);
-        self.open_if(); self.exit_at(pc); self.close();
-        let e = &mut self.e;
-        e.get(LE); e.mem(I32_LOAD, 2, crate::VENT_PTR); e.get(la); e.b(I32_WRAP); e.i32c(0xFFF); e.b(I32_AND); e.b(I32_ADD); e.set(lp);
+    /// Pushes whether the `size` bytes at guest VA LADDR hit cache `cache`, leaving the offset of their entry in LE. A page-crossing
+    /// access compares the first page's entry with the last page's tag, so it never hits. `hi`: the VA is surely in the upper half
+    /// (as stacks of privileged code are). Unprivileged code only has a use for the lower half: anything else misses.
+    fn probe(&mut self, size: u32, cache: u32, hi: bool) {
+        let k = self.a.tagk; let user = self.page >> 55 & 1 == 0; let e = &mut self.e;
+        e.get(LADDR); e.i64c(8); e.b(I64_SHR_U); e.b(I32_WRAP); e.i32c((crate::VC as u32 - 1) << 4); e.b(I32_AND); e.b(LTEE); e.u(LE as u64);
+        e.mem(I64_LOAD, 3, cache);
+        e.get(LADDR); if size > 1 { e.i64c(size as u64 - 1); e.b(I64_ADD); } e.i64c(12); e.b(I64_SHR_U);
+        if user { e.get(LBASE); e.mem(I64_LOAD, 3, k); } else if hi { e.get(LBASE); e.mem(I64_LOAD, 3, k + 8); }
+        else { e.get(LADDR); e.i64c(52); e.b(I64_SHR_U); e.b(I32_WRAP); e.i32c(8); e.b(I32_AND); e.get(LBASE); e.b(I32_ADD); e.mem(I64_LOAD, 3, k); }
+        e.b(I64_OR); e.b(I64_EQ);
     }
-    fn load_n(&mut self, lp: u32, size: u32) {
-        self.e.get(lp);
-        match size { 8 => self.e.mem(I64_LOAD, 0, 0), 4 => self.e.mem(I64_LOAD32_U, 0, 0), 2 => self.e.mem(I64_LOAD16_U, 0, 0), _ => self.e.mem(I64_LOAD8_U, 0, 0) }
+    fn host_addr(&mut self, cache: u32) { let e = &mut self.e; e.get(LE); e.mem(I32_LOAD, 2, cache + 8); e.get(LADDR); e.b(I32_WRAP); e.b(I32_ADD); }
+    /// Opens the `if` for an access of `size` bytes at `base` (register, offset; without one, at LADDR) that the caches can serve.
+    /// Inside, the bytes are at the returned offset from the returned local.
+    fn reach(&mut self, base: Option<(u8, u64)>, size: u32, store: bool) -> (u32, u32) {
+        let cache = if store { self.a.vwc } else { self.a.vrc };
+        let mut hi = false;
+        if let Some((r, off)) = base {
+            hi = r == 32;
+            let (val, d) = self.org[r as usize]; let lo = d.wrapping_add(off as i64);
+            let p = self.plan.get(self.acc.len()).copied().unwrap_or(Place { l: 0, first: false, lo: 0, hi: 0 });
+            self.acc.push(Acc { val, store, lo, hi: lo + size as i64 });
+            let at = |g: &mut Self, off: u64| { g.ld_reg(r); if off != 0 { g.e.i64c(off); g.e.b(I64_ADD); } g.e.set(LADDR); };
+            if p.l != 0 {
+                if p.first {
+                    at(self, p.lo.wrapping_sub(d) as u64);
+                    self.probe((p.hi - p.lo) as u32, cache, hi);
+                    self.e.b(IF); self.e.b(T_I32); self.host_addr(cache); self.e.b(ELSE); self.e.i32c(0); self.e.b(END); self.e.b(LTEE); self.e.u(p.l as u64);
+                } else { self.e.get(p.l); }
+                self.open_if();
+                return (p.l, (lo - p.lo) as u32);
+            }
+            at(self, off);
+        }
+        self.probe(size, cache, hi);
+        self.open_if();
+        self.host_addr(cache); self.e.set(LP);
+        (LP, 0)
     }
-    fn store_n(&mut self, lp: u32, lv: u32, size: u32) {
-        self.e.get(lp); self.e.get(lv);
-        match size { 8 => self.e.mem(I64_STORE, 0, 0), 4 => self.e.mem(I64_STORE32, 0, 0), 2 => self.e.mem(I64_STORE16, 0, 0), _ => self.e.mem(I64_STORE8, 0, 0) }
+    fn load_n(&mut self, size: u32, off: u32) {
+        match size { 8 => self.e.mem(I64_LOAD, 0, off), 4 => self.e.mem(I64_LOAD32_U, 0, off), 2 => self.e.mem(I64_LOAD16_U, 0, off), _ => self.e.mem(I64_LOAD8_U, 0, off) }
+    }
+    fn store_n(&mut self, size: u32, off: u32) {
+        match size { 8 => self.e.mem(I64_STORE, 0, off), 4 => self.e.mem(I64_STORE32, 0, off), 2 => self.e.mem(I64_STORE16, 0, off), _ => self.e.mem(I64_STORE8, 0, off) }
     }
     /// Pushes cond_holds(cond) as i32.
     fn cond(&mut self, cond: u32) {
-        let (n, z, c, v) = (self.a.n, self.a.z, self.a.c, self.a.v);
+        if cond >> 1 == 7 { self.e.i32c(1); return; }
+        match self.fl {
+            Some(1) => { self.cond_sub(cond); }
+            Some(3) if cond >> 1 != 1 && cond >> 1 != 3 && cond >> 1 != 4 => {
+                // of the logical result r = LFA: Z, N; V = 0
+                self.e.get(LFA);
+                match cond >> 1 { 0 => self.e.b(I64_EQZ), 2 => { self.e.i64c(0); self.e.b(I64_LT_S); } 5 => { self.e.i64c(0); self.e.b(I64_GE_S); } _ => { self.e.i64c(0); self.e.b(I64_GT_S); } }
+                if cond & 1 != 0 { self.e.b(I32_EQZ); }
+            }
+            Some(_) => { self.e.get(LBASE); self.e.i32c(cond); self.e.b(CALL); self.e.u(F_COND as u64); }
+            None => {
+                // set before this run: most likely by a subtraction
+                self.e.get(LBASE); self.e.mem(I32_LOAD8_U, 0, self.a.fk); self.e.i32c(1); self.e.b(I32_EQ);
+                self.e.b(IF); self.e.b(T_I32);
+                self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.fa); self.e.set(LFA); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.fb); self.e.set(LFB);
+                self.cond_sub(cond);
+                self.e.b(ELSE); self.e.get(LBASE); self.e.i32c(cond); self.e.b(CALL); self.e.u(F_COND as u64); self.e.b(END);
+            }
+        }
+    }
+    /// cond of the subtraction LFA - LFB.
+    fn cond_sub(&mut self, cond: u32) {
+        let e = &mut self.e;
+        e.get(LFA);
         match cond >> 1 {
-            0 => self.ld_flag(z), 1 => self.ld_flag(c), 2 => self.ld_flag(n), 3 => self.ld_flag(v),
-            4 => { self.ld_flag(c); self.ld_flag(z); self.e.i32c(1); self.e.b(I32_XOR); self.e.b(I32_AND); }
-            5 => { self.ld_flag(n); self.ld_flag(v); self.e.b(I32_EQ); }
-            6 => { self.ld_flag(n); self.ld_flag(v); self.e.b(I32_EQ); self.ld_flag(z); self.e.i32c(1); self.e.b(I32_XOR); self.e.b(I32_AND); }
-            _ => self.e.i32c(1),
+            2 => { e.get(LFB); e.b(I64_SUB); e.i64c(0); e.b(I64_LT_S); }
+            3 => { e.get(LFB); e.b(I64_XOR); e.get(LFA); e.get(LFA); e.get(LFB); e.b(I64_SUB); e.b(I64_XOR); e.b(I64_AND); e.i64c(0); e.b(I64_LT_S); }
+            c => { e.get(LFB); e.b(match c { 0 => I64_EQ, 1 => I64_GE_U, 4 => I64_GT_U, 5 => I64_GE_S, _ => I64_GT_S }); }
         }
-        if cond & 1 != 0 && cond != 15 { self.e.b(I32_EQZ); }
+        if cond & 1 != 0 { e.b(I32_EQZ); }
     }
-    fn nez(&mut self) { self.e.b(I64_EQZ); self.e.b(I32_EQZ); }
-    fn nz(&mut self, w64: bool) {
-        let bits = if w64 { 64 } else { 32 };
-        let (n, z) = (self.a.n, self.a.z);
-        self.flag(n, |g| { g.e.get(LR); g.e.i64c(bits - 1); g.e.b(I64_SHR_U); g.e.i64c(1); g.e.b(I64_AND); g.e.b(I32_WRAP); });
-        self.flag(z, |g| { g.e.get(LR); g.mask(w64); g.e.b(I64_EQZ); });
+    /// Machine::flags_add / flags_sub (kind 2 / 1) of LA and LB, or flags_logic (kind 3) of LR.
+    fn set_flags(&mut self, kind: u8, w64: bool) {
+        let (fk, fa, fb) = (self.a.fk, self.a.fa, self.a.fb); let e = &mut self.e;
+        e.get(if kind == 3 { LR } else { LA }); if !w64 { e.i64c(32); e.b(I64_SHL); } e.set(LFA);
+        if kind != 3 { e.get(LB); if !w64 { e.i64c(32); e.b(I64_SHL); } e.set(LFB); e.get(LBASE); e.get(LFB); e.mem(I64_STORE, 3, fb); }
+        e.get(LBASE); e.get(LFA); e.mem(I64_STORE, 3, fa);
+        e.get(LBASE); e.i32c(kind as u32); e.mem(I32_STORE8, 0, fk);
+        self.fl = Some(kind);
     }
-    /// flags_add / flags_sub of a=LA, b=LB (both masked), r=LR (unmasked result).
-    fn flags_arith(&mut self, w64: bool, sub: bool) {
-        let sign = if w64 { 1u64 << 63 } else { 1u64 << 31 };
-        self.nz(w64);
-        let (c, v) = (self.a.c, self.a.v);
-        if sub {
-            self.flag(c, |g| { g.e.get(LA); g.e.get(LB); g.e.b(I64_GE_U); });
-            self.flag(v, |g| { g.e.get(LA); g.e.get(LB); g.e.b(I64_XOR); g.e.get(LA); g.e.get(LR); g.e.b(I64_XOR); g.e.b(I64_AND); g.e.i64c(sign); g.e.b(I64_AND); g.nez(); });
-        } else {
-            if w64 { self.flag(c, |g| { g.e.get(LR); g.e.get(LA); g.e.b(I64_LT_U); }); }
-            else { self.flag(c, |g| { g.e.get(LR); g.e.i64c(32); g.e.b(I64_SHR_U); g.e.i64c(1); g.e.b(I64_AND); g.e.b(I32_WRAP); }); }
-            self.flag(v, |g| { g.e.get(LA); g.e.get(LB); g.e.b(I64_XOR); g.e.i64c(u64::MAX); g.e.b(I64_XOR); g.e.get(LA); g.e.get(LR); g.e.b(I64_XOR); g.e.b(I64_AND); g.e.i64c(sign); g.e.b(I64_AND); g.nez(); });
-        }
-    }
-    fn flags_logic(&mut self, w64: bool) {
-        self.nz(w64);
-        let (c, v) = (self.a.c, self.a.v);
-        self.flag(c, |g| g.e.i32c(0)); self.flag(v, |g| g.e.i32c(0));
-    }
+    fn flags_arith(&mut self, w64: bool, sub: bool) { self.set_flags(if sub { 1 } else { 2 }, w64); }
+    fn flags_logic(&mut self, w64: bool) { self.set_flags(3, w64); }
     /// shift_reg(r[slot], ty, amt, bits) -> LB.
     fn shifted(&mut self, slot: u8, ty: u32, amt: u32, w64: bool) {
         let bits = if w64 { 64 } else { 32 };
@@ -251,44 +272,52 @@ impl<'a> G<'a> {
         }
         self.e.set(LB);
     }
-    /// Loads (opc != 0) or stores r[rt] at the VA in LADDR, as the interpreter's single LDR/STR.
-    fn ldst_body(&mut self, rt_read: u8, rt_write: u8, bytes: u32, opc: u8, sf: bool, pc: u64) {
-        let cache = if opc == 0 { self.a.vwc } else { self.a.vrc };
-        self.translate(LADDR, bytes, cache, LP, pc);
-        if opc == 0 { self.ld_reg(rt_read); self.e.set(LR); self.store_n(LP, LR, bytes); return; }
-        self.load_n(LP, bytes);
-        if opc != 1 && bytes < 8 {
-            self.e.b(match bytes { 1 => I64_EXT8_S, 2 => I64_EXT16_S, _ => I64_EXT32_S });
+    /// Loads (opc != 0) or stores r[rt] at `base` (see reach), as the interpreter's single LDR/STR. `wb`: the base register to set to LB.
+    fn ldst_body(&mut self, base: Option<(u8, u64)>, rt_read: u8, rt_write: u8, bytes: u32, opc: u8, sf: bool, wb: Option<u8>, wb_by: u64, insn: u32, off: u32) {
+        if opc == 0 { self.ld_reg(rt_read); self.e.set(LR); }
+        let org = wb.map(|b| self.moved(b, wb_by));
+        let (l, at) = self.reach(base, bytes, opc == 0);
+        self.e.get(l);
+        if opc == 0 { self.e.get(LR); self.store_n(bytes, at); }
+        else {
+            self.load_n(bytes, at);
+            if opc != 1 && bytes < 8 { self.e.b(match bytes { 1 => I64_EXT8_S, 2 => I64_EXT16_S, _ => I64_EXT32_S }); }
+            // opc 2: sign-extend to 64 (Xt); opc 3: to 32 (Wt); opc 1: zero-extended
+            if opc == 3 { self.mask(false); }
+            let _ = sf; self.e.set(LR); self.st_reg(rt_write, LR);
         }
-        // opc 2: sign-extend to 64 (Xt); opc 3: to 32 (Wt); opc 1: zero-extended, 32-bit unless sf
-        if !(sf || opc == 2) { self.e.i64c(0xFFFF_FFFF); self.e.b(I64_AND); }
-        self.e.set(LR); self.st_reg(rt_write, LR);
+        if let Some(b) = wb { self.st_reg(b, LB); }
+        self.else_();
+        self.step(insn, off);
+        if opc != 0 { self.reload(rt_write); }
+        if let Some(b) = wb { self.reload(b); }
+        self.close();
+        if let (Some(b), Some(o)) = (wb, org) { self.org[b as usize] = o; }
     }
+    /// What register `b` is relative to once `by` is added to it.
+    fn moved(&self, b: u8, by: u64) -> (u32, i64) { let (v, d) = self.org[b as usize]; (v, d.wrapping_add(by as i64)) }
 
-    /// Emits one instruction. Returns false if it is not handled (the caller emits an exit).
-    fn insn(&mut self, x: &D, pc: u64) -> bool {
+    /// Emits one instruction; false if only the interpreter runs it.
+    fn insn(&mut self, x: &D, w: u32, pc: u64) -> bool {
         use crate::fast::JitOp as J;
-        let next = pc.wrapping_add(4);
+        let next = pc.wrapping_add(4); let off = pc as u32 & 0xFFF;
         let (rd, rn, rm) = (x.a(), x.b(), x.c());
         let w64 = x.sf();
         if let Some(k) = x.pac_branch() {
-            // target = pac_strip(reg): bit 55 set -> reg | !pac_hi, else reg & pac_lo (Machine::pac_strip)
-            self.ld_reg(if k == 0 { 30 } else { rn }); self.e.set(LA);
-            self.e.get(LA); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.pac_hi); self.e.i64c(u64::MAX); self.e.b(I64_XOR); self.e.b(I64_OR);
-            self.e.get(LA); self.e.get(LBASE); self.e.mem(I64_LOAD, 3, self.a.pac_lo); self.e.b(I64_AND);
-            self.e.get(LA); self.e.i64c(55); self.e.b(I64_SHR_U); self.e.i64c(1); self.e.b(I64_AND); self.e.b(I32_WRAP);
-            self.e.b(SELECT); self.e.set(LPC);
+            self.ld_reg(if k == 0 { 30 } else { rn }); self.e.set(LA); self.pac_strip(); self.e.set(LPC);
             if k == 2 { self.e.i64c(next); self.e.set(LR); self.st_reg(30, LR); }
-            self.redispatch();
+            self.br_loop();
             return true;
         }
         match crate::fast::jit_kind(x) {
-            J::None => { if !self.simd_mem(x.insn(), pc) { return self.hcall(x, pc); } }
+            J::None => { return self.simd_op(w, off) || self.hcall(x, w, off) || self.vector(w, off) || self.sync_op(w, off) || self.other(w, off); }
             J::AddI(sub, flags) => {
                 self.ld_reg(rn); self.mask(w64); self.e.set(LA); self.e.i64c(x.imm()); self.e.set(LB);
                 self.e.get(LA); self.e.get(LB); self.e.b(if sub { I64_SUB } else { I64_ADD }); self.e.set(LR);
                 if flags { self.flags_arith(w64, sub); }
+                let org = self.moved(rn, if sub { x.imm().wrapping_neg() } else { x.imm() });
                 self.e.get(LR); self.mask(w64); self.e.set(LR); self.st_reg(rd, LR);
+                if w64 { self.org[rd as usize] = org; }
             }
             J::AddR(sub, flags, sht, amt) => {
                 self.shifted(rm, sht, amt, w64);
@@ -316,7 +345,7 @@ impl<'a> G<'a> {
                 if opc == 3 { self.flags_logic(w64); }
                 self.st_reg(rd, LR);
             }
-            J::MovR => { self.ld_reg(rm); self.mask(w64); self.e.set(LR); self.st_reg(rd, LR); }
+            J::MovR => { let org = self.org[rm as usize]; self.ld_reg(rm); self.mask(w64); self.e.set(LR); self.st_reg(rd, LR); if w64 { self.org[rd as usize] = org; } }
             J::Adr(page) => {
                 let v = if page { (pc & !0xFFF).wrapping_add(x.imm() << 12) } else { pc.wrapping_add(x.imm()) };
                 self.e.i64c(v); self.e.set(LR); self.st_reg(rd, LR);
@@ -334,56 +363,60 @@ impl<'a> G<'a> {
             }
             J::Nop => {}
             J::LdSt(bytes, opc, mode, sf) => {
-                self.ld_reg(rn); self.e.set(LA);
-                self.e.get(LA); if mode != 1 { self.e.i64c(x.imm()); self.e.b(I64_ADD); } self.e.set(LADDR);
-                self.ldst_body(rd, rd, bytes, opc, sf, pc);
-                if mode == 1 || mode == 3 { self.e.get(LA); self.e.i64c(x.imm()); self.e.b(I64_ADD); self.e.set(LR); self.st_reg(rn, LR); }
+                let wb = if mode == 1 || mode == 3 { self.ld_reg(rn); self.e.i64c(x.imm()); self.e.b(I64_ADD); self.e.set(LB); Some(rn) } else { None };
+                self.ldst_body(Some((rn, if mode != 1 { x.imm() } else { 0 })), rd, rd, bytes, opc, sf, wb, x.imm(), w, off);
             }
             J::Pair(load, size, mode) => {
-                self.ld_reg(rn); self.e.i64c(x.imm()); self.e.b(I64_ADD); self.e.set(LB);
-                if mode == 1 { self.ld_reg(rn); } else { self.e.get(LB); }
-                self.e.set(LADDR);
-                self.e.get(LADDR); self.e.i64c(size as u64); self.e.b(I64_ADD); self.e.set(LADDR2);
-                let cache = if load { self.a.vrc } else { self.a.vwc };
-                self.translate(LADDR, size, cache, LP, pc);
-                self.translate(LADDR2, size, cache, LP2, pc);
+                let wb = mode == 1 || mode == 3;
+                if wb { self.ld_reg(rn); self.e.i64c(x.imm()); self.e.b(I64_ADD); self.e.set(LB); }
+                let org = self.moved(rn, x.imm());
+                if !load { self.ld_reg(rd); self.e.set(LA); self.ld_reg(rm); self.e.set(LR); }
+                let (l, at) = self.reach(Some((rn, if mode != 1 { x.imm() } else { 0 })), 2 * size, !load);
                 if load {
-                    self.load_n(LP, size); self.e.set(LR); self.st_reg(rd, LR);
-                    self.load_n(LP2, size); self.e.set(LR); self.st_reg(rm, LR);
+                    self.e.get(l); self.load_n(size, at); self.e.set(LR); self.e.get(l); self.load_n(size, at + size); self.e.set(LA);
+                    self.st_reg(rd, LR); self.st_reg(rm, LA);
                 } else {
-                    self.ld_reg(rd); self.e.set(LA); self.ld_reg(rm); self.e.set(LR);
-                    self.store_n(LP, LA, size); self.store_n(LP2, LR, size);
+                    self.e.get(l); self.e.get(LA); self.store_n(size, at); self.e.get(l); self.e.get(LR); self.store_n(size, at + size);
                 }
-                if mode == 1 || mode == 3 { self.st_reg(rn, LB); }
+                if wb { self.st_reg(rn, LB); }
+                self.else_();
+                self.step(w, off);
+                if load { self.reload(rd); self.reload(rm); }
+                if wb { self.reload(rn); }
+                self.close();
+                if wb { self.org[rn as usize] = org; }
             }
             J::Branch(kind) => {
                 let target = pc.wrapping_add(x.imm());
                 match kind {
-                    0 => { self.e.i64c(target); self.e.set(LPC); self.redispatch(); }
-                    1 => { self.e.i64c(next); self.e.set(LR); self.st_reg(30, LR); self.e.i64c(target); self.e.set(LPC); self.redispatch(); }
+                    0 => self.go(target),
+                    1 => { self.e.i64c(next); self.e.set(LR); self.st_reg(30, LR); self.go(target); }
                     2 | 3 | 4 => {
                         match kind {
                             2 => self.cond(x.e_u32()),
                             3 => { self.ld_reg(rd); self.mask(w64); self.e.b(I64_EQZ); if x.is_nz() { self.e.b(I32_EQZ); } }
-                            _ => { self.ld_reg(rd); self.e.i64c(x.e_u32() as u64); self.e.b(I64_SHR_U); self.e.i64c(1); self.e.b(I64_AND); self.e.b(I64_EQZ); if x.is_nz() { self.e.b(I32_EQZ); } }
+                            _ => { self.ld_reg(rd); self.e.i64c(1u64 << x.e_u32()); self.e.b(I64_AND); self.e.b(I64_EQZ); if x.is_nz() { self.e.b(I32_EQZ); } }
                         }
-                        self.open_if(); self.e.i64c(target); self.e.set(LPC); self.redispatch(); self.close();
-                        self.count();                      // not taken: falls through to the next instruction
+                        self.open_if(); self.give_back(self.rest); self.go(target); self.close();
                     }
-                    5 => { self.ld_reg(rn); self.e.set(LPC); self.redispatch(); }
-                    _ => { self.ld_reg(rn); self.e.set(LPC); self.e.i64c(next); self.e.set(LR); self.st_reg(30, LR); self.redispatch(); }
+                    5 => { self.ld_reg(rn); self.e.set(LPC); self.br_loop(); }
+                    _ => { self.ld_reg(rn); self.e.set(LPC); self.e.i64c(next); self.e.set(LR); self.st_reg(30, LR); self.br_loop(); }
                 }
-                return true;
             }
         }
-        self.count();
         true
     }
-
+    /// Pushes Machine::pac_strip(LA): bit 55 set -> LA | !pac_hi, else LA & pac_lo.
+    fn pac_strip(&mut self) {
+        let (hi, lo) = (self.a.pac_hi, self.a.pac_lo); let e = &mut self.e;
+        e.get(LA); e.get(LBASE); e.mem(I64_LOAD, 3, hi); e.i64c(u64::MAX); e.b(I64_XOR); e.b(I64_OR);
+        e.get(LA); e.get(LBASE); e.mem(I64_LOAD, 3, lo); e.b(I64_AND);
+        e.get(LA); e.i64c(55); e.b(I64_SHR_U); e.i64c(1); e.b(I64_AND); e.b(I32_WRAP); e.b(SELECT);
+    }
     /// SIMD&FP register loads/stores (S, D, Q: single and pair, unsigned offset, unscaled, pre/post
     /// index) and vector MOV (ORR Vd.16B, Vn.16B, Vn.16B), on the vector file in Machine::vr.
     /// A scalar load zeroes the rest of the register, as simd.rs does.
-    fn simd_mem(&mut self, w: u32, pc: u64) -> bool {
+    fn simd_op(&mut self, w: u32, off: u32) -> bool {
         let vr = self.a.vr;
         let rt = w & 31; let rn = (w >> 5) & 31;
         if w & 0xFFE0_FC00 == 0x4EA0_1C00 && (w >> 16) & 31 == rn {
@@ -413,37 +446,38 @@ impl<'a> G<'a> {
             imm = (((((w >> 15) & 0x7F) as i64) << 57 >> 57) as u64).wrapping_mul(b as u64); rt2 = Some(r2);
         } else { return false; }
         let total = if rt2.is_some() { 2 * bytes } else { bytes };
-        self.ld_reg(base); self.e.set(LA);
-        self.e.get(LA); if mode != 1 { self.e.i64c(imm); self.e.b(I64_ADD); } self.e.set(LADDR);
-        let cache = if load { self.a.vrc } else { self.a.vwc };
-        self.translate(LADDR, total, cache, LP, pc);
-        let regs = [Some(rt), rt2];
-        for (i, r) in regs.iter().enumerate() {
+        let wb = mode == 1 || mode == 3;
+        if wb { self.ld_reg(base); self.e.i64c(imm); self.e.b(I64_ADD); self.e.set(LB); }
+        let org = self.moved(base, imm);
+        let (l, at0) = self.reach(Some((base, if mode != 1 { imm } else { 0 })), total, !load);
+        for (i, r) in [Some(rt), rt2].iter().enumerate() {
             let Some(r) = *r else { continue };
-            let off = i as u32 * bytes; let v = vr + 16 * r;
+            let at = at0 + i as u32 * bytes; let v = vr + 16 * r;
             let e = &mut self.e;
             if load {
                 match bytes {
-                    16 => { e.get(LBASE); e.get(LP); e.mem(I64_LOAD, 0, off); e.mem(I64_STORE, 3, v); e.get(LBASE); e.get(LP); e.mem(I64_LOAD, 0, off + 8); e.mem(I64_STORE, 3, v + 8); }
-                    8 => { e.get(LBASE); e.get(LP); e.mem(I64_LOAD, 0, off); e.mem(I64_STORE, 3, v); e.get(LBASE); e.i64c(0); e.mem(I64_STORE, 3, v + 8); }
-                    _ => { e.get(LBASE); e.get(LP); e.mem(I64_LOAD32_U, 0, off); e.mem(I64_STORE, 3, v); e.get(LBASE); e.i64c(0); e.mem(I64_STORE, 3, v + 8); }
+                    16 => { e.get(LBASE); e.get(l); e.mem(I64_LOAD, 0, at); e.mem(I64_STORE, 3, v); e.get(LBASE); e.get(l); e.mem(I64_LOAD, 0, at + 8); e.mem(I64_STORE, 3, v + 8); }
+                    b => { e.get(LBASE); e.get(l); e.mem(if b == 8 { I64_LOAD } else { I64_LOAD32_U }, 0, at); e.mem(I64_STORE, 3, v); e.get(LBASE); e.i64c(0); e.mem(I64_STORE, 3, v + 8); }
                 }
             } else {
                 match bytes {
-                    16 => { e.get(LP); e.get(LBASE); e.mem(I64_LOAD, 3, v); e.mem(I64_STORE, 0, off); e.get(LP); e.get(LBASE); e.mem(I64_LOAD, 3, v + 8); e.mem(I64_STORE, 0, off + 8); }
-                    8 => { e.get(LP); e.get(LBASE); e.mem(I64_LOAD, 3, v); e.mem(I64_STORE, 0, off); }
-                    _ => { e.get(LP); e.get(LBASE); e.mem(I64_LOAD, 3, v); e.mem(I64_STORE32, 0, off); }
+                    16 => { e.get(l); e.get(LBASE); e.mem(I64_LOAD, 3, v); e.mem(I64_STORE, 0, at); e.get(l); e.get(LBASE); e.mem(I64_LOAD, 3, v + 8); e.mem(I64_STORE, 0, at + 8); }
+                    b => { e.get(l); e.get(LBASE); e.mem(I64_LOAD, 3, v); e.mem(if b == 8 { I64_STORE } else { I64_STORE32 }, 0, at); }
                 }
             }
         }
-        if mode == 1 || mode == 3 { self.e.get(LA); self.e.i64c(imm); self.e.b(I64_ADD); self.e.set(LR); self.st_reg(base, LR); }
+        if wb { self.st_reg(base, LB); }
+        self.else_();
+        self.step(w, off);
+        if wb { self.reload(base); }
+        self.close();
+        if wb { self.org[base as usize] = org; }
         true
     }
 
     /// The decoder arms reached through HCALL records, where they are plain integer operations.
-    fn hcall(&mut self, x: &D, pc: u64) -> bool {
+    fn hcall(&mut self, x: &D, insn: u32, off: u32) -> bool {
         let Some(hid) = x.hcall() else { return false };
-        let insn = x.insn();
         let rd = (insn & 31) as u8; let rn = ((insn >> 5) & 31) as u8; let rm = ((insn >> 16) & 31) as u8;
         let w64 = insn >> 31 != 0; let bits: u32 = if w64 { 64 } else { 32 };
         let wm = if w64 { u64::MAX } else { 0xFFFF_FFFF };
@@ -505,7 +539,7 @@ impl<'a> G<'a> {
                 if sh != 0 { self.e.i64c(sh as u64); self.e.b(I64_SHL); }
                 self.ld_reg(sp(rn)); self.e.b(I64_ADD); self.e.set(LADDR);
                 let rt_write = wz(rd);
-                self.ldst_body(rd, rt_write, bytes, opc, w64, pc);
+                self.ldst_body(None, rd, rt_write, bytes, opc, w64, None, 0, insn, off);
             }
             crate::fast::H_ADDX => {
                 let sub = (insn >> 30) & 1 != 0; let flags = (insn >> 29) & 1 != 0;
@@ -520,7 +554,7 @@ impl<'a> G<'a> {
                 self.e.set(LB);
                 self.ld_reg(sp(rn)); self.mask(w64); self.e.set(LA);
                 self.e.get(LA); self.e.get(LB); self.e.b(if sub { I64_SUB } else { I64_ADD }); self.e.set(LR);
-                if flags { self.flags_arith_ext(w64, sub); }
+                if flags { self.flags_arith(w64, sub); }
                 self.e.get(LR); self.mask(w64); self.e.set(LR);
                 self.st_reg(if flags { wz(rd) } else { sp(rd) }, LR);
             }
@@ -531,13 +565,27 @@ impl<'a> G<'a> {
                 self.e.set(LB);
                 self.cond(cond);
                 self.open_if();
-                self.e.get(LA); self.e.get(LB); self.e.b(if sub { I64_SUB } else { I64_ADD }); self.e.set(LR);
                 self.flags_arith(w64, sub);
                 self.else_();
-                let (n, z, c, v) = (self.a.n, self.a.z, self.a.c, self.a.v);
-                self.flag(n, |g| g.e.i32c((nzcv >> 3) & 1)); self.flag(z, |g| g.e.i32c((nzcv >> 2) & 1));
-                self.flag(c, |g| g.e.i32c((nzcv >> 1) & 1)); self.flag(v, |g| g.e.i32c(nzcv & 1));
+                // the given flags, as Machine::set_nzcv
+                for i in 0..4 { self.e.get(LBASE); self.e.i32c(nzcv >> (3 - i) & 1); self.e.mem(I32_STORE8, 0, self.a.nf[i as usize]); }
+                self.e.get(LBASE); self.e.i32c(0); self.e.mem(I32_STORE8, 0, self.a.fk);
                 self.close();
+                self.fl = None;
+            }
+            crate::fast::H_PACSTRIP => {
+                // AUTI* / XPACI are pac_strip; the data forms look at the top-byte-ignore setting; PAC* leave the register alone
+                let mut data = false;
+                match (insn >> 10) & 0x3F { 4 | 5 | 12 | 13 | 16 => {} 6 | 7 | 14 | 15 | 17 => data = true, _ => return true }
+                if rd == 31 { return true; }
+                self.ld_reg(rd); self.e.set(LA); self.pac_strip(); self.e.set(LR);
+                if data {                                                    // Machine::pac_strip_data: LR ^ ((LR ^ LA) & tbi[bit 55])
+                    let t = self.a.tbi; let e = &mut self.e;
+                    e.get(LR); e.get(LR); e.get(LA); e.b(I64_XOR);
+                    e.get(LA); e.i64c(52); e.b(I64_SHR_U); e.b(I32_WRAP); e.i32c(8); e.b(I32_AND); e.get(LBASE); e.b(I32_ADD); e.mem(I64_LOAD, 3, t);
+                    e.b(I64_AND); e.b(I64_XOR); e.set(LR);
+                }
+                self.st_reg(rd, LR);
             }
             crate::fast::H_DP2 => {
                 let opc = (insn >> 10) & 0x3F;
@@ -582,7 +630,17 @@ impl<'a> G<'a> {
             }
             crate::fast::H_MULL => {
                 let op31 = (insn >> 21) & 7; let o0 = (insn >> 15) & 1; let ra = ((insn >> 10) & 31) as u8;
-                if op31 == 2 || op31 == 6 { return false; }                // UMULH / SMULH
+                if op31 == 2 { return false; }                             // SMULH
+                if op31 == 6 {                                              // UMULH from four 32-bit products
+                    self.ld_reg(rn); self.e.set(LA); self.ld_reg(rm); self.e.set(LB);
+                    let e = &mut self.e; const M: u64 = 0xFFFF_FFFF;
+                    let lo = |e: &mut E, l: u32| { e.get(l); e.i64c(M); e.b(I64_AND); }; let hi = |e: &mut E, l: u32| { e.get(l); e.i64c(32); e.b(I64_SHR_U); };
+                    lo(e, LA); lo(e, LB); e.b(I64_MUL); e.i64c(32); e.b(I64_SHR_U); hi(e, LA); lo(e, LB); e.b(I64_MUL); e.b(I64_ADD); e.set(LR);
+                    lo(e, LA); hi(e, LB); e.b(I64_MUL); lo(e, LR); e.b(I64_ADD); e.set(LADDR);
+                    hi(e, LA); hi(e, LB); e.b(I64_MUL); hi(e, LR); e.b(I64_ADD); hi(e, LADDR); e.b(I64_ADD); e.set(LR);
+                    self.st_reg(wz(rd), LR);
+                    return true;
+                }
                 self.ld_reg(ra);
                 self.ld_reg(rn); self.mask(false); if op31 == 1 { self.e.b(I64_EXT32_S); }
                 self.ld_reg(rm); self.mask(false); if op31 == 1 { self.e.b(I64_EXT32_S); }
@@ -591,98 +649,255 @@ impl<'a> G<'a> {
             }
             _ => return false,
         }
-        self.count();
         true
     }
-    /// flags for the extended-register add/sub: same rules, a and b masked to the width.
-    fn flags_arith_ext(&mut self, w64: bool, sub: bool) {
-        // flags_add/flags_sub mask a and b themselves (b = ext, unmasked, here)
-        self.e.get(LB); self.mask(w64); self.e.set(LB);
-        self.flags_arith(w64, sub);
+
+    // ---- vector data processing ----
+    fn v(&mut self, op: u64) { self.e.b(0xfd); self.e.u(op); }
+    fn ld_v(&mut self, r: u32) { self.e.get(LBASE); self.v(0); self.e.u(3); self.e.u((self.a.vr + 16 * r) as u64); }
+    /// Everything in the SIMD&FP data-processing space: the common integer operations as wasm vector operations, the rest through Machine::jit_simd.
+    fn vector(&mut self, w: u32, off: u32) -> bool {
+        if (w >> 25) & 7 != 7 { return false; }
+        if self.vector_op(w) { return true; }
+        self.fallback(F_SIMD, w, off);
+        let fp = w & 0x5F00_0000 == 0x1E00_0000;                    // scalar FP: compares set the flags, conversions write a general register
+        if fp { self.fl = None; }
+        if fp || w & 0xBFE0_8400 == 0x0E00_0400 { self.have &= !(1 << (w & 31)); self.new_val(w as u8 & 31); }      // ... and so do UMOV / SMOV
+        true
+    }
+    fn vector_op(&mut self, w: u32) -> bool {
+        let (rd, rn, rm) = (w & 31, (w >> 5) & 31, (w >> 16) & 31);
+        let q = (w >> 30) & 1; let u = (w >> 29) & 1; let size = (w >> 22) & 3;
+        let at = self.e.c.len();
+        self.e.get(LBASE);                                          // for the store
+        let ok = if w & 0x9F20_0400 == 0x0E20_0400 {               // three same
+            let opc = (w >> 11) & 31;
+            // wasm opcodes for lanes of 8, 16, 32, 64 bits; 0: none
+            let ops: [u64; 4] = match (u, opc) {
+                (0, 6) => [39, 49, 59, 217], (1, 6) => [40, 50, 60, 0], (0, 7) => [43, 53, 63, 219], (1, 7) => [44, 54, 64, 0],
+                (0, 12) => [120, 152, 184, 0], (1, 12) => [121, 153, 185, 0], (0, 13) => [118, 150, 182, 0], (1, 13) => [119, 151, 183, 0],
+                (0, 16) => [110, 142, 174, 206], (1, 16) => [113, 145, 177, 209], (1, 17) => [35, 45, 55, 214], (0, 19) => [0, 149, 181, 0],
+                _ => [0; 4],
+            };
+            if opc == 3 {
+                match (u, size) {
+                    (1, 1) => { self.ld_v(rn); self.ld_v(rm); self.ld_v(rd); self.v(82); }      // BSL: bitselect(n, m, d)
+                    (1, 2) => { self.ld_v(rn); self.ld_v(rd); self.ld_v(rm); self.v(82); }      // BIT
+                    (1, 3) => { self.ld_v(rd); self.ld_v(rn); self.ld_v(rm); self.v(82); }      // BIF
+                    (0, 3) => { self.ld_v(rn); self.ld_v(rm); self.v(77); self.v(80); }         // ORN
+                    _ => { self.ld_v(rn); self.ld_v(rm); self.v(if u == 1 { 81 } else { [78, 79, 80][size as usize] }); }
+                }
+                true
+            } else if ops[size as usize] == 0 || (size == 3 && q == 0) { false }
+            else { self.ld_v(rn); self.ld_v(rm); self.v(ops[size as usize]); true }
+        } else if w & 0xBFE0_FC00 == 0x0E00_0C00 {                 // DUP from a general register
+            let l = rm.trailing_zeros();
+            if l > 3 || (l == 3 && q == 0) { false } else {
+                self.ld_reg(rn as u8); if l < 3 { self.e.b(I32_WRAP); }
+                self.v(15 + l as u64); true
+            }
+        } else if w & 0x9FF8_FC00 == 0x0F00_E400 {                 // MOVI, bytes: the same byte, or a byte of ones for each bit
+            let i = ((w >> 16) & 7) << 5 | (w >> 5) & 31;
+            self.v(12);
+            if u == 0 { for _ in 0..16 { self.e.b(i as u8); } } else { for _ in 0..2 { for k in 0..8 { self.e.b(if i >> k & 1 != 0 { 0xFF } else { 0 }); } } }
+            u == 0 || q == 1
+        } else { false };
+        if !ok { self.e.c.truncate(at); return false; }
+        let vr = self.a.vr + 16 * rd;
+        self.v(11); self.e.u(3); self.e.u(vr as u64);
+        if q == 0 { self.e.get(LBASE); self.e.i64c(0); self.e.mem(I64_STORE, 3, vr + 8); }
+        true
+    }
+
+    /// Load-acquire / store-release, exclusives (this CPU is alone, so they always succeed), compare-and-swap, the LSE atomics and DC ZVA.
+    fn sync_op(&mut self, w: u32, off: u32) -> bool {
+        let rd = (w & 31) as u8; let rn = ((w >> 5) & 31) as u8; let rs = ((w >> 16) & 31) as u8;
+        let bytes = 1u32 << (w >> 30); let base = if rn == 31 { 32 } else { rn };
+        let discard = |r: u8| if r == 31 { 33 } else { r };
+        if w & 0xFFFF_FFE0 == 0xD50B_7420 {                         // DC ZVA
+            if !self.a.zva { return false; }
+            self.ld_reg(rd); self.e.i64c(!63); self.e.b(I64_AND); self.e.set(LADDR);
+            self.reach(None, 64, true);
+            for i in 0..8 { self.e.get(LP); self.e.i64c(0); self.e.mem(I64_STORE, 0, 8 * i); }
+            self.else_(); self.step(w, off); self.close();
+            return true;
+        }
+        if w & 0x3F20_0000 == 0x0800_0000 {                         // one register: LDXR, STXR, LDAR, STLR
+            let load = w >> 22 & 1 != 0; let plain = w >> 23 & 1 != 0;
+            if plain && (rs != 31 || (w >> 10) & 31 != 31) { return false; }
+            self.ldst_body(Some((base, 0)), rd, discard(rd), bytes, load as u8, true, None, 0, w, off);
+            if !load && !plain && rs != 31 { self.e.i64c(0); self.e.set(LR); self.st_reg(rs, LR); }
+            return true;
+        }
+        let cas = w & 0x3FA0_7C00 == 0x08A0_7C00;
+        let (o3, opc) = (w >> 15 & 1, (w >> 12) & 7);
+        let lse = w & 0x3F20_0C00 == 0x3820_0000 && if o3 == 0 { opc < 4 } else { opc == 0 };
+        if !cas && !lse { return false; }
+        let m = if bytes == 8 { u64::MAX } else { (1u64 << (8 * bytes)) - 1 };
+        self.ld_reg(base); self.e.set(LADDR);
+        self.ld_reg(rs); self.e.i64c(m); self.e.b(I64_AND); self.e.set(LB);
+        if cas { self.ld_reg(rd); self.e.set(LR); }
+        let out = discard(if cas { rs } else { rd });
+        self.reach(None, bytes, true);
+        self.e.get(LP); self.load_n(bytes, 0); self.e.set(LA);
+        if cas { self.e.get(LA); self.e.get(LB); self.e.b(I64_EQ); self.open_if(); self.e.get(LP); self.e.get(LR); self.store_n(bytes, 0); self.close(); }
+        else {
+            self.e.get(LP);
+            match (o3, opc) {
+                (1, _) => self.e.get(LB),
+                (_, 0) => { self.e.get(LA); self.e.get(LB); self.e.b(I64_ADD); }
+                (_, 1) => { self.e.get(LA); self.e.get(LB); self.e.i64c(u64::MAX); self.e.b(I64_XOR); self.e.b(I64_AND); }
+                (_, 2) => { self.e.get(LA); self.e.get(LB); self.e.b(I64_XOR); }
+                _ => { self.e.get(LA); self.e.get(LB); self.e.b(I64_OR); }
+            }
+            self.store_n(bytes, 0);
+        }
+        self.st_reg(out, LA);
+        self.else_(); self.step(w, off); self.reload(out); self.close();
+        true
+    }
+
+    /// ADC / SBC (and the flag-setting 64-bit forms) and reads of the thread-pointer registers.
+    fn other(&mut self, w: u32, _off: u32) -> bool {
+        let rd = (w & 31) as u8; let rn = ((w >> 5) & 31) as u8; let rm = ((w >> 16) & 31) as u8;
+        let out = if rd == 31 { 33 } else { rd };
+        if w & 0x1FE0_FC00 == 0x1A00_0000 {
+            let w64 = w >> 31 != 0; let sub = w >> 30 & 1 != 0; let set = w >> 29 & 1 != 0;
+            if set && !w64 { return false; }
+            self.ld_reg(rn); self.mask(w64); self.e.set(LA);
+            self.ld_reg(rm); if sub { self.e.i64c(u64::MAX); self.e.b(I64_XOR); } self.mask(w64); self.e.set(LB);
+            self.cond(2); self.e.b(I64_EXT_U); self.e.get(LA); self.e.b(I64_ADD); self.e.get(LB); self.e.b(I64_ADD); self.mask(w64); self.e.set(LR);
+            if set {
+                let nf = self.a.nf; let fk = self.a.fk; let e = &mut self.e;
+                e.get(LBASE); e.get(LR); e.i64c(63); e.b(I64_SHR_U); e.b(I32_WRAP); e.mem(I32_STORE8, 0, nf[0]);
+                e.get(LBASE); e.get(LR); e.b(I64_EQZ); e.mem(I32_STORE8, 0, nf[1]);
+                // carry out of the top bit: a & b | (a | b) & !r
+                e.get(LBASE); e.get(LA); e.get(LB); e.b(I64_AND); e.get(LA); e.get(LB); e.b(I64_OR); e.get(LR); e.i64c(u64::MAX); e.b(I64_XOR); e.b(I64_AND); e.b(I64_OR);
+                e.i64c(63); e.b(I64_SHR_U); e.b(I32_WRAP); e.mem(I32_STORE8, 0, nf[2]);
+                e.get(LBASE); e.get(LA); e.get(LR); e.b(I64_XOR); e.get(LB); e.get(LR); e.b(I64_XOR); e.b(I64_AND); e.i64c(63); e.b(I64_SHR_U); e.b(I32_WRAP); e.mem(I32_STORE8, 0, nf[3]);
+                e.get(LBASE); e.i32c(0); e.mem(I32_STORE8, 0, fk);
+                self.fl = Some(0);
+            }
+            self.st_reg(out, LR);
+            return true;
+        }
+        if w & 0xFFF0_0000 == 0xD530_0000 {
+            // MRS of a register that reads back what was written to it (see Machine::mrs)
+            let key = (w >> 5) & 0xFFFF;
+            if !crate::sys::reads_plain(key) { return false; }
+            self.e.get(LBASE); self.e.mem(I32_LOAD, 2, self.a.sys); self.e.mem(I64_LOAD, 3, 8 * key); self.e.set(LR); self.st_reg(out, LR);
+            return true;
+        }
+        false
     }
 }
 
-/// Compiles the instructions at `pcs` (sorted, all in the 4 KB code page at VA `va_page`, host
-/// bytes at `host`) for code tagged `tag`. Every listed instruction is an entry point. `idle`: the
-/// idle PC, before which the code always leaves (the run loop handles it).
-pub(crate) fn compile_page(m: &Machine, va_page: u64, tag: u64, host: *const u8, idle: Option<u64>, pcs: &[u64]) -> Vec<u8> {
-    let a = Addrs::of(m);
-    let hi = tag & !((1u64 << 52) - 1);
-    if !m.jit_rc { return module(&gen_page(&a, hi, va_page, host, idle, pcs, false, 0, 0).0); }
-    // Register caching: pass 1 finds the registers the page reads and writes; pass 2 loads those into locals on
-    // entry, writes the written ones back on every exit, and syncs them around interpreter fallbacks.
-    let (_, used, dirty) = gen_page(&a, hi, va_page, host, idle, pcs, true, 0, 0);
-    module(&gen_page(&a, hi, va_page, host, idle, pcs, true, used, dirty).0)
-}
+/// entry_of: a place in the page where no run starts.
+const NO_RUN: usize = u32::MAX as usize;
 
-fn gen_page(a: &Addrs, hi: u64, va_page: u64, host: *const u8, idle: Option<u64>, pcs: &[u64], rc: bool, used_all: u64, dirty_all: u64) -> (Vec<u8>, u64, u64) {
-    let mut g = G { e: E { c: Vec::new() }, a, hi, depth: 0, rc, used: 0, dirty: 0, used_all, dirty_all };
-    let n = pcs.len();
-    // label of each page slot: its position in `pcs`, or n (-> $X)
-    let mut slot = vec![n as u32; 1024];
-    for (k, &pc) in pcs.iter().enumerate() { slot[((pc - va_page) >> 2) as usize] = k as u32; }
-    if rc { g.reload(used_all); }
+/// Compiles the instructions `seen` of the 4 KB code page at VA `page` (host bytes at `host`). `entry`: where the interpreter's blocks
+/// start. Blocks that merely follow a conditional branch are not worth an entry of their own (`all`: take them too).
+pub(crate) fn compile_page(m: &Machine, page: u64, host: *const u8, seen: &[bool; 1024], entry: &[bool; 1024], all: bool) -> Vec<u8> {
+    let a = Addrs::of(m);
+    let word = |o: usize| unsafe { std::ptr::read_unaligned(host.add(4 * o) as *const u32) };
+    let ds: Vec<D> = (0..1024).map(|o| crate::fast::decode_pub(if seen[o] { word(o) } else { 0xD503_201F })).collect();
+    // 1. where runs start
+    let mut start = [false; 1024];
+    for o in 0..1024usize {
+        if !seen[o] { continue; }
+        let after_cond = o > 0 && seen[o - 1] && matches!(crate::fast::jit_kind(&ds[o - 1]), crate::fast::JitOp::Branch(2..=4));
+        if o == 0 || !seen[o - 1] || ds[o - 1].ends_block() || (entry[o] && (all || !after_cond)) { start[o] = true; }
+        if let crate::fast::JitOp::Branch(0..=4) = crate::fast::jit_kind(&ds[o]) {
+            let t = (4 * o as u64).wrapping_add(ds[o].imm());
+            if t < 4096 && seen[t as usize >> 2] { start[t as usize >> 2] = true; }
+        }
+    }
+    let runs: Vec<usize> = (0..1024).filter(|&o| start[o]).collect();
+    let n = runs.len();
+    let mut entry_of = [NO_RUN as u32; 1024];
+    for (k, &o) in runs.iter().enumerate() { entry_of[o] = k as u32; }
+    // 2. code
+    let mut g = G { org: [(0, 0); NREG as usize], vals: 0, acc: Vec::new(), plan: Vec::new(), e: E { c: Vec::new() }, a: &a, page, depth: 0, have: 0, fl: None, rest: 0, run: 0, nrun: n, entry_of: &entry_of };
     g.e.get(LBASE); g.e.mem(I64_LOAD, 3, a.pc); g.e.set(LPC);
     g.e.b(LOOP); g.e.b(VOID);
-    g.e.b(BLOCK); g.e.b(VOID);                                   // $X: exit
-    for _ in 0..n { g.e.b(BLOCK); g.e.b(VOID); }
-    // dispatch: LP2 = page slot of LPC when it is in the page, aligned and the budget is not used
-    // up; otherwise 1024 (-> $X, which leaves with pc = LPC).
-    g.e.i32c(1024); g.e.set(LP2);
-    g.e.get(LPC); g.e.i64c(va_page); g.e.b(I64_SUB); g.e.set(LA);
-    g.e.get(LA); g.e.i64c(4096); g.e.b(I64_LT_U); g.e.get(LPC); g.e.i64c(3); g.e.b(I64_AND); g.e.b(I64_EQZ); g.e.b(I32_AND);
-    g.e.get(LN); g.e.get(LBUDGET); g.e.b(I32_LT_U); g.e.b(I32_AND);
-    g.e.b(IF); g.e.b(VOID); g.e.get(LA); g.e.i64c(2); g.e.b(I64_SHR_U); g.e.b(I32_WRAP); g.e.set(LP2); g.e.b(END);
-    if a.chain { g.chain(va_page, rc, dirty_all); }
-    g.e.get(LP2);
-    g.e.b(BR_TABLE); g.e.u(1024); for i in 0..1024 { g.e.u(slot[i] as u64); } g.e.u(n as u64);
-    for (k, &pc) in pcs.iter().enumerate() {
-        g.e.b(END);                                                 // end of block k: instruction k starts
-        g.depth = (n - 1 - k) as u32;                               // labels to $X from here
-        if Some(pc) == idle { g.exit_at(pc); continue; }
-        g.e.get(LN); g.e.get(LBUDGET); g.e.b(I32_GE_U); g.open_if(); g.exit_at(pc); g.close();
-        let w = unsafe { std::ptr::read_unaligned(host.add((pc - va_page) as usize) as *const u32) };
-        let x = crate::fast::decode_pub(w);
-        let start = g.e.c.len();
-        if !g.insn(&x, pc) {
-            g.e.c.truncate(start); g.depth = (n - 1 - k) as u32;
-            if a.helper == 0 { g.exit_at(pc); continue; }
-            g.safe(w, pc);
+    for _ in 0..n + 4 { g.e.b(BLOCK); g.e.b(VOID); }                // STOP, OUT, RET, MISS, then the runs, last first
+    // dispatch: (LPC - page) rotated right by 2 is below 1024 only for an aligned PC in this page
+    g.e.get(LPC); g.e.i64c(page); g.e.b(I64_SUB); g.e.i64c(2); g.e.b(I64_ROTR); g.e.b(LTEE); g.e.u(LA as u64);
+    g.e.i64c(1024); g.e.b(I64_GE_U); g.e.b(BR_IF); g.e.u(n as u64 + 2);
+    g.e.get(LA); g.e.b(I32_WRAP);
+    g.e.b(BRT); let last = runs.last().copied().unwrap_or(0) + 1;
+    g.e.u(last as u64); for o in 0..last { g.e.u(if entry_of[o] as usize == NO_RUN { n as u64 } else { entry_of[o] as u64 }); } g.e.u(n as u64);
+    for (k, &o0) in runs.iter().enumerate() {
+        g.e.b(END);                                                 // run k starts here
+        g.run = k; g.depth = 0;
+        let mut end = o0 + 1; while end < 1024 && seen[end] && !start[end] { end += 1; }
+        let len = (end - o0) as u32;
+        g.e.get(LLEFT); g.e.i32c(len); g.e.b(I32_LT_U); g.open_if(); g.e.i64c(page + 4 * o0 as u64); g.e.set(LPC); g.br_ret(); g.close();
+        g.e.get(LLEFT); g.e.i32c(len); g.e.b(I32_SUB); g.e.set(LLEFT);
+        // twice: the first time only to see the memory accesses
+        g.plan.clear();
+        let code = g.e.c.len();
+        for pass in 0..2 {
+            g.acc.clear(); g.forget();
+            for o in o0..end {
+                g.rest = (end - 1 - o) as u32;
+                let (at, acc) = (g.e.c.len(), g.acc.len());
+                let w = word(o);
+                if !g.insn(&ds[o], w, page + 4 * o as u64) {
+                    g.e.c.truncate(at); g.acc.truncate(acc); g.depth = 0;
+                    g.step(w, 4 * o as u32);
+                    g.forget();
+                }
+            }
+            if pass == 0 { g.plan = plan(&g.acc); if !g.plan.iter().any(|p| p.l != 0) { break; } g.e.c.truncate(code); }
         }
-        // falls through: to the next listed instruction if it is pc + 4, else leave
-        let next = pc.wrapping_add(4);
-        if pcs.get(k + 1) != Some(&next) { g.exit_at(next); }
+        // off the end: into the next run if it is the next word, else out
+        if !ds[end - 1].ends_block() && !(k + 1 < n && runs[k + 1] == end) { g.go(page + 4 * end as u64); }
     }
-    g.depth = 0;
-    g.e.b(END);                                                     // end $X
-    if rc { g.spill(dirty_all); }
-    g.e.get(LBASE); g.e.get(LPC); g.e.mem(I64_STORE, 3, a.pc);
-    g.e.get(LBASE); g.e.get(LBASE); g.e.mem(I64_LOAD, 3, a.icount); g.e.get(LN); g.e.b(I64_EXT_U); g.e.b(I64_ADD); g.e.mem(I64_STORE, 3, a.icount);
-    g.e.get(LN); g.e.get(LT); g.e.b(I32_ADD); g.e.b(RETURN);
-    g.e.b(END);                                                     // end loop
-    g.e.i32c(0); g.e.b(END);                                        // end function
-    (g.e.c, g.used, g.dirty)
+    let e = &mut g.e;
+    e.b(END); e.get(LBASE); e.i32c(1); e.mem(I32_STORE, 2, a.miss);                                      // MISS
+    e.b(END); e.get(LBASE); e.get(LPC); e.mem(I64_STORE, 3, a.pc); e.get(LLEFT); e.b(RETURN);           // RET
+    e.b(END); e.get(LBASE); e.get(LPC); e.mem(I64_STORE, 3, a.pc);                                      // OUT
+    if a.chain {
+        // the target page's function, if Machine::jumps has it (it must be another page: an unaligned PC would come straight back here)
+        e.get(LPC); e.i64c(3); e.b(I64_AND); e.b(I64_EQZ); e.b(IF); e.b(VOID);
+        e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.b(I32_WRAP); e.i32c(crate::VC as u32 - 1); e.b(I32_AND); e.i32c(4); e.b(I32_SHL); e.i32c(a.jumps); e.b(I32_ADD); e.b(LTEE); e.u(LE as u64);
+        e.mem(I64_LOAD, 3, 0);
+        e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.get(LPC); e.i64c(52); e.b(I64_SHR_U); e.b(I32_WRAP); e.i32c(8); e.b(I32_AND); e.get(LBASE); e.b(I32_ADD); e.mem(I64_LOAD, 3, a.tagk); e.b(I64_OR); e.b(I64_EQ);
+        e.b(IF); e.b(VOID); e.get(LE); e.mem(I32_LOAD, 2, 8); e.b(LTEE); e.u(LS as u64); e.b(IF); e.b(VOID);
+        e.get(LBASE); e.get(LLEFT); e.get(LS); e.b(RETURN_CALL_INDIRECT); e.u(0); e.u(0);
+        e.b(END); e.b(END); e.b(END);
+    }
+    e.get(LLEFT); e.b(RETURN);
+    e.b(END); e.get(LBASE); e.mem(I32_LOAD, 2, a.left); e.b(RETURN);                                     // STOP: a fallback said so and left everything ready
+    e.b(END); e.i32c(0); e.b(END);                                  // end of the loop, never reached; end of the function
+    let code = std::mem::take(&mut g.e.c);
+    let mut f = E { c: Vec::new() };
+    f.u(3); f.u((LE - LA) as u64); f.b(0x7e); f.u((LRC - LE) as u64); f.b(0x7f); f.u(NREG as u64); f.b(0x7e);
+    f.c.extend(code);
+    let mut o = E { c: Vec::new() }; o.u(f.c.len() as u64); o.c.extend(f.c); o.c
 }
 
-fn module(body: &[u8]) -> Vec<u8> {
+/// One module for a batch of compiled pages. Its element segment puts them into the core's function table at `base`.
+/// (A module per page would cost milliseconds each: instantiating gets slower with every live instance.)
+pub(crate) fn module(fns: &[Vec<u8>], base: u32) -> Vec<u8> {
     let mut m = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    let sec = |m: &mut Vec<u8>, id: u8, content: Vec<u8>| { m.push(id); let mut e = E { c: Vec::new() }; e.u(content.len() as u64); m.extend(e.c); m.extend(content); };
-    sec(&mut m, 1, vec![1, 0x60, 2, 0x7f, 0x7f, 1, 0x7f]);                           // type: (i32, i32) -> i32
-    let mut imp = vec![1]; for s in ["env", "mem"] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); }
-    imp[0] = 3;
-    imp.extend([0x02, 0x00, 0x00]);
-    for s in ["env", "tab"] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); }
-    imp.extend([0x01, 0x70, 0x00, 0x00]);                                            // table: funcref, min 0 (page chaining)
-    for s in ["env", "h"] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); }
-    imp.extend([0x00, 0x00]);                                                        // func, type 0 (Machine::jit_safe)
-    sec(&mut m, 2, imp);
-    sec(&mut m, 3, vec![1, 0]);
-    sec(&mut m, 7, vec![1, 1, b'f', 0x00, 0x01]);                                     // f = function 1 (0 is the import)
-    let mut f = E { c: Vec::new() };
-    f.u(3); f.u(6); f.b(0x7e); f.u(5); f.b(0x7f); f.u(NREG as u64); f.b(0x7e);          // locals: 6 x i64, 5 x i32, 34 x i64 (cached registers)
-    f.c.extend_from_slice(body);
-    let mut code = E { c: Vec::new() }; code.u(1); code.u(f.c.len() as u64); code.c.extend(f.c);
-    sec(&mut m, 10, code.c);
+    let sec = |m: &mut Vec<u8>, id: u8, content: &[u8]| { m.push(id); let mut e = E { c: Vec::new() }; e.u(content.len() as u64); m.extend(e.c); m.extend(content); };
+    sec(&mut m, 1, &[2, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f]);   // types: 0 (i32, i32) -> i32, 1 (i32 x 4) -> i32
+    let mut imp = vec![2 + NIMPORT as u8]; let name = |imp: &mut Vec<u8>, n: &str| for s in ["env", n] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); };
+    name(&mut imp, "mem"); imp.extend([0x02, 0x00, 0x00]);
+    name(&mut imp, "tab"); imp.extend([0x01, 0x70, 0x00, 0x00]);                     // table: funcref, min 0
+    name(&mut imp, "step"); imp.extend([0x00, 0x01]);                                // function 0: Machine::jit_step
+    name(&mut imp, "cond"); imp.extend([0x00, 0x00]);                                // function 1: Machine::cond_holds
+    name(&mut imp, "simd"); imp.extend([0x00, 0x01]);                                // function 2: Machine::jit_simd
+    sec(&mut m, 2, &imp);
+    let n = fns.len() as u64;
+    let mut f = E { c: Vec::new() }; f.u(n); for _ in 0..n { f.u(0); }
+    sec(&mut m, 3, &f.c);
+    let mut el = E { c: Vec::new() }; el.u(1); el.u(0); el.i32c(base); el.b(0x0b); el.u(n); for i in 0..n { el.u(i + NIMPORT as u64); }
+    sec(&mut m, 9, &el.c);
+    let mut code = E { c: Vec::new() }; code.u(n); for b in fns { code.c.extend_from_slice(b); }
+    sec(&mut m, 10, &code.c);
     m
 }
 

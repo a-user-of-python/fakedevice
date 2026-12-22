@@ -65,34 +65,36 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     host_mmio_read: (a, s) => i64(ctx ? cpRead(u(a), s) : mmioRead(u(a), s)),
     host_mmio_write: (a, v, s) => ctx ? cpWrite(u(a), u(v), s) : mmioWrite(u(a), u(v), s),
     host_irq_pin: () => ((ctx ? cp.irqPin : irqPin) ? 1 : 0),
-    host_jit: (ptr, len, reuse) => jitInstall(ptr, len, reuse),
+    host_jit_table: n => e.__indirect_function_table.grow(n),
+    host_jit: (ptr, len) => jitInstall(ptr, len),
+    host_jit_drop: f => e.__indirect_function_table.set(f, null),   // a module's code goes once all its functions are dropped
   } });
   const e = instance.exports;
-  // Block JIT (wasm/src/jit.rs): each compiled block is a tiny module over the core's memory,
-  // installed in the core's function table; the core calls it by index. Off unless KJIT=1.
-  const table = e.__indirect_function_table;
-  let jitCompiled = 0;
-  let jitMs = 0, jitBytes = 0, jitMod = 0, jitInst = 0, jitSet = 0;
-  function jitInstall(ptr, len, reuse) {
-    const t0 = performance.now(); jitBytes += len;
-    const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr, len).slice());
-    const t1 = performance.now();
-    const f = new WebAssembly.Instance(mod, { env: { mem: e.memory, tab: e.__indirect_function_table, h: e.krnl_jit_safe } }).exports.f;
-    const t2 = performance.now();
-    const idx = reuse || table.grow(1);
-    table.set(idx, f); jitCompiled++; const t3 = performance.now(); jitMs += t3 - t0; jitMod += t1 - t0; jitInst += t2 - t1; jitSet += t3 - t2;
-    return idx;
+  // Page JIT (wasm/src/jit.rs): batches of compiled pages arrive as one module over the core's memory, which puts its
+  // functions into the core's function table; the core calls them by index.
+  let jitModules = 0, jitFailed = 0, jitMs = 0, jitBytes = 0;
+  function jitInstall(ptr, len) {
+    const t0 = performance.now();
+    try {
+      const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr >>> 0, len).slice());
+      new WebAssembly.Instance(mod, { env: { mem: e.memory, tab: e.__indirect_function_table, step: e.krnl_jit_step, cond: e.krnl_jit_cond, simd: e.krnl_jit_simd } });
+    } catch (err) { if (!jitFailed++) console.warn("page JIT: " + err.message + " (those pages stay interpreted)"); return 0; }
+    jitBytes += len; jitModules++; jitMs += performance.now() - t0;
+    return 1;
   }
   e.krnl_reset();
   e.krnl_set_state(13, 1n);
   const TAILCALL = (() => { try { return WebAssembly.validate(new Uint8Array([0,0x61,0x73,0x6d,1,0,0,0, 1,4,1,0x60,0,0, 3,2,1,0, 4,4,1,0x70,0,1, 10,9,1,7,0,0x41,0,0x13,0,0,0x0b])); } catch (_) { return false; } })();
-  if (process.env.KJIT === '1') { e.krnl_set_state(15, 1n); if (TAILCALL && process.env.KCHAIN === '1') e.krnl_set_state(19, 1n); }   // page JIT is opt-in (KJIT=1): slower than the interpreter so far
+  // Pages chain into each other by tail calls where the engine has them.
+  let jitOn = true;
+  if (process.env.KJIT === '0') jitOn = false;   // Node only: interpreter alone
+  if (jitOn) { e.krnl_set_state(15, 1n); if (TAILCALL) e.krnl_set_state(19, 1n); }
   if (process.env.POLLSKIP) e.krnl_set_state(20, BigInt(process.env.POLLSKIP));   // poll fast-forward chunk (virtual-time units); opt-in, shifts icount milestones
   const isRam = a => a >= DRAM_BASE && a < DRAM_END;
   const sizeMask = s => (s >= 8 ? M64 : (1n << BigInt(8 * s)) - 1n);
   const sysKey = str => { const [a, b, c, d, f] = String(str).split(",").map(Number); return (a << 14) | (b << 11) | (c << 7) | (d << 3) | f; };
   const keyStr = k => [k >> 14, (k >> 11) & 7, (k >> 7) & 15, (k >> 3) & 15, k & 7].join(",");
-  function sysKeys() { const n = e.krnl_sysreg_keys(); return [...new Uint32Array(e.memory.buffer.slice(e.krnl_buf_ptr(), e.krnl_buf_ptr() + 4 * n))]; }
+  function sysKeys() { const n = e.krnl_sysreg_keys(); return [...new Uint32Array(e.memory.buffer.slice(e.krnl_buf_ptr() >>> 0, (e.krnl_buf_ptr() >>> 0) + 4 * n))]; }
   const sysregs = {
     get: k => { const key = sysKey(k); return sysKeys().includes(key) ? u(e.krnl_get_sysreg(key)) : undefined; },
     set: (k, v) => { e.krnl_set_sysreg(sysKey(k), i64(v)); return sysregs; },
@@ -110,7 +112,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
       const CH = 1 << 24;                          // copy through the core's buffer in 16 MB pieces
       for (let off = 0; off < bytes.length; off += CH) {
         const part = bytes.subarray ? bytes.subarray(off, off + CH) : Uint8Array.from(bytes.slice(off, off + CH));
-        const p = e.krnl_buf(part.length);
+        const p = e.krnl_buf(part.length) >>> 0;
         new Uint8Array(e.memory.buffer, p, part.length).set(part);
         e.krnl_load(i64(addr + BigInt(off)));
       }
@@ -126,7 +128,7 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   return {
     core: "wasm", exports: e,
     loadBytes, readMem, writeMem, readPhys, writePhys, sysregs, regs,
-    readBlock(addr, len) { const p = e.krnl_dump(i64(addr), len); return new Uint8Array(e.memory.buffer, p, len); },   // RAM view, valid until the next core call
+    readBlock(addr, len) { const p = e.krnl_dump(i64(addr), len) >>> 0; return new Uint8Array(e.memory.buffer, p, len); },   // RAM view, valid until the next core call
     peekQuiet(addr, len) {                       // backdoor reads that never disturb the CPU state
       const out = new Uint8Array(len), s = e.krnl_status();
       for (let i = 0; i < len; i++) out[i] = Number(readMem(addr + BigInt(i), 1));
@@ -179,33 +181,42 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
       finally { this.swapCtx(); }
       return st;
     },
-    // Save/restore: the whole core state (both CPU contexts, RAM, TLBs, caches) lives in the wasm linear memory, so a
-    // snapshot is that memory plus the JS side (IRQ lines, UART rx, devices' own snapshot(), m.snapExtras).
-    // Restore into a machine built the same way (same pack, devices and env). The page JIT's function table is not
-    // saved, so snapshots require KJIT off.
+    // Save/restore: both CPU contexts and RAM from the core plus the JS side (IRQ lines, UART rx, devices' own snapshot(), m.snapExtras).
+    // Restore into a machine built the same way (same pack, devices and env). Compiled pages
+    // are not saved; the page JIT compiles them again.
     // lazy: chunks is an iterator over live memory instead of a copy (snap.cjs streams it to disk; don't run the core meanwhile).
     snapshot(lazy) {
-      if (jitCompiled) throw new Error('snapshot: page JIT state is not saveable (run with KJIT unset)');
-      const mem = new Uint8Array(e.memory.buffer), CH = 1 << 16;
+      // Portable format: the CPUs' architectural state plus RAM by physical address, so a later core build can restore it too.
+      // Caches and the TLB are not saved; they refill.
+      const al = e.krnl_arch_save(), arch = new Uint8Array(e.memory.buffer, (e.krnl_buf_ptr() >>> 0), al).slice();
+      const n = e.krnl_ram_pages(), list = new BigUint64Array(e.memory.buffer.slice(e.krnl_buf_ptr() >>> 0, (e.krnl_buf_ptr() >>> 0) + 16 * n));
       const live = function* () {
-        for (let o = 0; o < mem.length; o += CH) {        // sparse: only non-zero 64 KiB chunks
-          const c = mem.subarray(o, o + CH); let nz = false;
-          for (let i = 0; i < c.length; i += 8) if (c[i] | c[i+1] | c[i+2] | c[i+3] | c[i+4] | c[i+5] | c[i+6] | c[i+7]) { nz = true; break; }
-          if (nz) yield [o, lazy ? c : c.slice()];
+        const mem = new Uint8Array(e.memory.buffer);
+        for (let i = 0; i < n;) {        // runs of adjacent non-zero pages, up to 64 KiB
+          const pg = list[2 * i], ptr = Number(list[2 * i + 1]); let k = 1;
+          while (k < 16 && i + k < n && list[2 * (i + k)] === pg + BigInt(k) && Number(list[2 * (i + k) + 1]) === ptr + 4096 * k) k++;
+          const c = mem.subarray(ptr, ptr + 4096 * k); i += k;
+          if (c.some(x => x !== 0)) yield [Number(pg) * 4096, lazy ? c : c.slice()];
         }
       };
       const chunks = lazy ? live() : [...live()];
-      return { core: 'wasm', build: module_.hash, memLen: mem.length, chunks, irqPin, ctx, cpIrq: cp.irqPin, uartRx: uartRxQueue.slice(),
+      return { core: 'wasm', arch, build: module_.hash, chunks, irqPin, ctx, cpIrq: cp.irqPin, uartRx: uartRxQueue.slice(),
         mmioLog: [...mmioLog], devices: devices.map(d => d.snapshot ? d.snapshot() : null),
         cpDevices: cp.devices.map(d => d.snapshot ? d.snapshot() : null),
         extras: (this.snapExtras || []).map(x => [x.name, x.snapshot()]) };
     },
     restore(s) {
       if (s.core !== 'wasm') throw new Error('restore: not a wasm-core snapshot');
-      if (s.build && s.build !== module_.hash) throw new Error('restore: snapshot is from another core build (' + s.build.slice(0, 8) + ' vs ' + module_.hash.slice(0, 8) + '): the memory layout may differ');
-      const grow = s.memLen - e.memory.buffer.byteLength; if (grow > 0) e.memory.grow(Math.ceil(grow / 65536));
-      const mem = new Uint8Array(e.memory.buffer); mem.fill(0);
-      for (const [o, c] of s.chunks) mem.set(c, o);
+      if (s.arch) {
+        e.krnl_clear_ram();
+        for (const [o, c] of s.chunks) loadBytes(BigInt(o), c);
+        new Uint8Array(e.memory.buffer, e.krnl_buf(s.arch.length) >>> 0, s.arch.length).set(s.arch); e.krnl_arch_load();
+      } else {                                     // before the portable format: the core's raw memory, only for the same build
+        if (s.build && s.build !== module_.hash) throw new Error('restore: snapshot is from another core build (' + s.build.slice(0, 8) + ' vs ' + module_.hash.slice(0, 8) + '): the memory layout may differ');
+        const grow = s.memLen - e.memory.buffer.byteLength; if (grow > 0) e.memory.grow(Math.ceil(grow / 65536));
+        const mem = new Uint8Array(e.memory.buffer); mem.fill(0);
+        for (const [o, c] of s.chunks) mem.set(c, o);
+      }
       irqPin = s.irqPin; ctx = s.ctx; cp.irqPin = s.cpIrq; uartRxQueue.length = 0; uartRxQueue.push(...s.uartRx);
       mmioLog.clear(); for (const [k, v] of s.mmioLog) mmioLog.set(k, v);
       s.devices.forEach((ds, i) => { if (ds && devices[i] && devices[i].restore) devices[i].restore(ds); });
@@ -215,9 +226,9 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },
-    get jitStats() { return { compiled: jitCompiled, ms: Math.round(jitMs), mod: Math.round(jitMod), inst: Math.round(jitInst), set: Math.round(jitSet), bytes: jitBytes }; },
+    get jitStats() { return { compiled: jitModules, ms: Math.round(jitMs), bytes: jitBytes, failed: jitFailed }; },
     setJit() {},                                  // emu.js's own JIT switch; ours is KJIT
-    get jitCompiled() { return jitCompiled; },
+    get jitCompiled() { return jitModules; },
     run(max) {
       const s = this.status;
       if (s !== "ready") return s;
