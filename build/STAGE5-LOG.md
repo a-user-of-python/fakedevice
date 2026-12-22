@@ -2289,3 +2289,14 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   (0xfffffff007c3d8d4) and falls back to 1024. Apple's n104ap tree says 5700; carried, with `kern.maxkfsevents` 1024.
   Other /defaults values of that tree still not carried: max_task_pmem 2098, entitled_max_task_pmem 2348, secluded_mem_mb
   150, vm_compressor 0x20, io_throttle_*, thread_group_extra_bytes, cpx-encryption-mode, content-protect, data-journaling.
+
+## r147 (2026-12-22): guest clock 4x slower per instruction (tickDiv 16 -> 64)
+
+- With the SEP lock state (r145) many more daemons run after boot. At 2.2e11 the CPU was 100 % busy, 12 xpcproxy launches from the first minutes had still not finished,
+  lsd got 27 % of the CPU and its app database (done at 1.9e11 in boot c) was not ready; PassbookDataMigrator waited for it. mediaserverd took 23 %: it does a
+  heavy but healthy startup, and was replaced about every 1e10 instructions, which was only 26 guest seconds.
+- At 384M instructions per guest second the phone was far slower than the hardware iOS's deadlines are made for. `pack.timing.tickDiv` is now 64 (1.5G per guest
+  second, still below one A13 performance core). Sleeping still costs nothing (WFI idle skip).
+- Same boot, state of 2.3e11 continued with the new ratio (both CPUs' clocks converted without a jump): by 2.4e11 all 12 launches were done and the Passbook
+  migrator had ended. A cold boot with 64 reaches the shell and its first frame at 1.7e10. The page uses the same pack.
+- Milestones in instructions from before r147 move.
