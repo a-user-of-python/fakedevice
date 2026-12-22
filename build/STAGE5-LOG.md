@@ -2266,3 +2266,12 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   `lsd` keeps its database locked until that ends, and SpringBoard's main thread waits for the lock (`tools/proc_threads.cjs` with `STR=1`).
 - Boot h died at 1.93e11: `rust_oom` in `page_slow`. iOS fills all RAM it manages with cached files, and wasm32 has 4 GiB for everything. `boot_args.memSize` now gives the
   kernel 3 GiB (`MANAGED_RAM` in build/boot.js); `memSizeActual` and the device tree still say 4 GiB. Needs a cold boot.
+
+### r145: SEP keystore answers the lock state (first boot stopped at the photo library's migration)
+
+- With 3 GiB the clean boot (c) passed the app database at 1.9e11. SpringBoard then waits in `BKSSystemApplicationClient checkInAndWaitForDataMigration`; `com.apple.datamigrator`
+  runs 62 migrators one after another.
+- `MobileSlideShow.migrator` never ended: assetsd sat in `+[PLFirstUnlockProtection waitUntilFirstUnlock]`, which waits for `MKBDeviceUnlockedSinceBoot()` = bit 2 of the
+  keystore's lock state (AppleSEPKeyStore selector 7 -> sks cmd 4). The model called cmd 4 "poll events" and always answered 0.
+- The model's phone has no passcode, so the state is now 6 (no passcode | unlocked since boot). cmd 25 (selector 17) returns the device state dictionary (ss, sls = 3, ...) and
+  cmd 35 (selector 31, "operation failed (sel: 31)") an empty configuration. MKB_INIT in a cold boot is unchanged by this.

@@ -4858,6 +4858,12 @@ function sepOS(cfg, lg, m, pack) {
     const pubHalf = derSet([['kt', derInt(kt)], ['kid', derTLV(0x04, id)], ['pub', derTLV(0x04, be32(Q[0]))]]);
     return derSet([['bc', derInt(bc)], ['kt', derInt(kt)], ['rk', pubHalf], ['ed', derTLV(0x04, cat(nonce, ct, mac))]]);
   }
+  // Lock state (r145). The model's phone has no passcode, as after an erase, so nothing was ever locked: bit 0 locked, bit 1 no passcode, bit 2 unlocked since
+  // boot (iOS: MKBDeviceUnlockedSinceBoot reads bit 2 of AppleSEPKeyStore selector 7). Device state (selector 17, decoder _decode_extended_state in MobileKeyBag):
+  // DER numbers ss = the same bits, sls = lock state (3 = no passcode set), sb backoff, sfa failed attempts, sgs / sas / sgpe / srcd / sr = 0.
+  const LOCK_STATE = 2 | 4;
+  const deviceState = () => derSet([['ss', LOCK_STATE], ['sls', 3], ['sb', 0], ['sfa', 0], ['sgs', 0], ['sas', 0], ['sgpe', 0], ['srcd', 0], ['sr', 0]].map(([k, v]) => [k, derInt(v)]));
+  const sksData = (hdrIn, b) => sksEncodeRaw(hdrIn, cat(le32(0, b.length), b, new Uint8Array(-b.length & 3)));   // [status 0][u32 len + data, 4-aligned]
   function sks(op, param, data, tag, push) {
     const pa = oolPA(8, 'inAddr'); const words = [];
     if (pa) for (let i = 0n; i < 0x180n; i += 4n) words.push(m.readPhys(pa + i, 4).toString(16));
@@ -4919,12 +4925,12 @@ function sepOS(cfg, lg, m, pack) {
       state.lastSks = 'cmd 5 unload bag ' + h + (ok ? '' : ' -> refused');
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
-    // cmd 4 (poll events, r51; consumer 0x…9056e7c): outputs u32 (+116) and u64 event flags (+120): bit 0 arms a lock
+    // cmd 4 (get lock state, r51 / r145; AppleSEPKeyStore selector 7, consumer 0x…9056e7c): outputs u32 lock state (+116) and u64 event flags (+120): bit 0 arms a lock
     // timer, bits 1/2 notify for a bag. The model has no lock timers or pending notifications: flags 0.
     if (tag === 4 && raw && outPa && raw.length >= 88 && u32(raw, 84) === 0) {
-      const rep = sksEncodeRaw(raw.subarray(4, 84), le32(0, 0, 0, 0)); wrBytes(outPa, rep);   // status, u32 0, u64 0
-      L('sks-reply', tag, 'status 0 no events', rep.length);
-      state.lastSks = 'cmd 4 poll events -> none';
+      const rep = sksEncodeRaw(raw.subarray(4, 84), le32(0, LOCK_STATE, 0, 0)); wrBytes(outPa, rep);   // status, u32 state, u64 0
+      L('sks-reply', tag, 'status 0 lock state ' + LOCK_STATE + ', no events', rep.length);
+      state.lastSks = 'cmd 4 lock state -> no passcode, unlocked since boot';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
     // cmd 27 (fetch event, r52; sender 0x…906c0f0, caller 0x…9060e20 feeds the same consumer 0x…9056e7c): input u64;
@@ -4935,13 +4941,12 @@ function sepOS(cfg, lg, m, pack) {
       state.lastSks = 'cmd 27 fetch event -> none';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
-    // cmd 25 (r57; sender 0x…906be18, AppleSEPKeyStore selector 17): inputs u64 (+88), u32 x2 (+96); outputs a data
-    // buffer (+104 pointer / +112 length, freed by the caller). The model keeps no per-client data for it: empty.
-    if (tag === 25 && raw && outPa && raw.length >= 88) {
-      const v = (typeof process !== 'undefined' && process.env && process.env.SKS25) || 'B';
-      const rep = sksEncodeRaw(raw.subarray(4, 84), v === 'B' ? le32(0, 0) : le32(0, 0, 0, 0)); wrBytes(outPa, rep);
-      L('sks-reply', tag, 'status 0 empty data (' + v + ')', rep.length);
-      state.lastSks = 'cmd 25 -> empty';
+    // cmd 25 (device state, r57 / r145; sender 0x…906be18, AppleSEPKeyStore selector 17): inputs u64 client (+88), u32 bag, u32; output data (+104 pointer /
+    // +112 length). cmd 35 (configuration, r145; sender 0x…906cb98, selector 31): inputs u64 client, u32 bag; output data: a dictionary with nothing set.
+    if ((tag === 25 || tag === 35) && raw && outPa && raw.length >= 88) {
+      const b = tag === 25 ? deviceState() : derSet([]), rep = sksData(raw.subarray(4, 84), b); wrBytes(outPa, rep);
+      L('sks-reply', tag, tag === 25 ? 'status 0 device state' : 'status 0 empty configuration', rep.length);
+      state.lastSks = tag === 25 ? 'cmd 25 device state -> no passcode' : 'cmd 35 configuration -> empty';
       send(push, 8, op, 0, rep.length << 16, tag | 0x80); return;
     }
     // cmd 63 (r79; AppleSEPKeyStore selector 101, entitlement com.apple.keystore.absinthe; codec 0x…90793a4):
