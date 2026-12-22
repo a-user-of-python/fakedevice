@@ -77,6 +77,10 @@ ok('mip levels: descriptors of the blur that fills them, places in memory, readi
   all.level = n => ({ sample: () => [n, 0, 0, 1] }); const s = (mip, lod, hi = 1023n) => all.sampleLod(hi << 10n | BigInt(mip) << 27n, 0, 0, lod)[0];
   assert.deepEqual([s(0, 3), s(1, 2.6), s(2, 2.25), s(2, -4), s(2, 5, 64n)], [0, 3, 2.25, 0, 1]);
 });
+ok('RGBA32F image (r166)', () => {
+  const A = at(0x2000f24712n, 0x150210800n, 0n, 'pbe'); assert.deepEqual([A.key, A.w, A.h, A.fmt.bpp], ['1c:4', 2, 2, 16]); A.addr = 0xa0600n; A.write(1, 1, [0.1, -2, 1e10, 0.5]);
+  assert.deepEqual(A.read(1, 1), [Math.fround(0.1), -2, 1e10, 0.5]); assert.deepEqual([...A.texels(0, 0).subarray(33 * 4, 33 * 4 + 4)], [Math.fround(0.1), -2, 1e10, 0.5]);
+});
 ok('scratch: u8norm x4 stored, read back as one i32, separate per lane', () => {   // two instructions of the kind the kernel uses, then the G12 stop word
   const code = Uint8Array.from('4512001500c0f000' .match(/../g).concat('0549001500c01200'.match(/../g), ['08', '01']), h => parseInt(h, 16)), g = new SimdGroup({ code, mem, lanesActive: 3 });
   for (let l = 0; l < 2; l++) for (let k = 0; k < 4; k++) g.regs[l][4 + k] = fToHalf(l ? 1 : k / 3); g.run(10);

@@ -88,6 +88,11 @@ const FORMATS = {
   // ASTC 4x4 (r163; G13 0x60 / 2): 16-byte blocks of 4x4 texels, decoded by build/astc.js; read only. Seen: the 2048x2048 wallpaper picture SpringBoard scales down.
   '30:0': { bpp: 16, block: 4, order: [0, 1, 2, 3] },
   '10:4': { bpp: 4, order: [0], dec: v => bitsToFloat(v), enc: f => floatToBits(f), bits: 32 },                                            // R32F (r163; G13 0x21 / 2, Float)
+  // RGBA32F (r166; G13 0x38 / 2, Float): 2x2 images of a set of kernels at 3.09e11. RG32F, RG32 uint and RGBA16 unorm follow from the same rule (G13 code / 2) and have not been seen.
+  '1c:4': { bpp: 16, order: [0, 1, 2, 3], dec: v => bitsToFloat(v), enc: f => floatToBits(f), bits: 32 },
+  '18:4': { bpp: 8, order: [0, 1], dec: v => bitsToFloat(v), enc: f => floatToBits(f), bits: 32 },
+  '18:2': { bpp: 8, order: [0, 1], uint: true, bits: 32 },
+  '19:0': { bpp: 8, order: [0, 1, 2, 3], dec: v => v / 65535, enc: f => Math.max(0, Math.min(65535, Math.round(f * 65535))), bits: 16 },
   '5:0': { bpp: 2, order: [0, 1], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                  // R8G8 unorm
 };
 // The integer in channel k of the pixel at b[o], and the reverse (b's pixel bytes start at zero for packed formats).

@@ -8113,7 +8113,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const eot = parsePipeline(mem, usc + BigInt(u32(record, 0x3c4) & ~0x3f));
   log(`3D job: ${width}x${height}, ${T}px tiles (${tilesX}x${tilesY}), USC 0x${usc.toString(16)}, background shader +0x${bg.shader.toString(16)}` +
     (bg.preshader ? ` preshader +0x${bg.preshader.toString(16)}` : '') + `, end-of-tile shader +0x${eot.shader.toString(16)}`);
-  const codeCache = new Map(), code = off => { if (!codeCache.has(off)) codeCache.set(off, mem.bytes(usc + BigInt(off), 0x400)); return codeCache.get(off); };
+  const codeCache = new Map(), code = off => { if (!codeCache.has(off)) codeCache.set(off, mem.bytes(usc + BigInt(off), 0x1000)); return codeCache.get(off); };
   const stats = { preshader: 0, bgGroups: 0, eotGroups: 0, blocks: 0, pixels: 0 };
 
   // background: shared uniforms, preshader once
@@ -8162,7 +8162,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const tris = prims.map(t => {
     const st = setupTriangle(t), fp = t.frag, uni = new Uint16Array(512); loadUniforms(mem, fp, uni);
     if (fp.preshader) { const g = new SimdGroup({ code: code(fp.preshader), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
-    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni, sample: samplerFor(mem, fp) };
+    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x4000), uni, sample: samplerFor(mem, fp) };
   });
   let jobKey = '';
   if (reuse) {
@@ -8371,7 +8371,7 @@ function runVertexJob({ mem, record, log = () => {} }) {
     const vp = parsePipeline(mem, usc + BigInt(d.vertex & ~0x3f)), fp = parsePipeline(mem, usc + BigInt(d.state.frag.pipeline & ~0x3f));
     const uni = new Uint16Array(512); loadUniforms(mem, vp, uni);
     if (vp.preshader) new SimdGroup({ code: mem.bytes(usc + BigInt(vp.preshader), 0x1000), mem, uniforms: uni, lanesActive: 1 }).run(1e5);   // writes uniforms, once per draw
-    const code = mem.bytes(usc + BigInt(vp.shader), 0x1000), V = d.viewport || d.state.viewport;
+    const code = mem.bytes(usc + BigInt(vp.shader), 0x4000), V = d.viewport || d.state.viewport;
     log(`draw: ${d.count} vertices x${d.instances}, vertex shader +0x${vp.shader.toString(16)}, fragment shader +0x${fp.shader.toString(16)}, viewport scale ${V.sx},${V.sy} translate ${V.tx},${V.ty}`);
     // the vertex ids this draw uses: count consecutive ids from start, or (indexed) the index buffer's values + start
     let ids;
@@ -8857,6 +8857,11 @@ const FORMATS = {
   // ASTC 4x4 (r163; G13 0x60 / 2): 16-byte blocks of 4x4 texels, decoded by build/astc.js; read only. Seen: the 2048x2048 wallpaper picture SpringBoard scales down.
   '30:0': { bpp: 16, block: 4, order: [0, 1, 2, 3] },
   '10:4': { bpp: 4, order: [0], dec: v => bitsToFloat(v), enc: f => floatToBits(f), bits: 32 },                                            // R32F (r163; G13 0x21 / 2, Float)
+  // RGBA32F (r166; G13 0x38 / 2, Float): 2x2 images of a set of kernels at 3.09e11. RG32F, RG32 uint and RGBA16 unorm follow from the same rule (G13 code / 2) and have not been seen.
+  '1c:4': { bpp: 16, order: [0, 1, 2, 3], dec: v => bitsToFloat(v), enc: f => floatToBits(f), bits: 32 },
+  '18:4': { bpp: 8, order: [0, 1], dec: v => bitsToFloat(v), enc: f => floatToBits(f), bits: 32 },
+  '18:2': { bpp: 8, order: [0, 1], uint: true, bits: 32 },
+  '19:0': { bpp: 8, order: [0, 1, 2, 3], dec: v => v / 65535, enc: f => Math.max(0, Math.min(65535, Math.round(f * 65535))), bits: 16 },
   '5:0': { bpp: 2, order: [0, 1], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                  // R8G8 unorm
 };
 // The integer in channel k of the pixel at b[o], and the reverse (b's pixel bytes start at zero for packed formats).

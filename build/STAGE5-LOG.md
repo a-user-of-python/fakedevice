@@ -2502,3 +2502,8 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Power-on to 3e11 instructions in 2,556 s (42.6 min), 117 MIPS on average, alone on a 4-core 2.1 GHz Xeon (tools/frame_run.cjs, GFX_COST=400). It was about 2.5 hours at 32-55 MIPS before r153. No panic.
 - The GFX DATA ABORT a boot of r158 hit at 76,100,864,518 (same instruction with GFX_TILECACHE=0) is the stale firmware translation that r159 fixes; r153's longer-lived caches exposed it.
 - 584 frames; 8 3D jobs failed.
+## r166 (2026-12-22): RGBA32F images
+
+- A compute job at 3.09e11 (20 launches on 2x2 images) needed RGBA32F. RG32F, RG32 uint and RGBA16 unorm added by the same rule (G13 channel code / 2), not seen yet.
+- The same job has conversion mode 4 with rounding to nearest even on thread numbers whose result is a texture coordinate: a second program that reads it as u16_to_f (r165).
+- Shader programs may now be 16 KB (vertex and fragment programs were cut at 4 KB, preshaders at 1 KB).

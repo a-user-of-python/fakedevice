@@ -211,7 +211,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const eot = parsePipeline(mem, usc + BigInt(u32(record, 0x3c4) & ~0x3f));
   log(`3D job: ${width}x${height}, ${T}px tiles (${tilesX}x${tilesY}), USC 0x${usc.toString(16)}, background shader +0x${bg.shader.toString(16)}` +
     (bg.preshader ? ` preshader +0x${bg.preshader.toString(16)}` : '') + `, end-of-tile shader +0x${eot.shader.toString(16)}`);
-  const codeCache = new Map(), code = off => { if (!codeCache.has(off)) codeCache.set(off, mem.bytes(usc + BigInt(off), 0x400)); return codeCache.get(off); };
+  const codeCache = new Map(), code = off => { if (!codeCache.has(off)) codeCache.set(off, mem.bytes(usc + BigInt(off), 0x1000)); return codeCache.get(off); };
   const stats = { preshader: 0, bgGroups: 0, eotGroups: 0, blocks: 0, pixels: 0 };
 
   // background: shared uniforms, preshader once
@@ -260,7 +260,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const tris = prims.map(t => {
     const st = setupTriangle(t), fp = t.frag, uni = new Uint16Array(512); loadUniforms(mem, fp, uni);
     if (fp.preshader) { const g = new SimdGroup({ code: code(fp.preshader), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
-    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni, sample: samplerFor(mem, fp) };
+    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x4000), uni, sample: samplerFor(mem, fp) };
   });
   let jobKey = '';
   if (reuse) {
