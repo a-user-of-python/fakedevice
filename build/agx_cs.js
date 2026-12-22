@@ -6,7 +6,7 @@
 // Kernels run group by group, 32 threads at a time, and launches one after another, so barriers in the stream have nothing to wait for. Threadgroup memory and
 // indirect launches are not modelled: they throw, and the job is then reported as failed and never as done.
 const { SimdGroup } = require('./agx_usc.js');
-const { parsePipeline, loadUniforms, samplerFor } = require('./agx_job.js');
+const { parsePipeline, loadUniforms, samplerFor, tileAccess, storeTexel } = require('./agx_job.js');
 const { G12Surface } = require('./agx_tex.js');
 
 const word = (mem, va) => { const b = mem.bytes(va, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; };
@@ -52,8 +52,19 @@ function runComputeJob({ mem, record, log = () => {} }) {
       else S.write(x, y, [0, 1, 2, 3].map(k => G.readF(l, { kind: 'reg', value: data.value + k * (data.size32 ? 2 : 1), size32: data.size32 })));
       stats.imageWrites++;
     };
+    // Tile memory in a kernel (r163): every thread leaves its texel there with st_tile at a position of its own, then one thread copies the block into an image. The block store's source is the offset in
+    // tile memory (16 bits) followed by the block's size: width in bits 12..17 and height in bits 22..27 of the next two registers; the position is two 32-bit coordinates.
+    // The store's offset field says 64 where the block store reads at 0: taken as a mark of a kernel's tile memory, because a pixel has no more than 64 bytes there and the copy would otherwise copy nothing.
+    const T = 32, TB = 128; let tb = null, tile = null;
+    const tileMem = (G, l, I) => { if (!tb) { tb = new Uint8Array(T * T * TB); tile = tileAccess(tb, T, TB)(0); } if (!I.mods.explicit_coords) throw new Error(I.name + ' without a position in a kernel'); tile(G, l, I.imms.offset & 64 ? Object.assign({}, I, { imms: { offset: I.imms.offset & 63 } }) : I); };
+    const blockStore = (G, l, I) => {
+      const [data, , ts, coord] = I.srcs, F = G.regs[l]; if (!tb || !I.mods.explicit_coords || !I.mods.sized || !coord.size32 || ts.kind !== 'ts' || I.mods.dim !== '2d') throw new Error('block store form not modelled in a kernel');
+      const off = F[data.value], size = (F[data.value + 1] | F[data.value + 2] << 16) >>> 0, w = size >>> 12 & 63, h = size >>> 22 & 63, at = k => (F[coord.value + 2 * k] | F[coord.value + 2 * k + 1] << 16) >>> 0;
+      if (w > T || h > T) throw new Error('block store of ' + w + 'x' + h); const S = image(ts.value), x0 = at(0), y0 = at(1);
+      for (let y = 0; y < h && y0 + y < S.h; y++) for (let x = 0; x < w && x0 + x < S.w; x++) { storeTexel(S, I.mods.format, tb, (y * T + x) * TB + off, x0 + x, y0 + y); stats.imageWrites++; }
+    };
     for (let z0 = 0; z0 < gz; z0 += lz) for (let y0 = 0; y0 < gy; y0 += ly) for (let x0 = 0; x0 < gx; x0 += lx) {
-      const nx = Math.min(lx, gx - x0), ny = Math.min(ly, gy - y0), nz = Math.min(lz, gz - z0), total = nx * ny * nz;   // the last groups of a grid can be smaller
+      const nx = Math.min(lx, gx - x0), ny = Math.min(ly, gy - y0), nz = Math.min(lz, gz - z0), total = nx * ny * nz; if (tb) tb.fill(0);   // the last groups of a grid can be smaller
       for (let s = 0; s < total; s += 32) {
         const n = Math.min(32, total - s), px = l => (s + l) % nx, py = l => Math.floor((s + l) / nx) % ny, pz = l => Math.floor((s + l) / (nx * ny));
         const sr = (name, l) => {
@@ -67,7 +78,7 @@ function runComputeJob({ mem, record, log = () => {} }) {
           }
           throw new Error('system register ' + name + ' not modelled for compute');
         };
-        const g = new SimdGroup({ code, mem, uniforms: uni.slice(), lanesActive: n >= 32 ? 0xffffffff : (1 << n) - 1, sr, sample: sampler.lane, groupHooks: { sample: sampler.group }, imageWrite });
+        const g = new SimdGroup({ code, mem, uniforms: uni.slice(), lanesActive: n >= 32 ? 0xffffffff : (1 << n) - 1, sr, sample: sampler.lane, groupHooks: { sample: sampler.group }, imageWrite, tile: tileMem, block: blockStore });
         if (g.run(1e6) !== 'stop') throw new Error('kernel did not end'); g.release(); stats.groups++; stats.threads += n;
       }
     }

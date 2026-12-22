@@ -12,7 +12,7 @@ const rep = (n, f) => Array.from({ length: n }, f);
 const OPS = {};
 for (const n of ['fadd', 'fmul', 'hadd', 'hmul']) OPS[n] = () => ({ srcs: rep(2, fsrc), mods: { saturate: rnd(2) } });
 for (const n of ['ffma', 'hfma']) OPS[n] = () => ({ srcs: rep(3, fsrc), mods: { saturate: rnd(2) } });
-for (const n of ['floor', 'ceil', 'trunc', 'rint', 'rcp', 'rsqrt', 'log2', 'exp2']) OPS[n] = () => ({ srcs: [fsrc()], mods: {} });
+for (const n of ['floor', 'ceil', 'trunc', 'rint', 'rcp', 'rsqrt', 'log2', 'exp2', 'sinr', 'sinc']) OPS[n] = () => ({ srcs: [fsrc()], mods: {} });
 for (const n of ['and', 'or', 'xor', 'nor', 'xnor', 'nand', 'andn1', 'andn2', 'orn1', 'orn2', 'zero', 'one', 'shl', 'shr', 'asr']) OPS[n] = () => ({ srcs: rep(2, isrc), mods: {} });
 for (const n of ['iadd', 'isub', 'imul']) OPS[n] = () => ({ srcs: rep(2, isrc), mods: { shift: rnd(5) } });
 for (const n of ['imadd', 'imsub']) OPS[n] = () => ({ srcs: rep(3, isrc), mods: { shift: rnd(5) } });

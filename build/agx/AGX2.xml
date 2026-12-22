@@ -1624,9 +1624,12 @@
 
   <ins name="imgwblk" length="6/10" label="Image write block">
     <exact bit="0:7">10110001</exact>
-    <zero bit="68:77"/>
+    <zero bit="69:77"/>
     <!-- Unknown bits -->
-    <exact bit="43 46 67">111</exact>
+    <exact bit="43 46">11</exact>
+    <!-- fakedevice change (G12, r163): bits 67:68 are 1 in every end-of-tile program and 2 in a compute kernel whose source also holds the block's size;
+         upstream requires 67 set and 68 clear -->
+    <modifier name="sized" bit="68"/>
     <src kind="exreg16" bit="9:14 56:57"/>
     <src kind="heap" bit="48:52 39"/>
     <src kind="texture" bit="32:37 62:63 38:39"/>

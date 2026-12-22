@@ -149,6 +149,39 @@ function samplerFor(mem, p) {
   return { lane, group, tex, smp, surf };
 }
 
+// Tile buffer formats (r141): u8norm stores bytes (value * 255), u16norm two (value * 65535), i16 / f16 store the register's raw 16-bit halves
+// (backboardd's shaders keep f16 colours there and its end-of-tile program writes them with imgwblk format i16), i32 raw 32-bit.
+const TFMT = { u8norm: 1, u16norm: 2, i16: 2, f16: 2, i32: 4, i8: 1 };
+// st_tile / ld_tile for one lane. tb: the tile's memory, T pixels wide, TB bytes a pixel; row: the lanes' pixel row, unless the instruction brings its own position
+const tileAccess = (tb, T, TB) => row => (G, l, I) => {
+  const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format, esz = TFMT[fmt];
+  if (!esz) throw new Error('tile format ' + fmt + ' not modelled');
+  let px = l, py = row;
+  if (I.mods.explicit_coords) { const cs = I.srcs[1]; const c = Number(G.read(l, { kind: cs.kind, value: cs.value, size32: 1 }, 32)); px = c & 0xffff; py = c >>> 16; }
+  const comps = typeof I.mods.mask === 'string' && I.mods.mask !== 'none' ? I.mods.mask.length : 4;
+  const base = (py * T + px) * TB + (I.imms.offset || 0);
+  for (let k = 0; k < comps; k++) {
+    const reg = { kind: 'reg', value: r.value + k * (r.size32 ? 2 : 1), size32: r.size32 }, o = base + k * esz;
+    if (fmt === 'u8norm') {
+      if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))); tb[o] = Math.round(Math.min(1, Math.max(0, f)) * 255); }
+      else G.writeF(l, reg, tb[o] / 255);
+    } else if (fmt === 'u16norm') {                       // value * 65535, as u8norm with 255
+      if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))), v = Math.round(Math.min(1, Math.max(0, f)) * 65535); tb[o] = v; tb[o + 1] = v >> 8; }
+      else G.writeF(l, reg, (tb[o] | tb[o + 1] << 8) / 65535);
+    } else if (st) { let v = Number(G.read(l, reg, 8 * esz)); for (let b = 0; b < esz; b++) { tb[o + b] = v & 0xff; v = Math.floor(v / 256); } }
+    else { let v = 0; for (let b = esz - 1; b >= 0; b--) v = v * 256 + tb[o + b]; G.write(l, reg, BigInt(v)); }
+  }
+};
+// one pixel of tile memory (tb at s0) into an image, as imgwblk does: the image's descriptor says what a pixel looks like in memory
+function storeTexel(S, fmt, tb, s0, x, y) {
+  const h = k => tb[s0 + 2 * k] | tb[s0 + 2 * k + 1] << 8;
+  if (fmt === 'i16' || fmt === 'f16') S.write(x, y, [0, 1, 2, 3].map(k => halfToF(h(k))));                    // the tile holds f16 colours
+  else if (fmt === 'u16norm') S.write(x, y, [0, 1, 2, 3].map(k => h(k) / 65535));                             // r162
+  else if (fmt === 'u8norm') S.write(x, y, [tb[s0] / 255, tb[s0 + 1] / 255, tb[s0 + 2] / 255, tb[s0 + 3] / 255]);
+  else if (fmt === 'i32' && S.fmt.bits === 32) { const v = [0, 1, 2, 3].map(k => (h(2 * k) | h(2 * k + 1) << 16) >>> 0); if (S.fmt.uint) S.writeUint(x, y, v); else S.write(x, y, v.map(bitsToF)); }
+  else throw new Error('imgwblk format ' + fmt + ' to a ' + S.key + ' image not modelled');
+}
+
 // prims: triangles from build/agx_ta.js runVertexJob (same tiler buffer); each is shaded with its own fragment pipeline
 // after the background program and before the end-of-tile program, in submission order, per tile (as a tile-based GPU).
 function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', tileSize, log = () => {}, prims = [], tileCache = null }) {
@@ -223,10 +256,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   stats.reused = 0;
   stats.fragGroups = 0; stats.fragPixels = 0;
   const TB = 128;                                           // tile buffer bytes per pixel (st_tile offsets are in bytes)
-  // Tile buffer formats (r141): u8norm stores bytes (value * 255), u16norm two (value * 65535), i16 / f16 store the register's raw 16-bit halves
-  // (backboardd's shaders keep f16 colours there and its end-of-tile program writes them with imgwblk format i16), i32 raw 32-bit.
-  const TFMT = { u8norm: 1, u16norm: 2, i16: 2, f16: 2, i32: 4, i8: 1 };
-  const tb = new Uint8Array(T * T * TB), tb16 = new Uint16Array(tb.buffer);
+  const tb = new Uint8Array(T * T * TB), tb16 = new Uint16Array(tb.buffer), tileHook = tileAccess(tb, T, TB);
   // st_tile / ld_tile and iter for a whole group (one tile row); the per-lane versions below are the reference
   const tileGroup = row => (G, I) => {
     const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format, off = I.imms.offset || 0, em = G.execMask;
@@ -263,25 +293,6 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     }
     const before = STATS.map(k => stats[k]); let stored = 0; touched = false;
     tb.fill(0);
-    const tileHook = row => (G, l, I) => {
-      const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format, esz = TFMT[fmt];
-      if (!esz) throw new Error('tile format ' + fmt + ' not modelled');
-      let px = l, py = row;
-      if (I.mods.explicit_coords) { const cs = I.srcs[1]; const c = Number(G.read(l, { kind: cs.kind, value: cs.value, size32: 1 }, 32)); px = c & 0xffff; py = c >>> 16; }
-      const comps = typeof I.mods.mask === 'string' && I.mods.mask !== 'none' ? I.mods.mask.length : 4;
-      const base = (py * T + px) * TB + (I.imms.offset || 0);
-      for (let k = 0; k < comps; k++) {
-        const reg = { kind: 'reg', value: r.value + k * (r.size32 ? 2 : 1), size32: r.size32 }, o = base + k * esz;
-        if (fmt === 'u8norm') {
-          if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))); tb[o] = Math.round(Math.min(1, Math.max(0, f)) * 255); }
-          else G.writeF(l, reg, tb[o] / 255);
-        } else if (fmt === 'u16norm') {                       // value * 65535, as u8norm with 255
-          if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))), v = Math.round(Math.min(1, Math.max(0, f)) * 65535); tb[o] = v; tb[o + 1] = v >> 8; }
-          else G.writeF(l, reg, (tb[o] | tb[o + 1] << 8) / 65535);
-        } else if (st) { let v = Number(G.read(l, reg, 8 * esz)); for (let b = 0; b < esz; b++) { tb[o + b] = v & 0xff; v = Math.floor(v / 256); } }
-        else { let v = 0; for (let b = esz - 1; b >= 0; b--) v = v * 256 + tb[o + b]; G.write(l, reg, BigInt(v)); }
-      }
-    };
     for (let row = 0; row < T; row++) {
       const py = ty * T + row; if (py >= height) break;
       const lanes = Math.min(T, width - tx * T), mask = lanes >= 32 ? 0xffffffff : (1 << lanes) - 1;
@@ -321,19 +332,9 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
         for (let row = 0; row < T; row++) for (let i = 0; i < T; i++) {
           const x = tx * T + i, y = ty * T + row; if (x >= t.width || y >= t.height) continue;
           const s0 = (row * T + i) * TB + off;
-          if (fmt === 'i16' || fmt === 'f16') {               // tile holds f16 colours; the PBE converts to the target format
-            if (!S) throw new Error('imgwblk format ' + fmt + ' to an undecoded render target');
-            const c = [0, 1, 2, 3].map(k => halfToF(tb[s0 + 2 * k] | tb[s0 + 2 * k + 1] << 8));
-            S.write(x, y, c); stats.pixels++; continue;
-          }
-          if (fmt === 'u16norm') {                            // 16-bit normalized tile data (r162): the target's descriptor decides, as below
-            if (!S) throw new Error('imgwblk format ' + fmt + ' to an undecoded render target');
-            S.write(x, y, [0, 1, 2, 3].map(k => (tb[s0 + 2 * k] | tb[s0 + 2 * k + 1] << 8) / 65535)); stats.pixels++; continue;
-          }
-          if (fmt !== 'u8norm') throw new Error('imgwblk format ' + fmt + ' not modelled');
-          // 8-bit tile data (r160): the target's descriptor says what a pixel looks like in memory, as for the 16-bit formats. Until r160 this always stored
-          // four BGRA bytes, which ran past the end of SpringBoard's one-channel 396x396 images. A target that is not decoded keeps the old way.
-          if (S) { S.write(x, y, [tb[s0] / 255, tb[s0 + 1] / 255, tb[s0 + 2] / 255, tb[s0 + 3] / 255]); stats.pixels++; continue; }
+          // r160: until then 8-bit tile data always stored four BGRA bytes, which ran past the end of SpringBoard's one-channel 396x396 images. A target that is not decoded keeps the old way.
+          if (S) { storeTexel(S, fmt, tb, s0, x, y); stats.pixels++; continue; }
+          if (fmt !== 'u8norm') throw new Error('imgwblk format ' + fmt + ' to an undecoded render target');
           const px = Uint8Array.of(tb[s0], tb[s0 + 1], tb[s0 + 2], tb[s0 + 3]);
           const out = rtFormat === 'bgra8' ? Uint8Array.of(px[2], px[1], px[0], px[3]) : px;
           const o = layout === 'linear' ? (y * t.width + x) * 4 : (Math.floor(y / 64) * Math.ceil(t.width / 64) + Math.floor(x / 64)) * 64 * 64 * 4 + morton(x % 64, y % 64) * 4;
@@ -348,4 +349,4 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   return { width, height, tile: T, bg, eot, textures, surfaces, stats };
 }
 
-module.exports = { runFragmentJob, parsePipeline, loadUniforms, samplerFor, parseTexture, morton, Hash };
+module.exports = { runFragmentJob, parsePipeline, loadUniforms, samplerFor, parseTexture, morton, Hash, tileAccess, storeTexel };

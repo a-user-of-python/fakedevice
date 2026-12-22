@@ -2469,3 +2469,14 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   The 98x12 image fits in one tile of 128x16, so there is only one order it can have (Mesa's layout.c); images of several tiles are still refused. Wrap 3 is Mesa's "clamp to border", with the colour in sampler
   bits 55..56 and the image's swizzle applied, which gives Metal's clampToZero.
 - Test: tools/agx_cs_test.cjs.
+## r163 (2026-12-22): the GPU work of the home screen icons: sine, ASTC, tile memory in kernels
+
+- A scout boot (old saves, CommCenter's answers skipped, only for looking ahead) got SpringBoard past its status bar: it then builds the home screen (SBHIconManager _precacheDataForRootIcons) and draws icons with CoreImage.
+- `sinr` / `sinc`: applegpu's sin_pt_1 / sin_pt_2, same opcodes; used by the Lanczos kernels that scale icons. The three jobs that scale the Clock's dial from 182 to 120 pixels, run offline, give the dial.
+- A linear PBE's row length has 17 bits; the bit above is a flag (the same image as a texture says 768 bytes a row).
+- ASTC 4x4 (channels 0x30, G13's 0x60 / 2), LDR profile, in build/astc.js, from the Khronos specification. SpringBoard's 2048x2048 wallpaper atlas decodes without an invalid block, and 4,071 random valid blocks are equal to
+  texture2ddecoder's result (all partition counts, one and two planes). In its 16 KB tiles the lowest address bit is y, not x as in Mesa's G13 layout: read from the picture itself, by testing for every address bit whether the
+  picture continues to the right or downwards. Open: whether A13 orders its other tiled formats this way too. So far the GPU both wrote and read those here.
+- Kernels can use tile memory: st_tile with a position, then one `imgwblk` with a position and a size. That form has bits 67:68 = 2, where every end-of-tile program has 1 (changed in agx/AGX2.xml).
+- R32F and RG16 unorm images; tiled images without compression of any size, in Mesa's layout.
+- Tests: tools/agx_cs_test.cjs, tools/agx_jit_test.cjs.

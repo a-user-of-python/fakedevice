@@ -32,7 +32,31 @@ ok('images of the first boot at 2.49e11: RG16F, R16 unorm, a 98x12 tiled one, in
   const A = at(0x24472n, 0x150009000n, 0n, 'pbe'); assert.deepEqual([A.key, A.w, A.h, A.fmt.bpp], ['11:4', 1, 1, 4]); A.addr = 0xa0000n; A.write(0, 0, [1, -2, 7, 7]); assert.deepEqual([...ram.subarray(0xa0000, 0xa0005)], [0x00, 0x3c, 0x00, 0xc0, 0]);
   const B = at(0x132n, 0x150007000n, 0n, 'pbe'); assert.equal(B.key, '4:0'); B.addr = 0xa0100n; B.write(0, 0, [1, 0, 0, 0]); assert.deepEqual([...ram.subarray(0xa0100, 0xa0103)], [255, 255, 0]); assert.equal(B.read(0, 0)[0], 1);
   const C = at(0x16030804132n, 0x15005e000n, 0n, 'pbe'); assert.deepEqual([C.key, C.w, C.h, C.tw, C.th], ['4:4', 98, 12, 128, 16]); const seen = new Set(); for (let y = 0; y < 12; y++) for (let x = 0; x < 98; x++) seen.add(C.offset(x, y)); assert.equal(seen.size, 98 * 12); assert.ok(Math.max(...seen) < 128 * 16 * 2);
-  const D = at(0x2702n | 0xe4n << 15n, 0n, 0n, 'pbe'); Object.assign(D, { w: 2, h: 1, stride: 32, layout: 0, addr: 0xa0200n }); D.writeUint(1, 0, [5, 6, 7, 0xffffffff]); assert.deepEqual(D.sampleUint(0n, 0.9, 0.5), [5, 6, 7, 0xffffffff]); assert.throws(() => D.sampleUint(1n << 23n, 0, 0), /filtered/);
+  const D = at(0x2702n | 0xe4n << 15n, 0n, 0n, 'pbe'); Object.assign(D, { w: 2, h: 1, stride: 32, layout: 0, addr: 0xa0200n }); D.writeUint(1, 0, [5, 6, 7, 0xffffffff]); assert.deepEqual(D.sampleUint(0n, 0.9, 0.5), [5, 6, 7, 0xffffffff]); const E = at(0x16a05ae30502n, 0x2002f00150053000n, 0n, 'pbe'); assert.deepEqual([E.w, E.h, E.stride], [182, 182, 768], 'the bit above the row length is a flag');
+  assert.throws(() => D.sampleUint(1n << 23n, 0, 0), /filtered/);
+});
+ok('tile memory in a kernel: stores with a position, one sized block store (r163)', () => {
+  // each thread: r5 (32 bits) -> tile memory at its position (r3l, r3h); then thread 0 copies a block of the size in r1h, r2l to the image at (r5, r6)
+  const I = require('../build/agx_isa.js'), st = I.decode(Buffer.from('091506021c0480000000000000000000', 'hex'), 0), blk = I.decode(Buffer.from('b1848a80014a00001100000000000000', 'hex'), 0);
+  assert.deepEqual([st.name, st.mods.format, st.mods.explicit_coords, blk.name, blk.mods.format, blk.mods.sized, blk.mods.explicit_coords, blk.srcs[2].value], ['st_tile', 'i32', 1, 'imgwblk', 'i32', 1, 1, 1]);
+  assert.equal(I.decode(Buffer.from('b1840080014a00000a00000000000000', 'hex'), 0).mods.sized, 0, 'end-of-tile programs keep the other mark');
+  const { tileAccess, storeTexel } = require('../build/agx_job.js'), tb = new Uint8Array(32 * 32 * 128), g = { read: (l, o) => o.value === 10 ? 0xabcd0000n + BigInt(l) : BigInt(l % 4 | Math.floor(l / 4) << 16) };
+  const t = tileAccess(tb, 32, 128)(0); for (let l = 0; l < 16; l++) t(g, l, Object.assign({}, st, { imms: { offset: 0 } }));
+  const S = at(0x2402n | 1n << 23n | 0n, 0n, 0n, 'pbe'); Object.assign(S, { w: 4, h: 4, stride: 16, layout: 0, addr: 0xa0400n, swz: [0, 1, 1, 1], tw: 4, th: 4 }); assert.equal(S.key, '10:2');
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) storeTexel(S, 'i32', tb, (y * 32 + x) * 128, x, y);
+  assert.deepEqual([5, 15].map(i => S.readUint(i % 4, i >> 2)[0]), [0xabcd0005, 0xabcd000f]);
+  const F = at(0x4402n, 0n, 0n, 'pbe'); Object.assign(F, { w: 2, h: 1, stride: 16, layout: 0, addr: 0xa0500n }); assert.equal(F.key, '10:4'); F.write(1, 0, [0.1, 0, 0, 0]); assert.equal(F.read(1, 0)[0], Math.fround(0.1));
+});
+ok('ASTC 4x4: void extent, a two-colour block, reserved modes; y is the lowest bit of the tile order (r163)', () => {
+  const { decodeBlock, partition } = require('../build/astc.js'), H = h => Uint8Array.from(Buffer.from(h, 'hex'));
+  assert.deepEqual([...decodeBlock(H('fcfdffffffffffffffff00000080ffff'), 0, 4, 4).subarray(0, 4)].map(v => +v.toFixed(3)), [1, 0, 0.5, 1]);
+  assert.deepEqual([...decodeBlock(new Uint8Array(16), 0, 4, 4).subarray(0, 4)], [1, 0, 1, 1], 'reserved: magenta');
+  // block mode 0x53 (4x4 grid, 2 bits a weight), one partition, mode 8 (RGB): v = 10 200 20 210 30 220 (8 bits each); weights 0 1 2 3 in every row
+  const b = new Uint8Array(16), put = (p, n, v) => { for (let i = 0; i < n; i++) b[p + i >> 3] |= (v >> i & 1) << (p + i & 7); };
+  put(0, 11, 0x42); put(13, 4, 8); [10, 200, 20, 210, 30, 220].forEach((v, i) => put(17 + 8 * i, 8, v)); for (let i = 0; i < 16; i++) for (let k = 0; k < 2; k++) if (i % 4 >> k & 1) b[127 - (2 * i + k) >> 3] |= 1 << (127 - (2 * i + k) & 7);
+  const p = decodeBlock(b, 0, 4, 4), px = i => [...p.subarray(4 * i, 4 * i + 4)].map(v => Math.round(v * 255)); assert.deepEqual([px(0), px(3), px(15)], [[10, 20, 30, 255], [200, 210, 220, 255], [200, 210, 220, 255]]); assert.deepEqual(px(1), [72, 82, 92, 255]);
+  assert.equal(partition(5, 0, 0, 1, true), 0);
+  const S = at(0xffe3ffb440c12n, 0x400000054003a000n, 0n, 'tex'); assert.deepEqual([S.key, S.w, S.h, S.tw, S.th, S.tilesX], ['30:0', 2048, 2048, 32, 32, 16]); assert.deepEqual([[0, 1], [1, 0], [0, 2], [32, 0], [0, 32]].map(([x, y]) => S.blockOffset(x, y) / 16), [1, 2, 4, 1024, 16384]);
 });
 ok('scratch: u8norm x4 stored, read back as one i32, separate per lane', () => {   // two instructions of the kind the kernel uses, then the G12 stop word
   const code = Uint8Array.from('4512001500c0f000' .match(/../g).concat('0549001500c01200'.match(/../g), ['08', '01']), h => parseInt(h, 16)), g = new SimdGroup({ code, mem, lanesActive: 3 });

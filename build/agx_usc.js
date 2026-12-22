@@ -34,6 +34,7 @@ const SCRATCH = 4096;                            // bytes of scratch memory per 
 const REGPOOL = [];                              // register files of finished groups, reused (release())
 const DECODED = new WeakMap();                   // code buffer -> pc -> decoded instruction (programs are immutable while a job runs)
 const jit = makeJit({ HALF, fToHalf, minifloat });
+const sinFold = a => a < 1 ? a : a < 3 ? 2 - a : a - 4;
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
   constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, lanesActive = 0xffffffff }) {
@@ -161,6 +162,8 @@ class SimdGroup {
       case 'rint': fun(x => { const r = Math.round(x); return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : r; }); return;
       case 'rcp': fun(x => 1 / x); return; case 'rsqrt': fun(x => 1 / Math.sqrt(x)); return;
       case 'log2': fun(Math.log2); return; case 'exp2': fun(x => 2 ** x); return;
+      // sine in two steps (r163; applegpu's sin_pt_1 and sin_pt_2, same opcodes): sinr folds an angle in quarter turns, 0 to 4, into -1..1; sinc gives sin(pi/2 * r) / r. Their product is the sine
+      case 'sinr': fun(sinFold); return; case 'sinc': fun(r => r === 0 ? Math.PI / 2 : Math.sin(r * Math.PI / 2) / r); return;
       case 'and': ibin((a, b) => a & b); return; case 'or': ibin((a, b) => a | b); return; case 'xor': ibin((a, b) => a ^ b); return;
       case 'nor': ibin((a, b) => ~(a | b)); return; case 'xnor': ibin((a, b) => ~(a ^ b)); return; case 'nand': ibin((a, b) => ~(a & b)); return;
       case 'andn1': ibin((a, b) => ~a & b); return; case 'andn2': ibin((a, b) => a & ~b); return;

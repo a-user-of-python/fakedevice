@@ -5,6 +5,7 @@
 // nearest or linear filtering, clamp/repeat wrap. Unverified on G12: tile size for images smaller than one tile
 // (approximated by the power-of-two size), sRGB decode, compression (rejected).
 const unpack = (...a) => require('./agx_genxml.js').unpack(...a);   // lazy: the page has no cmdbuf.xml; G12Surface does not need it
+const { decodeBlock } = require('./astc.js');
 const MAXTILE = { 1: [128, 128], 2: [128, 64], 4: [64, 64], 8: [64, 32], 16: [32, 32] };
 const BPP = { R8: 1, R8G8: 2, R16: 2, R5G6B5: 2, R8G8B8A8: 4, R10G10B10A2: 4, R32: 4, R16G16: 4 };
 const SPREAD = new Uint16Array(256); for (let i = 0; i < 256; i++) for (let b = 0; b < 8; b++) SPREAD[i] |= ((i >> b) & 1) << (2 * b);
@@ -83,14 +84,19 @@ const FORMATS = {
   // R16 unorm and RG16F (r162; G13 R16 = 9 / 2, R16G16 = 0x23 / 2): 1x1 images of the first boot's CoreImage work. The RG16F one is stored from two raw 16-bit tile values, the R16 one from u16norm.
   '4:0': { bpp: 2, order: [0], dec: v => v / 65535, enc: f => Math.max(0, Math.min(65535, Math.round(f * 65535))), bits: 16 },
   '11:4': { bpp: 4, order: [0, 1], dec: v => halfToFloat(v), enc: f => floatToHalf(f), bits: 16 },
+  '11:0': { bpp: 4, order: [0, 1], dec: v => v / 65535, enc: f => Math.max(0, Math.min(65535, Math.round(f * 65535))), bits: 16 },         // RG16 unorm (r163)
+  // ASTC 4x4 (r163; G13 0x60 / 2): 16-byte blocks of 4x4 texels, decoded by build/astc.js; read only. Seen: the 2048x2048 wallpaper picture SpringBoard scales down.
+  '30:0': { bpp: 16, block: 4, order: [0, 1, 2, 3] },
+  '10:4': { bpp: 4, order: [0], dec: v => bitsToFloat(v), enc: f => floatToBits(f), bits: 32 },                                            // R32F (r163; G13 0x21 / 2, Float)
   '5:0': { bpp: 2, order: [0, 1], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                  // R8G8 unorm
 };
 // The integer in channel k of the pixel at b[o], and the reverse (b's pixel bytes start at zero for packed formats).
-const chan = (F, b, o, k) => F.bits === 16 ? b[o + 2 * k] | b[o + 2 * k + 1] << 8 : F.bits === 8 ? b[o + k] : ((b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> (10 * k)) & (k === 3 ? 3 : 1023);
+const chan = (F, b, o, k) => F.bits === 32 ? (b[o + 4 * k] | b[o + 4 * k + 1] << 8 | b[o + 4 * k + 2] << 16 | b[o + 4 * k + 3] << 24) >>> 0 : F.bits === 16 ? b[o + 2 * k] | b[o + 2 * k + 1] << 8 : F.bits === 8 ? b[o + k] : ((b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> (10 * k)) & (k === 3 ? 3 : 1023);
 const putChan = (F, b, o, k, v) => {
-  if (F.bits === 16) { b[o + 2 * k] = v; b[o + 2 * k + 1] = v >> 8; } else if (F.bits === 8) b[o + k] = v;
+  if (F.bits === 32) for (let i = 0; i < 4; i++) b[o + 4 * k + i] = v >>> (8 * i); else if (F.bits === 16) { b[o + 2 * k] = v; b[o + 2 * k + 1] = v >> 8; } else if (F.bits === 8) b[o + k] = v;
   else { const x = ((k ? b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24 : 0) | v << (10 * k)) >>> 0; b[o] = x; b[o + 1] = x >>> 8; b[o + 2] = x >>> 16; b[o + 3] = x >>> 24; }
 };
+const F1 = new Float32Array(1), U1 = new Uint32Array(F1.buffer), bitsToFloat = v => { U1[0] = v; return F1[0]; }, floatToBits = f => { F1[0] = f; return U1[0]; };
 function halfToFloat(h) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023; if (e === 0) return s * m * 2 ** -24; if (e === 31) return m ? NaN : s * Infinity; return s * (1 + m / 1024) * 2 ** (e - 15); }
 function floatToHalf(f) { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, f); const x = b.getUint32(0), s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 255) - 112, m = x & 0x7fffff; if (e <= 0) return s; if (e >= 31) return s | 0x7c00; return s | (e << 10) | (m >> 13); }
 const DEC = new Map(), ENC = new Map();              // per format: every container value decoded, every half value encoded
@@ -121,17 +127,17 @@ class G12Surface {
     if (kind === 'tex' && this.key === '21:0' && this.layout === 0) { this.twoPlanes(w1, w2); return; }
     this.fmt = FORMATS[this.key];
     if (!this.fmt) throw new Error(`${kind} format channels 0x${this.channels.toString(16)} type ${this.type} not modelled (descriptor 0x${va.toString(16)}: ${w0.toString(16)} ${w1.toString(16)} ${w2.toString(16)})`);
+    if (this.fmt.block) { this.blocks4(w1); return; }
     // Bit 5 set (r157: values 2 and 3 of this field): seen on images that shaders write and that have no compression data (second address 0), linear with a row length or tiled. Bit 4 alone
-    // says tiled. Up to 32x32 a tiled one is a single tile; those of several tiles wait for a case that shows whether their tiles are those of the compressed ones.
-    // A larger one that fits in one of Mesa's 16 KB tiles (r162: 98x12, two bytes a pixel, so 128x16) has only one possible order, too.
-    const one = MAXTILE[this.fmt.bpp]; if (this.layout === 3 && (this.w > 32 || this.h > 32) && (this.fmt.bpp === 8 || this.w > one[0] || this.h > one[1])) throw new Error('tiled uncompressed ' + this.w + 'x' + this.h + ' image not modelled (' + [w0, w1, w2].map(x => x.toString(16)).join(' ') + ')');
+    // says tiled. Tiled ones without compression get Mesa's tiles (layout.c); all seen so far were written and read by the GPU only.
+    const plain = this.layout === 3;
     this.layout &= 1;
     // tiles: Mesa's 16 KB tiles, except 8 bytes/pixel: 32x32 (backboardd's 900x1792 BGRA10_XR target is allocated 928x1792x8
     // bytes with its metadata right after, which 64x32 tiles would overrun)
-    const bpp = this.fmt.bpp, [tw, th] = bpp === 8 ? [32, 32] : MAXTILE[bpp] || [32, 32];
+    const bpp = this.fmt.bpp, [tw, th] = bpp === 8 && !plain ? [32, 32] : MAXTILE[bpp] || [32, 32];
     this.tw = Math.min(tw, pot(this.w)); this.th = Math.min(th, pot(this.h)); this.tilesX = Math.ceil(this.w / this.tw);
-    // linear: the row length, (bytes - 16) >> 4, at word 1 bits 46..63 of a texture and 44..61 of a PBE (r152: both descriptors of one launch image say 3328 for 828 x 4)
-    this.stride = this.layout === 0 ? (Number((w1 >> (kind === 'tex' ? 46n : 44n)) & 0x3ffffn) << 4) + 16 : 0;
+    // linear: the row length, (bytes - 16) >> 4, at word 1 bits 46..62 of a texture and 44..60 of a PBE; the next bit is a flag (r163: set on a 182-pixel wide PBE whose texture says 768 bytes a row) (r152: both descriptors of one launch image say 3328 for 828 x 4)
+    this.stride = this.layout === 0 ? (Number((w1 >> (kind === 'tex' ? 46n : 44n)) & 0x1ffffn) << 4) + 16 : 0;
   }
   // Two-plane 4:2:0 video (r157, channels 0x21): Y at the first address, CbCr at half size at the second (word 2: address >> 4 in bits 0..35, row bytes / 16 - 1 from bit 36). The
   // sampler gives [Y, Cb, Cr, 1] and the swizzle orders them. Read from a 512x512 HEIC tile: 512 bytes a row in both planes, CbCr starting right behind Y's 512 rows.
@@ -146,6 +152,24 @@ class G12Surface {
     this.sampler = sw => { if (wrapMode(BigInt(sw) >> 29n) === 3 || wrapMode(BigInt(sw) >> 32n) === 3) throw new Error('border colour of a two-plane image not modelled'); const pix = !!((BigInt(sw) >> 38n) & 1n), fy = this.luma.sampler(sw), fc = this.chroma.sampler(sw), a = [0, 0, 0, 0], b = [0, 0, 0, 0];
       return (u, v, out) => { fy(u, v, a); if (pix) fc(u / 2, v / 2, b); else fc(u, v, b); order(a, b, out); }; };
     this.sample = (sw, u, v) => { const out = [0, 0, 0, 0]; this.sampler(sw)(u, v, out); return out; };
+  }
+  // Block-compressed images: tiles of 16 KB (32x32 blocks), row by row. Inside a tile the lowest address bit is y, not x as in Mesa's G13 layout and as in the formats above: read from the
+  // wallpaper itself, where only this order makes the picture continue across every block edge (tools/agx_cs_test.cjs has the check's idea). Whether A13 orders the other tiled formats
+  // this way too is not known: so far the GPU both wrote and read them here, which cannot show it.
+  blocks4(w1) {
+    const n = this.fmt.block, bw = Math.ceil(this.w / n), bh = Math.ceil(this.h / n); this.layout &= 1;
+    this.stride = this.layout === 0 ? (Number((w1 >> 46n) & 0x1ffffn) << 4) + 16 : 0; this.tw = Math.min(32, pot(bw)); this.th = Math.min(32, pot(bh)); this.tilesX = Math.ceil(bw / this.tw);
+    if (this.kind !== 'tex') throw new Error('a compressed image as a target');
+    const cache = new Map(), swz = this.swz;
+    const block = (x, y) => { const k = y * 65536 + x; let p = cache.get(k); if (!p) cache.set(k, p = decodeBlock(this.mem.bytes(this.addr + BigInt(this.blockOffset(x, y)), 16), 0, n, n)); return p; };
+    this.read = (x, y) => { const p = block(Math.floor(x / n), Math.floor(y / n)), o = ((y % n) * n + x % n) * 4; return swz.map(z => z < 4 ? p[o + z] : z === 4 ? 1 : 0); };
+    this.texels = (bx, by) => { const key = by * 1024 + bx, B = this.blocks || (this.blocks = new Map()); let t = B.get(key); if (t) return t; t = new Float64Array(4096);
+      for (let y = 0; y < 32 && by * 32 + y < this.h; y++) for (let x = 0; x < 32 && bx * 32 + x < this.w; x++) { const c = this.read(bx * 32 + x, by * 32 + y); for (let k = 0; k < 4; k++) t[(y * 32 + x) * 4 + k] = c[k]; }
+      B.set(key, t); return t; };
+  }
+  blockOffset(x, y) {
+    if (this.layout === 0) return y * this.stride + x * 16;
+    return ((Math.floor(y / this.th) * this.tilesX + Math.floor(x / this.tw)) * this.tw * this.th + tileIndex(y % this.th, x % this.tw, this.th, this.tw)) * 16;
   }
   offset(x, y) {
     const bpp = this.fmt.bpp;
@@ -164,14 +188,14 @@ class G12Surface {
   texels(bx, by) {
     const key = by * 1024 + bx, B = this.blocks || (this.blocks = new Map()); let t = B.get(key); if (t) return t;
     const F = this.fmt, bpp = F.bpp, n = F.order.length, x0 = bx * 32, y0 = by * 32, nx = Math.min(32, this.w - x0), ny = Math.min(32, this.h - y0);
-    t = new Float64Array(4096); const ch = [0, 0, 0, 1], dec = decTable(this.key, F);
+    t = new Float64Array(4096); const ch = [0, 0, 0, 1], dec = F.bits === 32 ? null : decTable(this.key, F);
     let buf, at;
     if (this.layout === 0) { const base = this.offset(x0, y0); buf = this.mem.bytes(this.addr + BigInt(base), (ny - 1) * this.stride + nx * bpp); at = (x, y) => y * this.stride + x * bpp; }
     else if (this.tw >= 32 && this.th >= 32) { buf = this.mem.bytes(this.addr + BigInt(this.offset(x0, y0)), 1024 * bpp); at = (x, y) => morton(x, y) * bpp; }   // a 32x32 block is contiguous in Morton order
     else { const base = this.offset(0, 0); buf = this.mem.bytes(this.addr + BigInt(base), this.tilesX * this.tw * Math.ceil(this.h / this.th) * this.th * bpp); at = (x, y) => this.offset(x0 + x, y0 + y); }
     for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
       const o = at(x, y), d = (y * 32 + x) * 4;
-      for (let k = 0; k < n; k++) ch[k] = F.bits === 10 ? (k === 3 ? F.dec(chan(F, buf, o, 3), 3) : dec[chan(F, buf, o, k)]) : dec[F.bits === 16 ? buf[o + 2 * k] | buf[o + 2 * k + 1] << 8 : buf[o + k]];
+      for (let k = 0; k < n; k++) ch[k] = !dec ? F.dec(chan(F, buf, o, k), k) : F.bits === 10 ? (k === 3 ? F.dec(chan(F, buf, o, 3), 3) : dec[chan(F, buf, o, k)]) : dec[F.bits === 16 ? buf[o + 2 * k] | buf[o + 2 * k + 1] << 8 : buf[o + k]];
       for (let c = 0; c < 4; c++) { const z = this.swz[c]; t[d + c] = z < 4 ? ch[z] : z === 4 ? 1 : 0; }
     }
     B.set(key, t); return t;
@@ -199,7 +223,7 @@ class G12Surface {
   }
   // write a 32x32 block of half-float rgba colours (tile16[at + stride * (y * 32 + x) + c]); false if this surface has no contiguous 32x32 blocks
   writeHalfBlock(bx, by, tile16, at, stride) {
-    const linear = this.layout === 0; if (!linear && (this.tw < 32 || this.th < 32)) return false;
+    const linear = this.layout === 0; if (this.fmt.bits === 32) return false; if (!linear && (this.tw < 32 || this.th < 32)) return false;
     const F = this.fmt, bpp = F.bpp, n = F.order.length, x0 = bx * 32, y0 = by * 32, nx = Math.min(32, this.w - x0), ny = Math.min(32, this.h - y0); if (nx <= 0 || ny <= 0) return true;
     const va = this.addr + BigInt(this.offset(x0, y0)), buf = linear || (nx === 32 && ny === 32) ? new Uint8Array(1024 * bpp) : this.mem.bytes(va, 1024 * bpp), enc = encTable(this.key, F), zero = F.enc(0, 0);
     const from = [-1, -1, -1, -1]; this.swz.forEach((z, c) => { if (z < 4 && from[z] < 0) from[z] = c; });   // a surface without alpha names channel 0 for it: the first colour that names a channel is the one stored

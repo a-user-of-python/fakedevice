@@ -14,6 +14,7 @@ const ICOND = { ieq: 'a===b', seq: 'a===b', ine: 'a!==b', nseq: 'a!==b', ult: 'a
   slt: '(a|0)<(b|0)', sgt: '(a|0)>(b|0)', sgte: '(a|0)>=(b|0)', slte: '(a|0)<=(b|0)' };
 const IBIN = { and: 'a&b', or: 'a|b', xor: 'a^b', nor: '~(a|b)', xnor: '~(a^b)', nand: '~(a&b)', andn1: '~a&b', andn2: 'a&~b', orn1: '~a|b', orn2: 'a|~b', zero: '0', one: '-1' };
 const FUN1 = { floor: 'Math.floor(a)', ceil: 'Math.ceil(a)', trunc: 'Math.trunc(a)', rcp: '1/a', rsqrt: '1/Math.sqrt(a)', log2: 'Math.log2(a)', exp2: '2**a',
+  sinr: '(a<1?a:a<3?2-a:a-4)', sinc: '(a===0?Math.PI/2:Math.sin(a*Math.PI/2)/a)',
   rint: '(Math.abs(a%1)===0.5?2*Math.round(a/2):Math.round(a))' };
 
 function makeJit({ HALF, fToHalf, minifloat }) {
