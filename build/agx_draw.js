@@ -13,6 +13,7 @@
 // "GPU drawing" (opts.gpuDraw), or GFX_DRAW=1/0 in Node.
 const { runFragmentJob } = require('./agx_job.js');
 const { runVertexJob } = require('./agx_ta.js');
+const { runComputeJob } = require('./agx_cs.js');
 const OA = 0x0000ffffffffc000n, PAGE = 0x4000n;
 const S_ADDR = 0xffffff80000b2660n, CTX_TABLE = 0x913000000n;
 const isDram = v => v >= 0x800000000n && v < 0x1000000000n;
@@ -20,7 +21,7 @@ const isDram = v => v >= 0x800000000n && v < 0x1000000000n;
 function attachGpuDraw(m, g, opts = {}) {
   const log = opts.log || (() => {});
   const maxPixels = Number(opts.maxPixels || 1 << 22);
-  const st = { on: true, pending: new Map(), jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, triangles: 0, geometry: new Map(),
+  const st = { on: true, pending: new Map(), jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, cpJobs: 0, cpFailed: 0, triangles: 0, geometry: new Map(),
     tileCache: typeof process !== 'undefined' && process.env && process.env.GFX_TILECACHE === '0' ? null : new Map() };   // agx_job.js, "unchanged tiles"; GFX_TILECACHE=0 draws every tile
   const H = s => { st.history.push(s); if (st.history.length > 100) st.history.shift(); log(s); };
   const rdp = (p, n = 8) => { try { return BigInt(m.readPhys(p, n)); } catch (e) { return null; } };
@@ -95,9 +96,9 @@ function attachGpuDraw(m, g, opts = {}) {
       flush() { for (const [k, e] of pages) if (e.dirty) { if (m.loadBytes) m.loadBytes(k, e.buf); else for (let i = 0; i < e.buf.length; i += 4) m.writePhys(k + BigInt(i), BigInt((e.buf[i] | e.buf[i + 1] << 8 | e.buf[i + 2] << 16 | e.buf[i + 3] << 24) >>> 0), 4); e.dirty = false; } },
     };
   }
-  const ctxRoot = (i, usc) => {                                  // the record's context, checked against the shader heap
+  const ctxRoot = (i, usc) => {                                  // the record's context; an entry that is not valid: search by the shader heap
     const t0 = rdp(CTX_TABLE + BigInt(16 * i), 8), r = t0 === null ? 0n : t0 & OA;
-    if (r && isDram(r) && walk(r, usc) !== null) return { ctx: i, root: r };
+    if (r && (t0 & 1n) && isDram(r)) return { ctx: i, root: r };   // r157: a valid entry is enough; iOS frees heap pages, the first one too, while later shaders stay
     return findRoot(usc);
   };
   // A pipe ring entry names a queue, not a job: {type, u32 queue lo, hi, u32 write index, event, first entry of a new queue}. The queue's first two words point at its index block (ring size at +0x50) and at its
@@ -140,6 +141,14 @@ function attachGpuDraw(m, g, opts = {}) {
       if (r.prims.length && st.taJobs <= 40) H(`gpu draw: TA job (context ${c.ctx}) ran its vertex shaders on the emulated GPU: ${r.prims.length} triangle(s) for the 3D job (` + lines.join('; ') + ')');
     } catch (err) { st.taFailed++; if (st.taFailed <= 20 || fresh(err)) H(`gpu draw: TA job 0x${rec.toString(16)} not run: ${err.message} (` + lines.join('; ') + ')');
       for (const [k, p] of st.pending) if (k.startsWith(c.ctx + ':')) draw(p.cmdVA, true); }   // a failed TA job: its 3D job is drawn without it
+  }
+  function compute(job) {                                        // r157: a compute job (type 3); its context is one word later than in the other two records
+    st.cpJobs++; const { rec, record } = recordOf(job), lines = [];
+    try {
+      if (!record) throw new Error('no compute record'); const c = ctxRoot(u32le(record, 8), u64le(record, 0x80)); if (!c) throw new Error('no GPU context');
+      const gm = gpuMem(c.root), r = runComputeJob({ mem: gm, record, log: s => lines.push(s) }); gm.flush(); st.lastCompute = r;
+      if (st.cpJobs <= 20) H(`gpu compute (context ${c.ctx}): ` + lines.join('; '));
+    } catch (err) { st.cpFailed++; if (st.cpFailed <= 20 || fresh(err)) H(`gpu compute: job 0x${rec ? rec.toString(16) : '?'} not run: ${err.message} (` + lines.join('; ') + ')'); }
   }
   function draw(cmdVA, force) {
     if (!force) st.jobs++;
@@ -185,20 +194,21 @@ function attachGpuDraw(m, g, opts = {}) {
   // of each slot are zero). r138-r140 read them 24 apart, which only ever found the first job of each ring.
   const RING_STRIDE = BigInt(opts.ringStride || 48);
   const DEBUG_RING = typeof process !== 'undefined' && process.env && process.env.GFX_DRAW_RING === '1';
+  const JOB_TYPE = [0, 1, 3];                                      // a record's first word per pipe: vertex, 3D, compute (r157)
   const last = new Map(), lastW = new Map(), queued = new Map();
   // The firmware clears a ring entry soon after it takes it (backboardd's later frames: the entry reads all zero by the time the
   // consumed index moves), so each entry's command is captured when the AP queues it (write index +0x10), before the firmware runs.
   function capture() {
     if (!st.on || !g.running || fwRegs() === null) return;
     const S = rd(S_ADDR); if (!S) return;
-    for (const i of [0, 3, 6, 9, 1, 4, 7, 10]) {
+    for (const i of [0, 3, 6, 9, 1, 4, 7, 10, 2, 5, 8, 11]) {
       const sp = rd(S + BigInt(16 * i)), ring = rd(S + BigInt(16 * i + 8)); if (!sp || !ring) continue;
       const wptr = Number((rd(sp + 0x10n, 4) ?? 0n) & 0xffn);
       if (!lastW.has(i)) { lastW.set(i, wptr); continue; }
       for (let k = lastW.get(i), n = 0; k !== wptr && n < 256; k = (k + 1) & 0xff, n++) {
         const e = ring + BigInt(k) * RING_STRIDE, lo = rd(e + 4n, 4), hi = rd(e + 8n, 4);
         if (DEBUG_RING) H(`gpu draw: queued ring ${i} entry ${k}: ` + [0, 4, 8, 12, 16, 20].map(o => (rd(e + BigInt(o), 4) ?? 0n).toString(16)).join(' '));
-        if (lo !== null && hi !== null && (lo | hi) !== 0n) { queued.set(i + ':' + k, jobsOf((hi << 32n) | lo, Number(rd(e + 12n, 4) ?? 0n), i % 3, rd(e + 20n, 4) === 1n)); }
+        if (lo !== null && hi !== null && (lo | hi) !== 0n) { queued.set(i + ':' + k, jobsOf((hi << 32n) | lo, Number(rd(e + 12n, 4) ?? 0n), JOB_TYPE[i % 3], rd(e + 20n, 4) === 1n)); }
       }
       lastW.set(i, wptr);
     }
@@ -209,7 +219,7 @@ function attachGpuDraw(m, g, opts = {}) {
     for (const [k, p] of st.pending) if (++p.polls > WAIT_POLLS) draw(p.cmdVA, true);
     if (!st.on || !g.running || fwRegs() === null) return;
     const S = rd(S_ADDR); if (!S) return;
-    for (const i of [0, 3, 6, 9, 1, 4, 7, 10]) {                 // vertex channels first (their triangles feed the 3D jobs), then frag
+    for (const i of [0, 3, 6, 9, 1, 4, 7, 10, 2, 5, 8, 11]) {                 // vertex channels first (their triangles feed the 3D jobs), then frag
       const sp = rd(S + BigInt(16 * i)), ring = rd(S + BigInt(16 * i + 8)); if (!sp || !ring) continue;
       const rptr = Number((rd(sp, 4) ?? 0n) & 0xffn);
       if (!last.has(i)) { last.set(i, rptr); continue; }        // entries consumed before we attached are not ours to draw
@@ -218,20 +228,20 @@ function attachGpuDraw(m, g, opts = {}) {
         if (DEBUG_RING) H(`gpu draw: ring ${i} entry ${k}: ` + [0, 4, 8, 12, 16, 20].map(o => (rd(e + BigInt(o), 4) ?? 0n).toString(16)).join(' ') + ` (consumed index now ${rptr})`);
         const q = queued.get(i + ':' + k); queued.delete(i + ':' + k);
         const c0 = lo !== null && hi !== null ? (hi << 32n) | lo : 0n;
-        const jobs = q !== undefined ? q : c0 ? jobsOf(c0, Number(rd(e + 12n, 4) ?? 0n), i % 3, rd(e + 20n, 4) === 1n) : [];
-        for (const job of Array.isArray(jobs) ? jobs : [jobs]) (i % 3 === 0 ? st.vertex : st.draw)(job);
+        const jobs = q !== undefined ? q : c0 ? jobsOf(c0, Number(rd(e + 12n, 4) ?? 0n), JOB_TYPE[i % 3], rd(e + 20n, 4) === 1n) : [];
+        for (const job of Array.isArray(jobs) ? jobs : [jobs]) [st.vertex, st.draw, st.compute][i % 3](job);
       }
       last.set(i, rptr);
     }
   }
   const run0 = m.run.bind(m);
   m.run = max => { const s = run0(max); try { poll(); } catch (err) { H('gpu draw: ' + err.message); } return s; };
-  st.poll = poll; st.draw = draw; st.vertex = vertex; st.fwPa = va => { fwRegs(); return pa(va); };
+  st.poll = poll; st.draw = draw; st.vertex = vertex; st.compute = compute; st.fwPa = va => { fwRegs(); return pa(va); };
   // Snapshots: ring positions, queued commands, and triangles / 3D jobs waiting for their other half (a restored boot would otherwise lose a frame, and wait for it forever).
-  const MAPS = { last, lastW, queued, heads, pending: st.pending, geometry: st.geometry }, COUNTS = ['jobs', 'drawn', 'failed', 'skipped', 'pixels', 'taJobs', 'taFailed', 'triangles'];
+  const MAPS = { last, lastW, queued, heads, pending: st.pending, geometry: st.geometry }, COUNTS = ['jobs', 'drawn', 'failed', 'skipped', 'pixels', 'taJobs', 'taFailed', 'triangles', 'cpJobs', 'cpFailed'];
   (m.snapExtras = m.snapExtras || []).push({ name: 'gpuDraw',
     snapshot: () => ({ maps: Object.entries(MAPS).map(([k, v]) => [k, [...v]]), counts: COUNTS.map(k => st[k]) }),
-    restore: x => { for (const [k, v] of x.maps) { if (!MAPS[k]) continue; MAPS[k].clear(); for (const [a, b] of v) MAPS[k].set(a, b); } COUNTS.forEach((k, i) => { st[k] = x.counts[i]; }); } });
+    restore: x => { for (const [k, v] of x.maps) { if (!MAPS[k]) continue; MAPS[k].clear(); for (const [a, b] of v) MAPS[k].set(a, b); } COUNTS.forEach((k, i) => { st[k] = x.counts[i] || 0; }); } });
   H('gpu draw: ON. Vertex jobs run their vertex shaders and fragment jobs their clear/load, triangle and end-of-tile shader programs on the emulated GPU.');
   return st;
 }

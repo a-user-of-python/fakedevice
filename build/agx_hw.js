@@ -121,6 +121,7 @@ class SgxId extends Block {
 // firmware run its scheduler (fw 0x2d5b4 -> 0x174b0), bits 3/4/5 go through fw 0xb934. Which bit is TA / 3D / CP is NOT known yet.
 const SUB_STATUS = { 17: 0x10ac8, 10: 0x10a98, 11: 0x10aa8, 2: 0x10a38, 3: 0x10a48, 4: 0x10a58, 5: 0x10a68 };
 const SUB_ACK = new Map(Object.values(SUB_STATUS).map(o => [o + 8, o]));
+const START = { 0x10100: ['ta', 0x100e8], 0x10040: ['3d', 0x100e0], 0x10180: ['cp', 0x100f0] };   // start register -> pipe, slot register (compute: r157)
 const POSTED = 0xffff0;   // posted (not yet acknowledged) main status bits; kept in regs so snapshots carry it
 class Sgx extends Block {
   constructor(base) { super('sgx', base, 0x100000); }
@@ -128,7 +129,7 @@ class Sgx extends Block {
   // clears (~250 us CNTPCT deadline): bit 0 is a busy flag the hardware drops when the command is done.
   wr(off, v) {
     v = BigInt(v);
-    if ((off === 0x10100 || off === 0x10040) && (v & 1n) && this.hw && this.hw.onKick) this.hw.onKick(off === 0x10100 ? 'ta' : '3d', Number(this.get(off === 0x10100 ? 0x100e8 : 0x100e0) & 0x1fn));   // r143, see attachJobCompletion
+    if (START[off] && (v & 1n) && this.hw && this.hw.onKick) this.hw.onKick(START[off][0], Number(this.get(START[off][1]) & 0x1fn));   // r143, see attachJobCompletion
     if (off === 0x10a10 && this.hw && this.hw.irqModel) { this.set(POSTED, this.get(POSTED) & ~v); this.set(off, v); this.hw.refresh(); return; }   // r129: write-1-to-clear
     if (SUB_ACK.has(off) && this.hw && this.hw.irqModel) { const s = SUB_ACK.get(off); this.set(s, this.get(s) & ~(v & 0xffffffffn)); this.set(off, v); return; }
     // +0x14ce0 (r143): busy flag the firmware sets with bit 0 and polls until the hardware drops it (fw 0xbdf0..0xbe08, ~30 tick deadline); same
@@ -206,13 +207,15 @@ function attachAgxHw(m, pack, log = () => {}) {
 // and raises the main status bit: vertex = bit 2 (+0x10a38), 3D = bit 10 (+0x10a98). Only the matching bank and slot bit make the firmware retire the job; it then writes the stamps,
 // starts the 3D job and messages the AP by itself. This model raises only those two registers, and only for a job the emulated GPU (build/agx_draw.js) has really finished: a job
 // that was not drawn stays unfinished. Both sides take jobs in order per pipe, so the n-th start belongs to the n-th job.
-const DONE_BIT = { ta: 2, '3d': 10 };
+// Compute (r157): start +0x10180, slot +0x100f0, done = main status bit 17 (+0x10ac8). Of the scheduler's other bits, 11 does nothing for a started compute job; 17 makes the
+// firmware write the job's completion values.
+const DONE_BIT = { ta: 2, '3d': 10, cp: 17 }, KINDS = ['ta', '3d', 'cp'];
 // 3D status, bit 0: the render ran to its end. The firmware reads it after the 3D event (fw 0x18ac4): clear means the render was paused part way, and it saves +0x16908/+0x168d8 to resume
 // it later and blocks the job's queue (fw 0x1b2dc); set means finished, and it writes the job's completion values.
 const RENDER_DONE = 0x16038;
 function attachJobCompletion(m, g, opts = {}) {
   const hw = g.hw, d = g.draw, sgx = hw.blocks.find(b => b.name === 'sgx'), log = s => { d.history.push(s); if (d.history.length > 100) d.history.shift(); if (opts.log) opts.log(s); };
-  const st = { kicks: { ta: 0, '3d': 0 }, done: { ta: 0, '3d': 0 }, stuck: { ta: 0, '3d': 0 }, waiting: { ta: [], '3d': [] } };
+  const st = { kicks: { ta: 0, '3d': 0, cp: 0 }, done: { ta: 0, '3d': 0, cp: 0 }, stuck: { ta: 0, '3d': 0, cp: 0 }, waiting: { ta: [], '3d': [], cp: [] } };
   // GPU speed: a finished 3D job is reported after a time that grows with the pixels it shaded (GPU_COST virtual instructions each), like a slow real
   // GPU. Without it a frame costs the guest nothing, so backboardd animates at 60 frames per guest second and the host spends over 90 % of its time drawing.
   const GPU_COST = Number(opts.gpuCost !== undefined ? opts.gpuCost : (typeof process !== 'undefined' && process.env && process.env.GFX_COST) || 100), busy = [];
@@ -220,16 +223,18 @@ function attachJobCompletion(m, g, opts = {}) {
   st.busy = busy;
   const raise3d = slot => { sgx.set(RENDER_DONE, sgx.get(RENDER_DONE) | 1n); raise('3d', slot); };
   const raise = (kind, slot) => { st.done[kind]++; hw.postStatus(DONE_BIT[kind], 1n << BigInt(slot)); if (st.done[kind] <= 20) log(`gpu hw: ${kind} job in slot ${slot} finished: status bit ${DONE_BIT[kind]} raised`); };
-  const results = { ta: [], '3d': [] }, seen = { taOk: 0, taBad: 0, ok: 0, bad: 0 };
+  const results = { ta: [], '3d': [], cp: [] }, seen = { taOk: 0, taBad: 0, ok: 0, bad: 0, cpOk: 0, cpBad: 0 };
   hw.setIrqModel(true);
   hw.onKick = (kind, slot) => { if (kind === '3d') sgx.set(RENDER_DONE, sgx.get(RENDER_DONE) & ~1n); st.kicks[kind]++; st.waiting[kind].push(slot); if (st.kicks[kind] <= 20) log(`gpu hw: ${kind} job started in slot ${slot}`); };
   const take = () => {
-    const taOk = d.taJobs - d.taFailed, now = { taOk, taBad: d.taFailed, ok: d.drawn, bad: d.failed + d.skipped };
+    const taOk = d.taJobs - d.taFailed, now = { taOk, taBad: d.taFailed, ok: d.drawn, bad: d.failed + d.skipped, cpOk: d.cpJobs - d.cpFailed, cpBad: d.cpFailed };
     for (; seen.taOk < now.taOk; seen.taOk++) results.ta.push(true);
     for (; seen.taBad < now.taBad; seen.taBad++) results.ta.push(false);
     for (; seen.ok < now.ok; seen.ok++) results['3d'].push(true);
     for (; seen.bad < now.bad; seen.bad++) results['3d'].push(false);
-    for (const kind of ['ta', '3d']) while (st.waiting[kind].length && results[kind].length) {
+    for (; seen.cpOk < now.cpOk; seen.cpOk++) results.cp.push(true);
+    for (; seen.cpBad < now.cpBad; seen.cpBad++) results.cp.push(false);
+    for (const kind of KINDS) while (st.waiting[kind].length && results[kind].length) {
       const slot = st.waiting[kind].shift();
       if (!results[kind].shift()) { st.stuck[kind]++; log(`gpu hw: ${kind} job in slot ${slot} was not drawn: no completion raised`); continue; }
       const S = kind === '3d' && d.last ? d.last.stats : null, cost = S ? ((S.fragPixels || 0) + S.pixels) * GPU_COST : 0;
@@ -237,8 +242,8 @@ function attachJobCompletion(m, g, opts = {}) {
     }
   };
   (m.snapExtras = m.snapExtras || []).push({ name: 'gpuHwJobs',
-    snapshot: () => ({ kicks: { ...st.kicks }, done: { ...st.done }, stuck: { ...st.stuck }, ta: st.waiting.ta.slice(), frag: st.waiting['3d'].slice(), rTa: results.ta.slice(), r3d: results['3d'].slice(), seen: { ...seen }, busy: busy.map(b => [b.slot, b.at]) }),
-    restore: x => { Object.assign(st.kicks, x.kicks); Object.assign(st.done, x.done); Object.assign(st.stuck, x.stuck); st.waiting.ta = x.ta.slice(); st.waiting['3d'] = x.frag.slice(); results.ta = x.rTa.slice(); results['3d'] = x.r3d.slice();
+    snapshot: () => ({ kicks: { ...st.kicks }, done: { ...st.done }, stuck: { ...st.stuck }, ta: st.waiting.ta.slice(), frag: st.waiting['3d'].slice(), rTa: results.ta.slice(), r3d: results['3d'].slice(), cp: st.waiting.cp.slice(), rCp: results.cp.slice(), seen: { ...seen }, busy: busy.map(b => [b.slot, b.at]) }),
+    restore: x => { Object.assign(st.kicks, x.kicks); Object.assign(st.done, x.done); Object.assign(st.stuck, x.stuck); st.waiting.ta = x.ta.slice(); st.waiting['3d'] = x.frag.slice(); results.ta = x.rTa.slice(); results['3d'] = x.r3d.slice(); st.waiting.cp = (x.cp || []).slice(); results.cp = (x.rCp || []).slice();
       Object.assign(seen, x.seen); busy.length = 0; for (const [slot, at] of x.busy) busy.push({ slot, at }); } });
   const run0 = m.run.bind(m);
   m.run = max => { const s = run0(max); take(); while (busy.length && busy[0].at <= now3d()) raise3d(busy.shift().slot); return s; };   // after agx_draw's own poll, which wraps m.run before this
