@@ -119,6 +119,11 @@ impl Machine {
                         (true, 0) => n ^ m, (true, 1) => (n & d) | (m & !d), (true, 2) => (n & m) | (d & !m), (true, _) => (d & m) | (n & !m) };
                     self.vr[rd] = cut(r, 64); return true;
                 }
+                if opc == 0x13 && uns && size == 0 && !scalar {                                           // PMUL: carry-less, low 8 bits of each product
+                    let mut r = 0u128;
+                    for i in 0..width / 8 { let (x, y) = (lane(n, i, 8), lane(m, i, 8)); let p = (0..8).fold(0, |a, b| if (y >> b) & 1 != 0 { a ^ (x << b) } else { a }); r = set_lane(r, i, 8, p & 0xFF); }
+                    self.vr[rd] = r; return true;
+                }
                 let es = 8u32 << size;
                 if !scalar && es == 64 && !q { return false; }
                 let cnt = if scalar { 1 } else { width / es };
@@ -385,8 +390,8 @@ impl Machine {
                 self.vr[rd] = if t { mask(es) } else { 0 }; true
             }
             0x1B if scalar && size >= 2 => { let es = 32 << (size & 1); self.vr[rd] = to_fixed(fget(es, lane(n, 0, es)), 0, es, uns); true }   // scalar FCVTZS / FCVTZU
-            0x18 | 0x19 if !scalar && size < 2 && (uns || opc == 0x18) => {                              // FRINTN / FRINTA / FRINTX
-                let es = 32 << size; if es == 64 && !q { return false; }
+            0x18 | 0x19 if !scalar && (if size < 2 { uns || opc == 0x18 } else { uns && opc == 0x19 }) => {   // FRINTN / FRINTA / FRINTX, FRINTI
+                let es = 32 << (size & 1); if es == 64 && !q { return false; }
                 let mut r = 0u128;
                 for i in 0..width / es { let x = fget(es, lane(n, i, es)); r = set_lane(r, i, es, fput(es, if uns && opc == 0x18 { x.round() } else { rint(x) })); }
                 self.vr[rd] = r; true

@@ -399,11 +399,13 @@ function sepOS(cfg, lg, m, pack) {
     else L('ctl-op', op, param, data.toString(16));
     send(push, 0, op, 0, res, tag);
   }
-  // SEP DART (dart-sep, t8020 layout): register 0 holds the SID 0 page-table base ((PA >> 12) | valid bit 31);
+  // SEP DART (dart-sep, t8020 layout): register 0x200 holds the SID 0 page-table base ((PA >> 12) | valid bit 31). Until r149 the CPU core
+  // miscomputed the driver's register offsets and the base arrived at +0; the JS core was not corrected, so +0 stays as the second choice;
   // two levels, 16 KiB pages: L1 index = iova[35:25], L2 index = iova[24:14], entry PA = entry & ~0x3fff (bit 0 valid).
   function dartPA(iova) {
     const dart = m.dev && m.dev['dart-sep#0']; if (!dart) return null;
-    const ttbr = BigInt(dart.regs.get(0) || 0n); if (!(ttbr & 0x80000000n)) return null;
+    let ttbr = BigInt(dart.regs.get(0x200) || 0n); if (!(ttbr & 0x80000000n)) ttbr = BigInt(dart.regs.get(0) || 0n);
+    if (!(ttbr & 0x80000000n)) return null;
     iova = BigInt(iova); const l1 = (ttbr & 0x7ffffffn) << 12n;
     const e1 = m.readPhys(l1 + ((iova >> 25n) & 0x7ffn) * 8n, 8); if (!(e1 & 1n)) return null;
     const e2 = m.readPhys((e1 & 0xFFFFFFC000n) + ((iova >> 14n) & 0x7ffn) * 8n, 8); if (!(e2 & 1n)) return null;

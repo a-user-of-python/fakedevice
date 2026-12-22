@@ -12,6 +12,8 @@ const isK=v=>{const h=kp(v)>>32n; return h>=0xffffffe0n&&(v>>39n)!==0n&&(v&7n)==
 const str=(b,o)=>{let t='';for(let i=o;i<b.length&&b[i];i++){if(b[i]<32||b[i]>126)return null;t+=String.fromCharCode(b[i]);}return t};
 // 1. thread -> task -> proc offsets, from whichever thread makes the next syscall
 const V=m.sysregs.get('3,0,12,0,0')+0x400n; let O=null;
+// one busy process can keep every known one off the CPU: start from the running thread with this kernel's offsets
+{ const thr=m.sysregs.get('3,0,13,0,4'), tb=pk(thr,0x600), t=tb&&q(tb,0x408), b=t&&isK(t)&&pk(kp(t),0x800), p=b&&q(b,0x3b0), pb=p&&isK(p)&&pk(kp(p),0x600); if(pb&&q(pb,0x10)===t&&str(pb,0x240)){ O={thr,task:0x408,bsd:0x3b0,comm:0x240,proc:kp(p),t0:kp(t)}; console.log('running: '+w(pb,0x68)+' '+str(pb,0x240)+' thread '+hx(thr)); } }
 const KNOWN=/^(launchd|backboardd|SpringBoard|configd|cfprefsd|runningboardd|logd|krnl11-sh|watchdogd|powerd|securityd|notifyd|locationd)$/;
 for(let tries=0;tries<4000&&!O;tries++){ e.krnl_set_bp(V); m.run(2e6); if(!e.krnl_bp_hit()) continue;
   const thr=m.sysregs.get('3,0,13,0,4'); const tb=pk(thr,0x600);

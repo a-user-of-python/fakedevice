@@ -271,16 +271,19 @@ function createMachine(onUart, onLog, opts = {}) {
     const tg0 = Number((tcr >> 14n) & 3n), tg1 = Number((tcr >> 30n) & 3n);
     const g0 = tg0 === 1 ? 16 : tg0 === 2 ? 14 : 12;                  // TG0: 00=4K 01=64K 10=16K
     const g1 = tg1 === 2 ? 12 : tg1 === 3 ? 16 : 14;                  // TG1: 01=16K 10=4K 11=64K
+    // Top byte ignore: TBI0 / TBI1 (bits 37 / 38) take bits 63:56 out of the address; TBID0 / TBID1 (51 / 52) limit that to data.
+    const fullVa = va, upper = (va >> 55n) & 1n;
+    if ((tcr >> (37n + upper)) & 1n && !(accessFetch && (tcr >> (51n + upper)) & 1n)) va = upper ? va | 0xFFn << 56n : va & ((1n << 56n) - 1n);
     const vaBits1 = 64 - t1sz;
     const isT1 = t1sz > 0 && (va >> BigInt(vaBits1)) === (1n << BigInt(t1sz)) - 1n;
     let g, ttbr;
     if (isT1) {
-      if ((tcr >> 23n) & 1n) return walkFault(va, 0);                 // EPD1: TTBR1 walks disabled
+      if ((tcr >> 23n) & 1n) return walkFault(fullVa, 0);                 // EPD1: TTBR1 walks disabled
       g = g1;
       ttbr = sysregs.get("3,0,2,0,1") || 0n;                          // TTBR1_EL1
     } else {
-      if (va >= (1n << BigInt(64 - t0sz))) return walkFault(va, 0);
-      if ((tcr >> 7n) & 1n) return walkFault(va, 0);                  // EPD0
+      if (va >= (1n << BigInt(64 - t0sz))) return walkFault(fullVa, 0);
+      if ((tcr >> 7n) & 1n) return walkFault(fullVa, 0);                  // EPD0
       g = g0;
       ttbr = sysregs.get("3,0,2,0,0") || 0n;                          // TTBR0_EL1
     }
@@ -304,29 +307,29 @@ function createMachine(onUart, onLog, opts = {}) {
       // the bits above vaBits are the TTBR1 sign-extension ones and the
       // hardware ignores them. Deeper levels always use the full stride.
       const idxBits = Math.min(stride, vaBits - shift);
-      if (idxBits <= 0) return walkFault(va, L);
+      if (idxBits <= 0) return walkFault(fullVa, L);
       const idx = (va >> BigInt(shift)) & ((1n << BigInt(idxBits)) - 1n);
       const desc = readPhys(table + idx * 8n, 8);
       const type = desc & 3n;
-      if (type === 0n) return walkFault(va, L);                       // invalid descriptor
+      if (type === 0n) return walkFault(fullVa, L);                       // invalid descriptor
       if (L === 3) {
-        if (type !== 3n) return walkFault(va, 3);
+        if (type !== 3n) return walkFault(fullVa, 3);
         lastWalkPerm = packPerm(desc, 3);
-        if (inStep && !quietWalk && packedDenied(lastWalkPerm)) return permFault(va, 3);
+        if (inStep && !quietWalk && packedDenied(lastWalkPerm)) return permFault(fullVa, 3);
         return (desc & ((1n << 48n) - (1n << BigInt(g)))) | (va & ((1n << BigInt(g)) - 1n));
       }
       if (type === 1n) {                                              // block descriptor
         lastWalkPerm = packPerm(desc, L);
-        if (inStep && !quietWalk && packedDenied(lastWalkPerm)) return permFault(va, L);
+        if (inStep && !quietWalk && packedDenied(lastWalkPerm)) return permFault(fullVa, L);
         return (desc & ((1n << 48n) - 1n) & ~((1n << BigInt(shift)) - 1n)) | (va & ((1n << BigInt(shift)) - 1n));
       }
       if (type === 3n) {                                              // table descriptor
         table = desc & ((1n << 48n) - 1n) & ~((1n << BigInt(g)) - 1n);
         continue;
       }
-      return walkFault(va, L);                                        // reserved encoding
+      return walkFault(fullVa, L);                                        // reserved encoding
     }
-    return walkFault(va, 3);
+    return walkFault(fullVa, 3);
   }
   let tlbVa = -1, tlbPa = 0n;                 // 1-entry TLB cache on top of the Map
   // Debug counters (HANDOFF-DEBUG-CORE §1): every translate() call is a TLB hit or a miss; a miss walks.
@@ -345,6 +348,11 @@ function createMachine(onUart, onLog, opts = {}) {
     const tsz = Number(upper ? (tcr >> 16n) & 0x3Fn : tcr & 0x3Fn) || 25;
     const mask = (1n << BigInt(64 - tsz)) - 1n;
     return upper ? ((p | ~mask) & M64) : (p & mask);
+  }
+  // Authentication / XPACD of a data pointer: with top byte ignore on, bits 63:56 are the program's tag and stay.
+  function pacStripData(p) {
+    const tcr = sysregs.get("3,0,2,0,2") || 0n, top = 0xFFn << 56n;
+    return (tcr >> (37n + ((p >> 55n) & 1n))) & 1n ? (pacStrip(p) & ~top) | (p & top) : pacStrip(p);
   }
   function flushTlb() { mmuStats.invalidations++; tlb.clear(); tlbVa = -1; fetchPaBase = -1n; fetchPage = null; if (jitVa) jitVa.clear(); }
   const PA48 = (1n << 48n) - 1n;                // TLB values: PA in [47:0], perms packed above (f523)
@@ -2177,12 +2185,12 @@ function createMachine(onUart, onLog, opts = {}) {
       // the generic load/store space below and executed as a pre-index
       // STR with imm = imm9: dyld's authenticated vtable dispatch
       // (LDRAA x9, [x8, #0x78]!) stored a stale register into the vtable
-      // and launchd called through 0x5. Authentication = pacStrip, the
-      // same no-key model as AUTIA / BLRAA.
+      // and launchd called through 0x5. Authentication strips the base, the
+      // same no-key model as AUTIA / BLRAA; the loaded value is not touched.
       let imm = BigInt((insn >> 12) & 0x1FF);
       if (imm & 0x100n) imm -= 0x200n;
-      const addr = (getReg(rn, true) + ((imm << 3n) & M64)) & M64;
-      setReg(rd, pacStrip(readMem(addr, 8)), false);
+      const addr = (pacStripData(getReg(rn, true)) + ((imm << 3n) & M64)) & M64;   // the base is what is authenticated
+      setReg(rd, readMem(addr, 8), false);
       if ((insn >> 11) & 1) setReg(rn, addr, true);
       pc = nextPc; return true;
     }
@@ -2367,7 +2375,7 @@ function createMachine(onUart, onLog, opts = {}) {
       // field must be stripped, or the next load faults on a non-canonical address.
       // Must sit before DP 2-source, whose mask also matches 0xDAC1xxxx.
       const pop = (insn >> 10) & 0x3F;
-      if ((pop >= 4 && pop <= 7) || (pop >= 12 && pop <= 15) || pop === 16 || pop === 17) setReg(rd, pacStrip(getReg(rd, false)), false);
+      if ((pop >= 4 && pop <= 7) || (pop >= 12 && pop <= 15) || pop === 16 || pop === 17) setReg(rd, (pop & 6) === 6 || pop === 17 ? pacStripData(getReg(rd, false)) : pacStrip(getReg(rd, false)), false);
       pc = nextPc; return true;
     }
     if ((insn & 0x5FE00000) === 0x5AC00000) {                                    // DP 1-source — must precede DP 2-source:

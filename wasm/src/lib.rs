@@ -562,6 +562,13 @@ impl Machine {
     }
     #[inline(always)]
     pub(crate) fn pac_strip(&self, p: u64) -> u64 { if (p >> 55) & 1 == 1 { p | !self.pac_hi } else { p & self.pac_lo } }
+    /// Authentication / XPACD of a data pointer: with top byte ignore on, bits 63:56 are the program's tag and stay.
+    #[inline(always)]
+    pub(crate) fn pac_strip_data(&self, p: u64) -> u64 {
+        let upper = (p >> 55) & 1 == 1;
+        let tbi = (self.sysregs.get(&TCR_EL1).copied().unwrap_or(0) >> (37 + upper as u32)) & 1 != 0;
+        if tbi { (self.pac_strip(p) & (!0 >> 8)) | (p & (0xFF << 56)) } else { self.pac_strip(p) }
+    }
     pub(crate) fn upd_pac(&mut self) {
         let tcr = self.sysregs.get(&TCR_EL1).copied().unwrap_or(0);
         let m = |t: u64| { let t = if t == 0 { 25 } else { t }; (1u64 << (64 - t)) - 1 };
@@ -904,9 +911,9 @@ impl Machine {
         // --- LDRAA / LDRAB ---
         if insn & 0xFFA0_0400 == 0xF820_0400 {
             let imm = sext_imm((insn >> 12) & 0x1FF, 9);
-            let addr = self.get(rn, true).wrapping_add(imm << 3);
+            // the base is what is authenticated; the loaded value is not touched
+            let addr = self.pac_strip_data(self.get(rn, true)).wrapping_add(imm << 3);
             let v = self.read_mem(h, addr, 8)?;
-            let v = self.pac_strip(v);
             self.set(rd, v, false);
             if (insn >> 11) & 1 != 0 { self.set(rn, addr, true); }
             self.pc = next; return Ok(true);
@@ -1242,7 +1249,8 @@ impl Machine {
 
             let pop = (insn >> 10) & 0x3F;
             if (4..=7).contains(&pop) || (12..=15).contains(&pop) || pop == 16 || pop == 17 {
-                let v = self.pac_strip(self.get(rd, false));
+                let v = self.get(rd, false);
+                let v = if matches!(pop, 6 | 7 | 14 | 15 | 17) { self.pac_strip_data(v) } else { self.pac_strip(v) };
                 self.set(rd, v, false);
             }
             self.pc = next; return Ok(true);

@@ -209,15 +209,21 @@ impl Machine {
         let tg1 = (tcr >> 30) & 3;
         let g0: i64 = match tg0 { 1 => 16, 2 => 14, _ => 12 };
         let g1: i64 = match tg1 { 2 => 12, 3 => 16, _ => 14 };
+        // Top byte ignore: with TBI0 / TBI1 (bits 37 / 38) the tag in bits 63:56 is not part of the address. TBID0 / TBID1
+        // (bits 51 / 52) limit that to data. iOS sets TBI0 + TBID0, and Swift's bridged objects rely on it.
+        let full_va = va;
+        let upper = (va >> 55) & 1;
+        let tbi = (tcr >> (37 + upper)) & 1 != 0 && !(self.access_fetch && (tcr >> (51 + upper)) & 1 != 0);
+        let va = if !tbi { va } else if upper == 1 { va | 0xFF << 56 } else { va & (!0 >> 8) };
         let va_bits1 = 64 - t1sz;
         let is_t1 = t1sz > 0 && (va >> va_bits1) as u128 == (1u128 << t1sz) - 1;
         let (g, ttbr);
         if is_t1 {
-            if (tcr >> 23) & 1 == 1 { return self.fault(va, 0, false); }
+            if (tcr >> 23) & 1 == 1 { return self.fault(full_va, 0, false); }
             g = g1; ttbr = self.sr(TTBR1);
         } else {
-            if (va as u128) >= (1u128 << (64 - t0sz)) { return self.fault(va, 0, false); }
-            if (tcr >> 7) & 1 == 1 { return self.fault(va, 0, false); }
+            if (va as u128) >= (1u128 << (64 - t0sz)) { return self.fault(full_va, 0, false); }
+            if (tcr >> 7) & 1 == 1 { return self.fault(full_va, 0, false); }
             g = g0; ttbr = self.sr(TTBR0);
         }
         let va_bits = if is_t1 { va_bits1 } else { 64 - t0sz };
@@ -231,27 +237,27 @@ impl Machine {
         while l <= 3 {
             let shift = g + stride * (3 - l);
             let idx_bits = stride.min(va_bits - shift);
-            if idx_bits <= 0 { return self.fault(va, l.max(0) as u32, false); }
+            if idx_bits <= 0 { return self.fault(full_va, l.max(0) as u32, false); }
             let idx = if shift >= 64 { 0 } else { (va >> shift) & lowmask(idx_bits) };
             let desc = self.read_phys(h, table.wrapping_add(idx * 8), 8);
             let ty = desc & 3;
-            if ty == 0 { return self.fault(va, l as u32, false); }
+            if ty == 0 { return self.fault(full_va, l as u32, false); }
             if l == 3 {
-                if ty != 3 { return self.fault(va, 3, false); }
+                if ty != 3 { return self.fault(full_va, 3, false); }
                 self.last_walk_perm = Self::pack_perm(desc, 3);
-                if self.in_step && !self.quiet_walk && self.packed_denied(self.last_walk_perm) { return self.fault(va, 3, true); }
+                if self.in_step && !self.quiet_walk && self.packed_denied(self.last_walk_perm) { return self.fault(full_va, 3, true); }
                 return Ok(Some((desc & (PA48 & !lowmask(g))) | (va & lowmask(g))));
             }
             if ty == 1 {
                 self.last_walk_perm = Self::pack_perm(desc, l as u32);
-                if self.in_step && !self.quiet_walk && self.packed_denied(self.last_walk_perm) { return self.fault(va, l as u32, true); }
+                if self.in_step && !self.quiet_walk && self.packed_denied(self.last_walk_perm) { return self.fault(full_va, l as u32, true); }
                 return Ok(Some((desc & PA48 & !lowmask(shift)) | (va & lowmask(shift))));
             }
             // ty == 3: table descriptor (ty == 2 is reserved, but JS only checks 0/1/3)
             if ty == 3 { table = desc & PA48 & !lowmask(g); l += 1; continue; }
-            return self.fault(va, l as u32, false);
+            return self.fault(full_va, l as u32, false);
         }
-        self.fault(va, 3, false)
+        self.fault(full_va, 3, false)
     }
 
     #[inline(always)]

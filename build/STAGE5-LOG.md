@@ -2313,3 +2313,14 @@ the IPSW in a fresh container (Appendix A, ~10 min).
 - After: 8 of 1,916 forms differ: bf16 (not in an A13), an invalid SMULH word, and signalling-NaN results of FMAXNM / FMINNM. Speed unchanged within noise (65 vs 69 MIPS, both under load).
 - The old test case `frecpe d0, d1` expected the exact reciprocal; the hardware value is the table estimate 0x3fcff00000000000. Case and JS core corrected.
 - Snapshots made with the earlier core only restore with it (KRNL_WASM=<old wasm>). Boots before r148 ran with these errors.
+
+## r149 (2026-12-22): top byte ignore; DART page-table base at its real register; PMUL and FRINTI
+
+- A boot stalled at 3.0e11: `remindd` (Swift) loaded through 0x6000000141012cf0 and faulted forever at one PC. iOS sets TCR_EL1.TBI0 + TBID0 (tcr 0x800226519a519), so bits 63:56 of a
+  user data address are a tag; the core treated them as address bits, the kernel found the page mapped and returned. Both cores now follow TBI0/TBI1 and TBID0/TBID1; FAR keeps the tag.
+  AUTDx / XPACD keep the tag, and LDRAA strips its base, not the value it loads. Test: tools/tbi_test.cjs.
+- The first boot with the r148 core stopped at 4.96e9: "Kernel doesn't like this keybag" -> reboot -> xART panic. Old and new core ran in lockstep to 3.88e9 (first difference: the
+  scheduler's priority shift table, right only with the new core). Cause: iOS's DART driver now writes the page-table base to +0x200 + 0x10*SID (t8020 layout, all four DARTs); the old core
+  miscomputed the offset and wrote +0, and the SEP model read +0. The model reads +0x200 now.
+- tools/isa_diff also takes the kernel's code (SOURCE=kernel_forms): 1,735 forms, found PMUL (8-bit) and FRINTI of a negative zero wrong; both fixed.
+- tools/proc_threads.cjs starts from the running thread, so it also works when one process hogs the CPU.
