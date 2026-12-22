@@ -120,3 +120,10 @@ panics in the AGX accelerator-handle wait, with 5e6 (tools/checkpoints.cjs) it r
   every variant panics in the AGX accelerator-handle wait or is far slower. Cause: a skip moves virtual time (the 20 s mapper deadline)
   forward without the other kernel thread getting instructions to finish, on one CPU. Not fixable inside the skip; abandoned.
 - Late boot is flat: PC sampling at 2e9/3e9/3.6e9 shows no hot page over 7% (userland dyld/libs); the only hot pages are the poll loop near 1e9.
+
+## Page interpreter and what did not help (2026-12-22, r170)
+Boot code is bound by the host's caches, not by operations: a compiled page is ~17 KB of wasm and ~29 KB of machine code, and costs ~1.1-1.4 ms of lazy compile on the main thread (V8 bills that to the caller).
+- Compile threshold 1000 / 2048 / 4000 / 8000 / 40000 entries instead of 16384: not faster, 1000-4000 clearly slower.
+- One wasm function per run of a page, joined by tail calls: time in compiled code doubled.
+- Lower TurboFan tiering budget: no change.
+- JIT_WAIT (install finished pages inside a slice): was no gain with the old interpreter, +3 % now; kept.

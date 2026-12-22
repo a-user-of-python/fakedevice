@@ -8,7 +8,7 @@ pub static mut WORDS: [(u32, u64); 8192] = [(u32::MAX, 0); 8192];   // slow word
 pub fn hit(path: usize, insn: u32) {
     unsafe {
         PATH[path] += 1;
-        if path == 2 {
+        if path != 0 {
             HIST[(insn >> 21) as usize] += 1;
             let s = ((insn ^ (insn >> 13)) as usize) & 8191;
             if WORDS[s].0 == insn { WORDS[s].1 += 1; } else if WORDS[s].1 < 4 { WORDS[s] = (insn, 1); } else { WORDS[s].1 -= 1; }

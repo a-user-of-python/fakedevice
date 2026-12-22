@@ -65,7 +65,7 @@ pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BU
     let r = match mm.walk(&mut JsHost, va) { Ok(Some(pa)) => pa, _ => u64::MAX };
     mm.pending = pend; r
 }
-#[no_mangle] pub extern "C" fn krnl_set_bp(pc: u64) { let mm = m(); mm.bp = pc; mm.drop_blocks(); mm.drop_compiled(); mm.code_epoch = mm.code_epoch.wrapping_add(1); }
+#[no_mangle] pub extern "C" fn krnl_set_bp(pc: u64) { let mm = m(); mm.bp = pc; mm.drop_all_records(); mm.drop_compiled(); mm.code_epoch = mm.code_epoch.wrapping_add(1); }
 #[no_mangle] pub extern "C" fn krnl_bp_hit() -> u32 { let h = m().bp_hit; m().bp_hit = false; h as u32 }
 #[no_mangle] pub extern "C" fn krnl_run(max: u64) -> u32 { m().run(&mut JsHost, max) as u32 }
 #[no_mangle] pub extern "C" fn krnl_exec(insn: u32) -> u32 { m().exec(&mut JsHost, insn) as u32 }
@@ -121,7 +121,7 @@ pub extern "C" fn krnl_buf_ptr() -> *const u8 { unsafe { BUF.as_ptr() } }
         7 => mm.idle_skip = v, 8 => mm.exc_count = v, 9 => mm.async_count = v, 10 => mm.gxf_enters = v,
         11 => { mm.tpi = v; mm.recompute_timer(); }, 12 => mm.icount = v, 13 => mm.host_mmio = v != 0, 15 => mm.jit_on = v != 0, 16 => { mm.tpd = v.max(1); mm.recompute_timer(); }, 17 => mm.no_skip = v != 0, 20 => mm.poll_chunk = v, 18 => mm.jit_threshold = v as u32, 19 => { mm.jit_chain = v != 0; }, _ => {} }
 }
-#[no_mangle] pub extern "C" fn krnl_set_idle_pc(v: u64, on: u32) { let mm = m(); mm.idle_pc = if on != 0 { Some(v) } else { None }; mm.drop_blocks(); mm.drop_compiled(); }
+#[no_mangle] pub extern "C" fn krnl_set_idle_pc(v: u64, on: u32) { let mm = m(); mm.idle_pc = if on != 0 { Some(v) } else { None }; mm.drop_all_records(); mm.drop_compiled(); }
 
 /// Virtual-address access outside a step (emu.js readMem/writeMem from host code).
 /// A fault is dropped (no exception is delivered), like a backdoor access.

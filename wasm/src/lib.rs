@@ -51,13 +51,13 @@ pub(crate) const VC: usize = 2048;
 /// VA page `tag` (Machine::vtag: page number, epoch, EL, MMU) is the host page at `ptr`; host address = `delta` + VA.
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub(crate) struct VEnt { tag: u64, pub(crate) delta: usize, ptr: *mut u8 }
+pub(crate) struct VEnt { pub(crate) tag: u64, pub(crate) delta: usize, ptr: *mut u8 }
 impl VEnt { const EMPTY: VEnt = VEnt { tag: u64::MAX, delta: 0, ptr: std::ptr::null_mut() }; }
 /// Compiled code for the VA page `tag`: a function-table index, or 0 and the block entries counted here so far.
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub(crate) struct Jump { pub tag: u64, pub func: u32, pub hits: u32 }
-impl Jump { pub const EMPTY: Jump = Jump { tag: u64::MAX, func: 0, hits: 0 }; }
+pub(crate) struct Jump { pub tag: u64, pub func: u32, pub hits: u16, pub recs: u16 }
+impl Jump { pub const EMPTY: Jump = Jump { tag: u64::MAX, func: 0, hits: 0, recs: 0 }; }
 #[inline(always)]
 pub(crate) fn vslot(va: u64) -> usize { (va >> 12) as usize & (VC - 1) }
 #[inline(always)]
@@ -71,7 +71,7 @@ pub(crate) unsafe fn load_n(p: *const u8, size: u32) -> u64 {
     }
 }
 #[inline(always)]
-unsafe fn store_n(p: *mut u8, val: u64, size: u32) {
+pub(crate) unsafe fn store_n(p: *mut u8, val: u64, size: u32) {
     match size {
         8 => std::ptr::write_unaligned(p as *mut u64, val),
         4 => std::ptr::write_unaligned(p as *mut u32, val as u32),
@@ -196,9 +196,7 @@ pub struct Machine {
     /// time by this many instruction-equivalents (0 = off). Changes icount-at-event milestones, so it is opt-in.
     pub poll_chunk: u64,
     pub(crate) poll_addr: u64, pub(crate) poll_val: u64, pub(crate) poll_n: u32,
-    pub(crate) blocks: Box<[fast::Blk]>,
-    /// Records of all blocks, appended; when full, every block is dropped.
-    pub(crate) recs: Vec<fast::D>,
+    pub(crate) decoded: pages::Decoded,
     /// Debug counters (page API machine.mmuStats): TLB hits, misses, walks, walk faults, invalidations.
     pub mmu_stat: [u64; 5],
     /// Last PCs where the run loop dispatched: a block entry (fast path) or a single interpreted step.
@@ -322,7 +320,7 @@ impl Machine {
             dcache: vec![(u32::MAX, fast::D_EMPTY); fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
             vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), tagk: [1 << 52 | 1 << 62, 2 << 52 | 1 << 62], jumps: vec![Jump::EMPTY; VC].into_boxed_slice(), code_bits: vec![0; 1 << 14].into_boxed_slice(), code_gen: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_miss: 0, jit_dead: Vec::new(), jit_slots: Vec::new(), jit_grown: false, jit_threshold: fast::JIT_THRESHOLD, jit_since: 0, jit_left: 0, jit_end: 0, bp: 0, bp_hit: false, jit_queue: Vec::new(), jit_id: 0, regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), reached: Default::default(), jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
-            blocks: vec![fast::Blk::EMPTY; fast::BLKN].into_boxed_slice(), recs: Vec::with_capacity(fast::RECN),
+            decoded: pages::Decoded::new(),
         }
     }
 
@@ -384,7 +382,7 @@ impl Machine {
         let mut v: Vec<(u64, u64)> = self.pages.iter().map(|(k, p)| (*k, *p as usize as u64)).collect(); v.sort_unstable();
         v.iter().flat_map(|(k, p)| k.to_le_bytes().into_iter().chain(p.to_le_bytes())).collect()
     }
-    pub fn clear_ram(&mut self) { self.pages.clear(); self.slabs.clear(); self.slab_used = 0; self.slab_len = 0; self.code_bits.fill(0); self.code_gen.clear(); self.drop_blocks(); self.pc_keys = [u64::MAX; PCACHE]; self.drop_translations(); }
+    pub fn clear_ram(&mut self) { self.pages.clear(); self.slabs.clear(); self.slab_used = 0; self.slab_len = 0; self.code_bits.fill(0); self.code_gen.clear(); self.drop_all_records(); self.pc_keys = [u64::MAX; PCACHE]; self.drop_translations(); }
     /// A write landed in host page `p`: if blocks were built from it, drop them. The page is then ordinary memory until it runs again.
     #[inline(always)]
     fn note_write(&mut self, p: *mut u8) {
@@ -397,7 +395,7 @@ impl Machine {
         self.code_bits[(i >> 6) & 0x3FFF] &= !(1 << (i & 63));
         *self.code_gen.entry(p as usize).or_insert(0) += 1;
         self.code_epoch = self.code_epoch.wrapping_add(1);
-        self.drop_page_blocks(p as usize);
+        self.drop_records(p as usize);
         self.jumps.fill(Jump::EMPTY);
         #[cfg(feature = "prof")] crate::prof::ev(9);
     }
@@ -622,7 +620,7 @@ impl Machine {
     #[inline(always)]
     pub(crate) fn flags_sub(&mut self, a: u64, b: u64, bits: u32) { let s = 64 - bits; self.fa = a << s; self.fb = b << s; self.fk = 1; }
     #[inline(always)]
-    fn flags_logic(&mut self, r: u64, bits: u32) { self.fa = r << (64 - bits); self.fk = 3; }
+    pub(crate) fn flags_logic(&mut self, r: u64, bits: u32) { self.fa = r << (64 - bits); self.fk = 3; }
     #[inline(never)]
     fn cond_slow(&self, cond: u32) -> bool {
         let (n, z, c, v) = self.flags();
@@ -765,7 +763,7 @@ impl Machine {
     }
 
     /// Executes one instruction word at the current PC (mirrors emu.js stepBody).
-    fn exec_r<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<bool, sys::Exc> {
+    pub(crate) fn exec_r<H: Host>(&mut self, h: &mut H, insn: u32) -> Result<bool, sys::Exc> {
         self.icount += 1;
         let pc = self.pc;
         let next = pc.wrapping_add(4);
@@ -1459,6 +1457,8 @@ pub mod wasm_api;
 mod simd;
 mod neon;
 mod fast;
+mod pages;
+mod vec;
 mod jit;
 #[cfg(feature = "prof")]
 pub mod prof;

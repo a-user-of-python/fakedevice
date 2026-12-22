@@ -659,6 +659,19 @@ impl<'a> G<'a> {
     fn vector(&mut self, w: u32, off: u32) -> bool {
         if (w >> 25) & 7 != 7 { return false; }
         if self.vector_op(w) { return true; }
+        // FMOV between the register files
+        let (v, r) = (self.a.vr + 16 * if w >> 16 & 1 != 0 { w & 31 } else { w >> 5 & 31 }, if w >> 16 & 1 != 0 { w >> 5 & 31 } else { w & 31 });
+        match w & 0xFFFF_FC00 {
+            0x1E26_0000 | 0x9E66_0000 => {
+                self.e.get(LBASE); self.e.mem(if w >> 31 != 0 { I64_LOAD } else { I64_LOAD32_U }, 2, v); self.e.set(LR);
+                self.st_reg(if r == 31 { 33 } else { r as u8 }, LR); return true;
+            }
+            0x1E27_0000 | 0x9E67_0000 => {
+                self.e.get(LBASE); self.ld_reg(r as u8); self.mask(w >> 31 != 0); self.e.mem(I64_STORE, 3, v);
+                self.e.get(LBASE); self.e.i64c(0); self.e.mem(I64_STORE, 3, v + 8); return true;
+            }
+            _ => {}
+        }
         self.fallback(F_SIMD, w, off);
         let fp = w & 0x5F00_0000 == 0x1E00_0000;                    // scalar FP: compares set the flags, conversions write a general register
         if fp { self.fl = None; }
