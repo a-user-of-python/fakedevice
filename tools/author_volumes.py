@@ -318,6 +318,30 @@ if KSH:
     # The launchd job execs the System-volume copy: exec from the Data volume is refused with EPERM (STAGE5-LOG r60).
     ino, pa = SysTree(d, SYSVOL_PADDR).add_file('usr/libexec', 'ksh', open(KSH, 'rb').read(), alloc_contig, mode=0o100755)
     print(f'System: /usr/libexec/ksh inode {ino:#x} @ {pa:#x}')
+if '--setup-done' in sys.argv:
+    # Author the first-boot "setup complete" state into the Data volume (mounted at /private/var), so
+    # Setup Assistant (Buddy) does not run and SpringBoard goes to the home screen. Approved authored
+    # device state (the restore/first-boot writes these), not a code patch and not a faked frame.
+    import plistlib
+    def ensure_own(path, owner=0, group=0, mode=0o40755):
+        cur = 2
+        for part in path.strip('/').split('/'):
+            hit = [c for c in data.children.get(cur, []) if c[0] == part]
+            cur = hit[0][1] if hit else data.mkdir(cur, part, mode=mode, owner=owner, group=group)
+        return cur
+    # /var/mobile and its Library/Preferences are owned by mobile (uid/gid 501).
+    prefs = ensure_own('mobile/Library/Preferences', owner=501, group=501, mode=0o40755)
+    pb = plistlib.dumps({
+        'SetupDone': True,
+        'SetupFinishedAllSteps': True,
+        'SetupState': 'Done',
+        'GuessedCountry': 'US',
+        'SetupLastExitWasSuccessful': True,
+        'UserHasBeenAskedAboutAppleID': True,
+    }, fmt=plistlib.FMT_BINARY)
+    data.zero_file(prefs, 'com.apple.purplebuddy.plist', 0, mode=0o100644, owner=501, group=501, data=pb)
+    print('Data: /private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist SetupDone=1 (%d bytes)' % len(pb))
+
 for _n, _p in BINS:
     from sys_insert import SysTree
     for _dir in BIN_DIRS:   # first System directory whose b-tree leaf has room (sys_insert does not split leaves)
