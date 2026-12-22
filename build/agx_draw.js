@@ -21,7 +21,8 @@ const isDram = v => v >= 0x800000000n && v < 0x1000000000n;
 function attachGpuDraw(m, g, opts = {}) {
   const log = opts.log || (() => {});
   const maxPixels = Number(opts.maxPixels || 1 << 22);
-  const st = { on: true, pending: new Map(), jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, cpJobs: 0, cpFailed: 0, triangles: 0, geometry: new Map() };
+  const st = { on: true, pending: new Map(), jobs: 0, drawn: 0, failed: 0, skipped: 0, pixels: 0, last: null, history: [], taJobs: 0, taFailed: 0, cpJobs: 0, cpFailed: 0, triangles: 0, geometry: new Map(),
+    tileCache: typeof process !== 'undefined' && process.env && process.env.GFX_TILECACHE === '0' ? null : new Map() };   // agx_job.js, "unchanged tiles"; GFX_TILECACHE=0 draws every tile
   const H = s => { st.history.push(s); if (st.history.length > 100) st.history.shift(); log(s); };
   const rdp = (p, n = 8) => { try { return BigInt(m.readPhys(p, n)); } catch (e) { return null; } };
   // Firmware VAs are translated here from the firmware's own TTBR1 tables, not with the core's debug walk: that walk on an
@@ -167,7 +168,7 @@ function attachGpuDraw(m, g, opts = {}) {
     const prims = st.geometry.get(key) || []; st.geometry.delete(key);
     const lines = [];
     try {
-      const gm = gpuMem(c.root), r = (() => { try { return runFragmentJob({ mem: gm, record, log: s => lines.push(s), prims }); } finally { gm.flush(); } })();
+      const gm = gpuMem(c.root), r = (() => { try { return runFragmentJob({ mem: gm, record, log: s => lines.push(s), prims, tileCache: st.tileCache }); } finally { gm.flush(); } })();
       const t = r.textures[0];
       st.drawn++; st.pixels += r.stats.pixels;
       st.last = { cmdVA, rec, ctx: c.ctx, triangles: prims.length, surface: r.surfaces && r.surfaces[0], width: r.width, height: r.height, rt: t ? t.addr : null, rtPa: t ? walk(c.root, t.addr) : null, stats: r.stats, root: c.root };

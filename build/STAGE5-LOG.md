@@ -2435,3 +2435,12 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   again somewhere else; the firmware still used the old translation. On hardware the AP's TLBI ...OS reaches the GPU's processor. Here each CPU context has its own TLB, so the firmware's is now emptied whenever the AP has
   run (build/coproc.js). Before r153 the cache was dropped so often that this hardly showed. The firmware data abort at 0xffffffa000698138 (r157) was on the same page.
 - Integer textures can be read by whole texel (`smpi` with 32-bit coordinates). A replay from 4.54e11: 77 compute jobs, none stuck.
+## r158 (2026-12-22): unchanged screen tiles keep their pixels: a progress-bar frame costs 0.2 s instead of 0.84 s
+
+- With the faster core, about half the time of a cold boot went into drawing the progress bar: bursts of some 36 frames, 26M instructions apart, about 500 frames by 1.8e11.
+  Each frame ran the clear/load, triangle and end-of-tile programs for all 1.48M pixels, though only the bar changes.
+- A tile (32x32) follows from its programs, uniforms, textures, samplers and triangles, and from the tile's old pixels where the frame starts by loading them. agx_job.js hashes these; the
+  same key as the last time gives the bytes that were stored then. Everything is still drawn by the job's own programs the first time, and after any change.
+- Not reused: a tile whose programs load or store GPU memory, or sample the target outside the tile. The tile's counters are added as if it had run, because the GPU's timing uses them.
+- The page's read-back (gpu_present.js) uses a table per format: 38 ms instead of 156 ms a frame, same bytes.
+- Checked: tools/frame_check.cjs from 1.40e11 to 1.418e11, with and without (GFX_TILECACHE=0): 24 frames and the final state (registers, RAM) are identical; 32,706 of 34,944 tiles reused.

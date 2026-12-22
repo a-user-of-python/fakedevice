@@ -82,6 +82,29 @@ function setupTriangle(t) {
   return { a, b, c, persp, lin, covers, x0: Math.min(a.x, b.x, c.x), x1: Math.max(a.x, b.x, c.x), y0: Math.min(a.y, b.y, c.y), y1: Math.max(a.y, b.y, c.y) };
 }
 
+// ---- unchanged tiles (r158) ----
+// A screen tile's pixels follow from its programs, uniforms, textures and triangles alone, so a tile whose inputs are all the same as the last time a
+// target of this shape was drawn gets the same bytes again without running the programs. iOS redraws the whole screen for every step of its progress bar.
+// A frame usually starts by loading the old picture from its own target: then the tile's old pixels are one of its inputs.
+// Not reused: a tile whose programs loaded or stored GPU memory or sampled the target outside the tile.
+// The counters of the tile are added as if it had run: the GPU's timing model reads them (agx_hw.js).
+const HASHB = new ArrayBuffer(8), HASHF = new Float64Array(HASHB), HASHW = new Uint32Array(HASHB);
+class Hash {
+  constructor() { this.a = 0x9e3779b9 | 0; this.b = 0x85ebca6b | 0; this.n = 0; }
+  word(w) { this.a = Math.imul(this.a ^ w, 0x01000193); this.a ^= this.a >>> 15; this.b = Math.imul((this.b << 13 | this.b >>> 19) ^ w, 0xcc9e2d51 | 0) + 0x6b43a9b5 | 0; this.n++; }
+  bytes(u8) {                                                // any typed array; its length counts too
+    this.word(u8.byteLength); const b = u8.byteOffset & 3 ? u8.slice() : u8, w = new Int32Array(b.buffer, b.byteOffset, b.byteLength >> 2);
+    let x = this.a, y = this.b; for (let i = 0; i < w.length; i++) { const v = w[i]; x = Math.imul(x ^ v, 0x01000193); x ^= x >>> 15; y = Math.imul((y << 13 | y >>> 19) ^ v, 0xcc9e2d51 | 0) + 0x6b43a9b5 | 0; }
+    this.a = x; this.b = y; this.n += w.length;
+    if (b.byteLength & 3) { const t = new Uint8Array(b.buffer, b.byteOffset + (b.byteLength & ~3), b.byteLength & 3); for (const v of t) this.word(v); }
+    return this;
+  }
+  num(v) { HASHF[0] = v; this.word(HASHW[0]); this.word(HASHW[1]); return this; }
+  text(s) { this.word(s.length); for (let i = 0; i < s.length; i++) this.word(s.charCodeAt(i)); return this; }
+  get key() { return (this.a >>> 0).toString(36) + '.' + (this.b >>> 0).toString(36) + '.' + this.n.toString(36); }
+}
+const STATS = ['bgGroups', 'fragGroups', 'fragPixels', 'eotGroups', 'blocks', 'pixels'];
+
 // texture sampling (smpf/smpi): texture and sampler state from the pipeline's texture (0x17) and sampler (0x13) words
 function samplerFor(mem, p) {
   const tex = [], smp = [];
@@ -124,12 +147,12 @@ function samplerFor(mem, p) {
       for (let k = 0; k < chans.length; k++) { const v = out[chans[k]]; if (d32) { const w = fToBits(v), o = b + D.value + 2 * k; F[o] = w; F[o + 1] = w >>> 16; } else F[b + D.value + k] = fToHalf(v); }
     }
   };
-  return { lane, group };
+  return { lane, group, tex, smp, surf };
 }
 
 // prims: triangles from build/agx_ta.js runVertexJob (same tiler buffer); each is shaded with its own fragment pipeline
 // after the background program and before the end-of-tile program, in submission order, per tile (as a tile-based GPU).
-function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', tileSize, log = () => {}, prims = [] }) {
+function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', tileSize, log = () => {}, prims = [], tileCache = null }) {
   const usc = u64({ bytes: (va, n) => record.subarray(Number(va), Number(va) + n) }, 0x1b0n);
   const width = u32(record, 0xb0), height = u32(record, 0xb4);
   const tilesX = u32(record, 0x4c) & 0xffff, tilesY = u32(record, 0x4c) >>> 16;
@@ -149,12 +172,56 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const surfaces = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => { try { return new G12Surface(mem, t.addr + BigInt(24 * k), 'pbe'); } catch (e) { log('render target: ' + e.message); return null; } }));
   for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)})`);
 
+  // reuse: the tiles of the last job with a target of this shape (null: this job is drawn without the cache)
+  const target = surfaces[0], texHash = new Map(), surfaceBytes = S => S.layout === 0 ? S.stride * S.h : S.tilesX * S.tw * Math.ceil(S.h / S.th) * S.th * S.fmt.bpp;
+  const overlapsTarget = (va, n) => va < target.addr + BigInt(surfaceBytes(target)) && target.addr < va + BigInt(n);
+  let reuse = null, loadsOwn = false; const tileAt = [0, 0];
+  if (tileCache && T === 32 && surfaces.length === 1 && target && target.layout === 1 && target.tw >= 32 && target.th >= 32 && target.w === textures[0].width && target.h === textures[0].height) {
+    const shape = [width, height, target.w, target.h, target.key, target.swz.join('')].join(':');
+    reuse = tileCache.get(shape) || new Map(); tileCache.delete(shape); tileCache.set(shape, reuse);
+    while (tileCache.size > 4) tileCache.delete(tileCache.keys().next().value);
+  }
+  let touched = false;                                      // the tile's programs used memory that its key does not cover
+  const shaderMem = { bytes: (va, n) => mem.bytes(va, n), read(va, n) { touched = true; return mem.read(va, n); }, write(va, n, v) { touched = true; mem.write(va, n, v); } };
+  // everything a program can sample through a pipeline: descriptors, samplers and the texels themselves
+  const hashSampled = ({ tex, smp, surf }, h) => {
+    tex.forEach((va, i) => {
+      const S = surf(i); h.word(i);
+      if (!S.luma && S.addr === target.addr && S.w === target.w && S.h === target.h && S.layout === target.layout && S.key === target.key) {
+        // the target itself: its address does not matter, only the tile's old pixels do (added per tile)
+        h.text('own' + S.swz.join('')); loadsOwn = true;
+        const { texels, read } = G12Surface.prototype;
+        S.texels = (bx, by) => { if (bx !== tileAt[0] || by !== tileAt[1]) touched = true; return texels.call(S, bx, by); };
+        S.read = (x, y) => { if (x >> 5 !== tileAt[0] || y >> 5 !== tileAt[1]) touched = true; return read.call(S, x, y); };
+        S.readUint = (x, y) => { touched = true; return G12Surface.prototype.readUint.call(S, x, y); };
+        return;
+      }
+      h.bytes(mem.bytes(va, 24));
+      for (const P of S.luma ? [S.luma, S.chroma] : [S]) {
+        const n = surfaceBytes(P), k = P.addr + ':' + n; if (n > 1 << 26 || overlapsTarget(P.addr, n)) { reuse = null; return; }
+        if (!texHash.has(k)) texHash.set(k, new Hash().bytes(mem.bytes(P.addr, n)).key);
+        h.text(texHash.get(k));
+      }
+    });
+    smp.forEach((v, i) => { h.word(i); h.text(v.toString(16)); });
+  };
   const bgSample = samplerFor(mem, bg);
   const tris = prims.map(t => {
     const st = setupTriangle(t), fp = t.frag, uni = new Uint16Array(512); loadUniforms(mem, fp, uni);
     if (fp.preshader) { const g = new SimdGroup({ code: code(fp.preshader), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
     return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni, sample: samplerFor(mem, fp) };
   });
+  let jobKey = '';
+  if (reuse) {
+    const h = new Hash(); h.bytes(code(bg.shader)); h.bytes(bgUni); hashSampled(bgSample, h); h.bytes(code(eot.shader)); h.bytes(eotUni); jobKey = h.key;
+    for (const t of tris) {
+      const k = new Hash(); k.bytes(t.code); k.bytes(t.uni); hashSampled(t.sample, k);
+      for (const v of [t.a, t.b, t.c]) { k.num(v.x); k.num(v.y); }
+      for (const P of [t.persp, t.lin]) { k.word(P.length); for (const p of P) { k.num(p.a); k.num(p.b); k.num(p.c); } }
+      t.key = k.key;
+    }
+  }
+  stats.reused = 0;
   stats.fragGroups = 0; stats.fragPixels = 0;
   const TB = 128;                                           // tile buffer bytes per pixel (st_tile offsets are in bytes)
   // Tile buffer formats (r141): u8norm stores bytes (value * 255), i16 / f16 store the register's raw 16-bit halves
@@ -186,6 +253,16 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     for (const [p, q] of [[b, c], [c, a], [a, b]]) for (const [i, j] of [[0, 0], [T - 1, 0], [0, T - 1], [T - 1, T - 1]]) if (!(edgeF(p, q, x + i, y + j) > 1e-3)) return false;
     return true; };
   for (let ty = 0; ty * T < height; ty++) for (let tx = 0; tx * T < width; tx++) {
+    const binned = tris.filter(t => !(t.x1 < tx * T || t.x0 > (tx + 1) * T || t.y1 < ty * T || t.y0 > (ty + 1) * T));   // in order
+    const whole = reuse && tx * T < target.w && ty * T < target.h, edge = whole && ((tx + 1) * T > target.w || (ty + 1) * T > target.h);   // an edge block keeps its old bytes past the edge
+    const at = ty * 4096 + tx, tileVa = whole ? target.addr + BigInt(target.offset(tx * T, ty * T)) : 0n, tileBytes = whole ? T * T * target.fmt.bpp : 0;
+    const tileKey = whole ? binned.reduce((s, t) => s + '|' + t.key, jobKey) + (loadsOwn || edge ? '<' + new Hash().bytes(mem.bytes(tileVa, tileBytes)).key : '') : '';
+    tileAt[0] = tx; tileAt[1] = ty;
+    if (whole) {
+      const old = reuse.get(at);
+      if (old && old.key === tileKey) { mem.write(tileVa, old.out); STATS.forEach((k, i) => { stats[k] += old.stats[i]; }); stats.reused++; continue; }
+    }
+    const before = STATS.map(k => stats[k]); let stored = 0; touched = false;
     tb.fill(0);
     const tileHook = row => (G, l, I) => {
       const st = I.name === 'st_tile', r = st ? I.srcs[0] : I.dests[0], fmt = I.mods.format, esz = TFMT[fmt];
@@ -206,18 +283,17 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     for (let row = 0; row < T; row++) {
       const py = ty * T + row; if (py >= height) break;
       const lanes = Math.min(T, width - tx * T), mask = lanes >= 32 ? 0xffffffff : (1 << lanes) - 1;
-      const g = new SimdGroup({ code: code(bg.shader), mem, uniforms: bgUni.slice(), lanesActive: mask, tile: tileHook(row), sample: bgSample.lane, groupHooks: { sample: bgSample.group, tile: tileGroup(row) },
+      const g = new SimdGroup({ code: code(bg.shader), mem: shaderMem, uniforms: bgUni.slice(), lanesActive: mask, tile: tileHook(row), sample: bgSample.lane, groupHooks: { sample: bgSample.group, tile: tileGroup(row) },
         sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0 });
       g.run(1e5); g.release(); stats.bgGroups++;
     }
-    for (const t of tris) {                                  // triangles binned to this tile, in order
-      if (t.x1 < tx * T || t.x0 > (tx + 1) * T || t.y1 < ty * T || t.y0 > (ty + 1) * T) continue;
+    for (const t of binned) {
       const full = inside(t, tx, ty);
       for (let row = 0; row < T; row++) {
         const py = ty * T + row; if (py >= height) break;
         let mask = 0; if (full) { const n = Math.min(T, width - tx * T); mask = n >= 32 ? -1 : (1 << n) - 1; } else for (let i = 0; i < T && tx * T + i < width; i++) if (t.covers(tx * T + i + 0.5, py + 0.5)) mask |= 1 << i;
         if (!mask) continue;
-        const g = new SimdGroup({ code: t.code, mem, uniforms: t.uni.slice(), lanesActive: mask >>> 0, tile: tileHook(row), sample: t.sample.lane, groupHooks: { sample: t.sample.group, tile: tileGroup(row), iter: iterGroup(t, tx, py) },
+        const g = new SimdGroup({ code: t.code, mem: shaderMem, uniforms: t.uni.slice(), lanesActive: mask >>> 0, tile: tileHook(row), sample: t.sample.lane, groupHooks: { sample: t.sample.group, tile: tileGroup(row), iter: iterGroup(t, tx, py) },
           sr: (name, l) => name === 'thread_in_grid_x' ? tx * T + l : name === 'thread_in_grid_y' ? py : 0,
           varyings: (G, l, I) => {
             const d = I.dests[0], cf = I.srcs[0].value, n = d.count || 1, x = tx * T + l + 0.5, y = py + 0.5;
@@ -231,14 +307,15 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
         g.run(1e5); g.release(); stats.fragGroups++; for (let m = mask; m; m &= m - 1) stats.fragPixels++;
       }
     }
-    const g = new SimdGroup({ code: code(eot.shader), mem, uniforms: eotUni.slice(), lanesActive: 1,
+    const g = new SimdGroup({ code: code(eot.shader), mem: shaderMem, uniforms: eotUni.slice(), lanesActive: 1,
       block: (G, l, I) => {                                  // imgwblk: srcs[0] = tile buffer byte offset, srcs[2] = texture
         if (I.mods.explicit_coords) throw new Error('imgwblk with explicit coordinates not modelled');
         const off = Number(G.read(l, I.srcs[0], 16)), t = textures[I.srcs[2].value], S = surfaces[I.srcs[2].value], fmt = I.mods.format;
         if (!t) throw new Error('imgwblk texture ' + I.srcs[2].value + ' not bound');
         if ((fmt === 'i16' || fmt === 'f16') && S && T === 32 && !(off & 1) && S.w === t.width && S.h === t.height && S.writeHalfBlock(tx, ty, tb16, off >> 1, TB >> 1)) {
-          stats.pixels += Math.max(0, Math.min(T, t.width - tx * T)) * Math.max(0, Math.min(T, t.height - ty * T)); stats.blocks++; return;
+          stats.pixels += Math.max(0, Math.min(T, t.width - tx * T)) * Math.max(0, Math.min(T, t.height - ty * T)); stats.blocks++; stored++; return;
         }
+        stored = NaN;                                          // not the one whole-block store the cache can repeat
         for (let row = 0; row < T; row++) for (let i = 0; i < T; i++) {
           const x = tx * T + i, y = ty * T + row; if (x >= t.width || y >= t.height) continue;
           const s0 = (row * T + i) * TB + off;
@@ -256,9 +333,10 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
         stats.blocks++;
       } });
     g.run(1e5); stats.eotGroups++;
+    if (whole && reuse) { if (stored === 1 && !touched) reuse.set(at, { key: tileKey, out: mem.bytes(tileVa, tileBytes), stats: STATS.map((k, i) => stats[k] - before[i]) }); else reuse.delete(at); }
   }
   log(`ran preshader x${stats.preshader}, background x${stats.bgGroups} groups, ${tris.length} triangle(s): fragment x${stats.fragGroups} groups / ${stats.fragPixels} pixels, end-of-tile x${stats.eotGroups}, ${stats.blocks} block stores, ${stats.pixels} pixels written`);
   return { width, height, tile: T, bg, eot, textures, surfaces, stats };
 }
 
-module.exports = { runFragmentJob, parsePipeline, loadUniforms, samplerFor, parseTexture, morton };
+module.exports = { runFragmentJob, parsePipeline, loadUniforms, samplerFor, parseTexture, morton, Hash };
