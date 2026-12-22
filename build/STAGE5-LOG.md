@@ -2578,3 +2578,18 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   instructions, so most of a boot with DISP_VSYNC=1 (the default of tools/frame_run.cjs) was interrupt handling. The line is a level: clearing the last status bit now lowers it. One interrupt per vsync since.
 - First GPU frame of a boot from power-on: 1.7e10 instructions (with the storm: none by 2.67e10). Instruction counts of milestones in earlier vsync boots do not compare with new ones.
 - Found with a profile of the running boot: more than half the host time was device accesses. AIC counts per interrupt are in m.dev.aic.ev.
+
+## Timings of r170-r172 (2026-12-22)
+
+Old = bad6d9f, new = r172, taking turns on the same 2.8 GHz host (about half as fast as the host of the 42.6 min boot), two runs each, same state hashes:
+
+| stretch | old MIPS | new MIPS |
+|---|---|---|
+| power-on to 3e9 | 63, 64 | 56, 64 |
+| 1.2e9 from 8e9 | 46, 48 | 66, 64 |
+| 1.2e9 from 2e10 | 47, 48 | 72, 80 |
+| 1.2e9 from 4e10 | 47, 52 | 70, 68 |
+
+- Nothing gained before 3e9. The 43 -> 75 / 53 -> 78 in r170 and r171 are single runs; this table is the better figure.
+- Power-on to the tenth GPU frame, DISP_VSYNC=1: old 940 s (5.0e10 instructions), new under 343 s (under 2e10), mostly r172.
+- Power-on to 3e11 with r172: 4,171 s (69.5 min), 72 MIPS, 543 frames, no panic. Not comparable with the 42.6 min: another host, and that boot had the interrupt storm.
