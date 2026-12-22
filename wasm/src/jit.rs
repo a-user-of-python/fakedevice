@@ -1,6 +1,6 @@
 //! Page JIT: compiles the code reached so far in a hot 4 KB page into one WebAssembly function `(machine, left) -> left`,
 //! where `left` is the number of instructions that may still run. The host compiles functions in batches (one module each)
-//! against the core's own memory; the module puts them into the core's function table and the core calls them by index.
+//! against the core's own memory and puts them into the core's function table; the core calls them by index.
 //!
 //! Shape: the page is cut into runs of instructions, each starting at an entry (a branch target, a return address, a place the
 //! interpreter entered). A br_table on the PC picks the run; a direct branch forward inside the page is a wasm branch, a
@@ -36,7 +36,7 @@ const VOID: u8 = 0x40;
 
 const BR_IF: u8 = 0x0d; const I32_STORE: u8 = 0x36; const LOOP: u8 = 0x03; const BLOCK: u8 = 0x02; const BR: u8 = 0x0c; const BR_TABLE: u8 = 0x0e; const ELSE: u8 = 0x05;
 const I64_DIV_U: u8 = 0x80; const I64_DIV_S: u8 = 0x7f; const I64_CLZ: u8 = 0x79; const I32_CLZ: u8 = 0x67;
-const I64_EQ: u8 = 0x51; const I32_MUL: u8 = 0x6c; const I32_SHR_U: u8 = 0x76; const I32_AND_: u8 = 0x71; const I32_EQ_: u8 = 0x46; const RETURN_CALL_INDIRECT: u8 = 0x13; const I32_GE_U: u8 = 0x4f; const I32_LT_U: u8 = 0x49;
+const I64_EQ: u8 = 0x51; const I32_MUL: u8 = 0x6c; const I32_SHR_U: u8 = 0x76; const I32_AND_: u8 = 0x71; const I32_EQ_: u8 = 0x46; const RETURN_CALL: u8 = 0x12; const I32_GE_U: u8 = 0x4f; const I32_LT_U: u8 = 0x49;
 const BRT: u8 = BR_TABLE;
 
 // params: 0 machine base, 1 instructions left; locals: i64 2..=8, i32 9..=11
@@ -82,7 +82,7 @@ impl Addrs {
     }
 }
 // functions every module imports
-const F_STEP: u32 = 0; const F_COND: u32 = 1; const F_SIMD: u32 = 2; const NIMPORT: u32 = 3;
+const F_STEP: u32 = 0; const F_COND: u32 = 1; const F_SIMD: u32 = 2; const F_GO: u32 = 3; const NIMPORT: u32 = 4;
 
 /// A memory access of a run: bytes lo..hi from value `val`.
 struct Acc { val: u32, store: bool, lo: i64, hi: i64 }
@@ -865,7 +865,7 @@ pub(crate) fn compile_page(m: &Machine, page: u64, host: *const u8, seen: &[bool
         e.mem(I64_LOAD, 3, 0);
         e.get(LPC); e.i64c(12); e.b(I64_SHR_U); e.get(LPC); e.i64c(52); e.b(I64_SHR_U); e.b(I32_WRAP); e.i32c(8); e.b(I32_AND); e.get(LBASE); e.b(I32_ADD); e.mem(I64_LOAD, 3, a.tagk); e.b(I64_OR); e.b(I64_EQ);
         e.b(IF); e.b(VOID); e.get(LE); e.mem(I32_LOAD, 2, 8); e.b(LTEE); e.u(LS as u64); e.b(IF); e.b(VOID);
-        e.get(LBASE); e.get(LLEFT); e.get(LS); e.b(RETURN_CALL_INDIRECT); e.u(0); e.u(0);
+        e.get(LBASE); e.get(LLEFT); e.get(LS); e.b(RETURN_CALL); e.u(F_GO as u64);
         e.b(END); e.b(END); e.b(END);
     }
     e.get(LLEFT); e.b(RETURN);
@@ -878,24 +878,27 @@ pub(crate) fn compile_page(m: &Machine, page: u64, host: *const u8, seen: &[bool
     let mut o = E { c: Vec::new() }; o.u(f.c.len() as u64); o.c.extend(f.c); o.c
 }
 
-/// One module for a batch of compiled pages. Its element segment puts them into the core's function table at `base`.
-/// (A module per page would cost milliseconds each: instantiating gets slower with every live instance.)
-pub(crate) fn module(fns: &[Vec<u8>], base: u32) -> Vec<u8> {
+/// One module for a batch of compiled pages, exporting function i as "i". (A module per page would cost milliseconds each.)
+/// It does not import the core's function table: the engine keeps a copy of an imported table for every module, a megabyte each.
+/// So the host puts the functions into the table, and pages reach each other through `go`, a function of a module that has it.
+pub(crate) fn module(fns: &[Vec<u8>]) -> Vec<u8> {
     let mut m = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
     let sec = |m: &mut Vec<u8>, id: u8, content: &[u8]| { m.push(id); let mut e = E { c: Vec::new() }; e.u(content.len() as u64); m.extend(e.c); m.extend(content); };
-    sec(&mut m, 1, &[2, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f]);   // types: 0 (i32, i32) -> i32, 1 (i32 x 4) -> i32
-    let mut imp = vec![2 + NIMPORT as u8]; let name = |imp: &mut Vec<u8>, n: &str| for s in ["env", n] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); };
+    // types: 0 (i32, i32) -> i32, 1 (i32 x 4) -> i32, 2 (i32 x 3) -> i32
+    sec(&mut m, 1, &[3, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f]);
+    let mut imp = vec![1 + NIMPORT as u8]; let name = |imp: &mut Vec<u8>, n: &str| for s in ["env", n] { imp.push(s.len() as u8); imp.extend(s.as_bytes()); };
     name(&mut imp, "mem"); imp.extend([0x02, 0x00, 0x00]);
-    name(&mut imp, "tab"); imp.extend([0x01, 0x70, 0x00, 0x00]);                     // table: funcref, min 0
     name(&mut imp, "step"); imp.extend([0x00, 0x01]);                                // function 0: Machine::jit_step
     name(&mut imp, "cond"); imp.extend([0x00, 0x00]);                                // function 1: Machine::cond_holds
     name(&mut imp, "simd"); imp.extend([0x00, 0x01]);                                // function 2: Machine::jit_simd
+    name(&mut imp, "go"); imp.extend([0x00, 0x02]);                                  // function 3: tail-calls table function `arg 2` with (arg 0, arg 1)
     sec(&mut m, 2, &imp);
     let n = fns.len() as u64;
     let mut f = E { c: Vec::new() }; f.u(n); for _ in 0..n { f.u(0); }
     sec(&mut m, 3, &f.c);
-    let mut el = E { c: Vec::new() }; el.u(1); el.u(0); el.i32c(base); el.b(0x0b); el.u(n); for i in 0..n { el.u(i + NIMPORT as u64); }
-    sec(&mut m, 9, &el.c);
+    let mut ex = E { c: Vec::new() }; ex.u(n);
+    for i in 0..n { let s = i.to_string(); ex.u(s.len() as u64); ex.c.extend(s.as_bytes()); ex.b(0); ex.u(i + NIMPORT as u64); }
+    sec(&mut m, 7, &ex.c);
     let mut code = E { c: Vec::new() }; code.u(n); for b in fns { code.c.extend_from_slice(b); }
     sec(&mut m, 10, &code.c);
     m

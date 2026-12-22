@@ -619,6 +619,8 @@ const JIT_COUNT: u32 = 256;
 const JIT_WAIT: u64 = u64::MAX;
 /// Bytes of code after which a module is made at once: a browser's main thread may refuse to compile more than a few MB.
 const JIT_BYTES: usize = 2 << 20;
+/// Function-table slots for compiled pages: every region can hold one, and some wait to be freed.
+const JIT_SLOTS: u32 = RN as u32 + 4096;
 /// Most pages per module.
 pub(crate) const JIT_BATCH: usize = 64;
 /// Region::func while the page waits in the queue, and when it cannot be compiled.
@@ -751,15 +753,17 @@ impl Machine {
     }
     /// Hands the compiled pages waiting in the queue to the host as one module; they run from then on.
     pub(crate) fn jit_install<H: Host>(&mut self, h: &mut H) {
-        for f in self.jit_dead.drain(..) { h.jit_drop(f); }
+        for f in self.jit_dead.drain(..) { h.jit_drop(f); self.jit_slots.push(f); }
         if self.jit_queue.is_empty() { return; }
         let q = std::mem::take(&mut self.jit_queue);
-        let n = q.len() as u32; let base = h.jit_table(n);
+        if !self.jit_grown { self.jit_grown = true; let base = h.jit_table(JIT_SLOTS); if base != 0 { self.jit_slots.extend((base..base + JIT_SLOTS).rev()); } }
         let (keys, fns): (Vec<_>, Vec<_>) = q.into_iter().map(|(s, id, f)| ((s, id), f)).unzip();
-        let ok = base != 0 && h.jit(&crate::jit::module(&fns, base));
+        let at: Vec<u32> = if self.jit_slots.len() < fns.len() { Vec::new() } else { self.jit_slots.split_off(self.jit_slots.len() - fns.len()) };
+        let ok = !at.is_empty() && h.jit(&crate::jit::module(&fns), &at);
+        if !ok { self.jit_slots.extend(&at); }
         for (i, (s, id)) in keys.into_iter().enumerate() {
             let r = &mut self.regions[s as usize];
-            if r.func == QUEUED && r.id == id { r.func = if ok { base + i as u32 } else { NONE }; } else if ok { self.jit_dead.push(base + i as u32); }
+            if r.func == QUEUED && r.id == id { r.func = if ok { at[i] } else { NONE }; } else if ok { self.jit_dead.push(at[i]); }
         }
         self.jumps.fill(crate::Jump::EMPTY);
     }

@@ -12,7 +12,7 @@ mod imports {
         pub fn host_mmio_write(addr: u64, val: u64, size: u32);
         pub fn host_irq_pin() -> u32;
         pub fn host_jit_table(n: u32) -> u32;
-        pub fn host_jit(ptr: *const u8, len: u32) -> u32;
+        pub fn host_jit(ptr: *const u8, len: u32, at: *const u32, n: u32) -> u32;
         pub fn host_jit_drop(f: u32);
     }
 }
@@ -30,7 +30,7 @@ impl Host for JsHost {
     #[cfg(target_arch = "wasm32")]
     fn jit_table(&mut self, n: u32) -> u32 { unsafe { imports::host_jit_table(n) } }
     #[cfg(target_arch = "wasm32")]
-    fn jit(&mut self, wasm: &[u8]) -> bool { unsafe { imports::host_jit(wasm.as_ptr(), wasm.len() as u32) != 0 } }
+    fn jit(&mut self, wasm: &[u8], at: &[u32]) -> bool { unsafe { imports::host_jit(wasm.as_ptr(), wasm.len() as u32, at.as_ptr(), at.len() as u32) != 0 } }
     #[cfg(target_arch = "wasm32")]
     fn jit_drop(&mut self, f: u32) { unsafe { imports::host_jit_drop(f) } }
 }
@@ -51,6 +51,8 @@ pub extern "C" fn krnl_buf(len: u32) -> *mut u8 { unsafe { BUF.clear(); BUF.resi
 pub extern "C" fn krnl_load(addr: u64) { unsafe { let b = std::mem::take(&mut BUF); m().load_bytes(addr, &b); } }
 /// Interpreter fallback for compiled pages (called through the function table; see jit.rs).
 #[no_mangle] pub extern "C" fn krnl_jit_step(mp: *mut Machine, insn: u32, at: u32, left: u32) -> u32 { unsafe { (*mp).jit_step(&mut JsHost, insn, at, left) } }
+/// Pages compiled so far.
+#[no_mangle] pub extern "C" fn krnl_jit_pages() -> u32 { m().jit_id }
 /// The same for a SIMD&FP data-processing word.
 #[no_mangle] pub extern "C" fn krnl_jit_simd(mp: *mut Machine, insn: u32, at: u32, left: u32) -> u32 { unsafe { (*mp).jit_simd(&mut JsHost, insn, at, left) } }
 /// Does condition `cond` hold? For compiled pages, when they cannot tell from an operand pair.

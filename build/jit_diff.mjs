@@ -67,15 +67,14 @@ const dump = m => { const o = {}; for (let i = 0; i < 31; i++) o['x' + i] = m.ge
 // words the interpreter does not run (undefined encodings) end a program early: leave them out
 const known = new Map(); const ok = w => { if (!known.has(w)) { init(7); I.loadBytes(BASE, bytes([w, 0xD4400000])); I.run(1); known.set(w, I.status === 'ready' || I.status === 'wfi'); } return known.get(w); };
 let bad = 0, ran = 0, compiled = 0;
-const size = () => J.exports.__indirect_function_table.length;
 for (let p = 0; p < PROGS && bad < 5; p++) {
   s = (Math.imul(p + 1, 0x9E3779B9) ^ (+(process.argv[3] || 1))) >>> 0; const words = [], names = [];
   const only = n(3) === 0 ? mem : null;                         // every third program is mostly memory accesses, so that they share lookups
   while (words.length < LEN) { const g = only && n(6) ? pick(only) : pick(groups); const keep = s; const w = F[g](words.length); const next = rnd(); if (ok(w)) { words.push(w); names.push(g); } s = next ^ keep; }
   for (let i = 0; i < 12; i++) words.push(0xD4400000);           // HLT
   const code = bytes(words); I.loadBytes(BASE, code); J.loadBytes(BASE, code);
-  const before = size(); init(p * 1000 + 5); for (let i = 0; i < 700; i++) { J.pc = BASE; J.setStatus('ready'); J.run(1000); }      // until it is compiled, along every path
-  if (size() > before) compiled++;
+  const before = J.exports.krnl_jit_pages(); init(p * 1000 + 5); for (let i = 0; i < 700; i++) { J.pc = BASE; J.setStatus('ready'); J.run(1000); }      // until it is compiled, along every path
+  if (J.exports.krnl_jit_pages() > before) compiled++;
   for (let t = 0; t < TRIALS; t++) {
     const seed = p * 1000 + 100 + t; init(seed); const budget = t % 3 === 2 ? 1 + n(LEN) : 100000;
     I.run(budget); J.run(budget); ran += I.icount;

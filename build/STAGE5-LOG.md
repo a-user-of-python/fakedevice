@@ -2366,11 +2366,13 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Every write to TTBR0 (each process switch) emptied the TLB, the host-page caches and, through them, the decoded blocks. They are now tagged with an epoch per address space
   and half (sys.rs, "Regime"): a switch back finds everything again, TLBI by address or ASID drops only what it names, and blocks are keyed by host address, so all processes share them.
 - 95 % of the instructions come from 400-700 code pages at a time. The page JIT (wasm/src/jit.rs) is rewritten for that: pages hot enough (16,384 block entries) are compiled in batches,
-  one module per run slice, whose element segment fills the core's function table; pages call each other by tail call; accesses off one base register share one address lookup;
+  one module per run slice; the host puts the functions into the core's function table, and pages call each other by tail call; accesses off one base register share one address lookup;
   vector, hash, pointer-authentication, atomic, exclusive and carry instructions run in compiled code. What is left goes through the interpreter one word at a time. Code of retired pages is freed.
 - Also: NZCV is worked out only when read, system registers sit in a flat table, a write to a code page drops only that page's blocks.
 - Results, same state (registers, RAM, UART) at the end: 12e9 to 16e9: 51 MIPS interpreted, 87 compiled in an early version; now 105-110 over the first 2e9 after a restore and 120-140 once warm.
   Host noise is +-25 %, so compare runs made one after another.
+- TRAP: a compiled module must not import the core's function table. V8 keeps a copy of an imported table for every module (32 bytes a slot), so a boot ran out of heap at 7.7e10
+  with 6 GB of them. One small module (the hub in wasm_machine.cjs, pageJit) imports it and makes the tail calls for all pages.
 - On by default, in the page too. KJIT=0 (Node) turns it off. Without tail calls in the engine, pages return to the run loop between each other.
 - The layout of Machine, CpuCtx and the statics changed: whole-memory snapshots of older cores only restore on their own .wasm. New snapshots hold architectural state plus RAM by physical
   address, so any later core build can restore them (port_core.sh / port_snap.cjs are only for older ones).

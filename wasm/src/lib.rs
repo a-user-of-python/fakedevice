@@ -34,7 +34,7 @@ pub trait Host {
     /// Reserves `n` consecutive function-table slots for compiled pages (jit.rs); returns the first (0 = no JIT).
     fn jit_table(&mut self, _n: u32) -> u32 { 0 }
     /// Instantiates a JIT module, which installs its functions in the table itself.
-    fn jit(&mut self, _wasm: &[u8]) -> bool { false }
+    fn jit(&mut self, _wasm: &[u8], _at: &[u32]) -> bool { false }
     /// Nothing calls table function `f` any more.
     fn jit_drop(&mut self, _f: u32) {}
 }
@@ -172,6 +172,8 @@ pub struct Machine {
     pub(crate) jit_miss: u32,
     /// Functions of retired pages, for the host to free.
     pub(crate) jit_dead: Vec<u32>,
+    /// Free slots of the function table, once it has grown to hold compiled pages.
+    pub(crate) jit_slots: Vec<u32>, pub(crate) jit_grown: bool,
     /// Block entries into a page before it is compiled (fast::JIT_THRESHOLD, less in tests).
     pub(crate) jit_threshold: u32,
     /// icount when the oldest page of jit_queue was compiled.
@@ -319,7 +321,7 @@ impl Machine {
             pac_lo: (1u64 << 39) - 1, pac_hi: (1u64 << 39) - 1, tbi: [0; 2], mmu_stat: [0; 5], pc_ring: [0; 64], pc_ring_idx: 0, svc_ring: Vec::new(), svc_idx: 0, svc_on: false, svc_break: Vec::new(), svc_hit: false, svc_thread: 0,
             dcache: vec![(u32::MAX, fast::D_EMPTY); fast::DCACHE].into_boxed_slice(),
             vrc: vec![VEnt::EMPTY; VC].into_boxed_slice(), vwc: vec![VEnt::EMPTY; VC].into_boxed_slice(),
-            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), tagk: [1 << 52 | 1 << 62, 2 << 52 | 1 << 62], jumps: vec![Jump::EMPTY; VC].into_boxed_slice(), code_bits: vec![0; 1 << 14].into_boxed_slice(), code_gen: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_miss: 0, jit_dead: Vec::new(), jit_threshold: fast::JIT_THRESHOLD, jit_since: 0, jit_left: 0, jit_end: 0, bp: 0, bp_hit: false, jit_queue: Vec::new(), jit_id: 0, regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), reached: Default::default(), jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
+            vfc: vec![VEnt::EMPTY; VC].into_boxed_slice(), tagk: [1 << 52 | 1 << 62, 2 << 52 | 1 << 62], jumps: vec![Jump::EMPTY; VC].into_boxed_slice(), code_bits: vec![0; 1 << 14].into_boxed_slice(), code_gen: Default::default(), code_epoch: 1, jit_on: false, jit_exit: 0, jit_miss: 0, jit_dead: Vec::new(), jit_slots: Vec::new(), jit_grown: false, jit_threshold: fast::JIT_THRESHOLD, jit_since: 0, jit_left: 0, jit_end: 0, bp: 0, bp_hit: false, jit_queue: Vec::new(), jit_id: 0, regions: vec![fast::REGION_EMPTY; fast::RN].into_boxed_slice(), reached: Default::default(), jit_chain: false, poll_chunk: 0, poll_addr: u64::MAX, poll_val: 0, poll_n: 0,
             blocks: vec![fast::Blk::EMPTY; fast::BLKN].into_boxed_slice(), recs: Vec::with_capacity(fast::RECN),
         }
     }

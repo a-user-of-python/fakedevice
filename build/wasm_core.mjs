@@ -2,6 +2,8 @@
 // machine object whose shape follows emu.js's createMachine where it overlaps.
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import wasmMachine from './wasm_machine.cjs';
+const { pageJit } = wasmMachine;
 
 const STATUS = ['ready', 'halted', 'trap', 'undefined', 'wfi'];
 const M64 = (1n << 64n) - 1n;
@@ -15,14 +17,7 @@ export async function createWasmMachine(onUart = () => {}, host = {}) {
       host_uart_tx: b => onUart(b),
       host_mmio_read: (a, s) => BigInt.asIntN(64, host.mmioRead ? host.mmioRead(u(a), s) : 0n),
       host_mmio_write: (a, v, s) => { if (host.mmioWrite) host.mmioWrite(u(a), u(v), s); },
-      // page JIT: a module of compiled pages puts its functions into the core's table (see wasm/src/jit.rs)
-      host_jit_table: n => e.__indirect_function_table.grow(n),
-      host_jit: (ptr, len) => {
-        const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr >>> 0, len).slice());
-        new WebAssembly.Instance(mod, { env: { mem: e.memory, tab: e.__indirect_function_table, step: e.krnl_jit_step, cond: e.krnl_jit_cond, simd: e.krnl_jit_simd } });
-        return 1;
-      },
-      host_jit_drop: f => e.__indirect_function_table.set(f, null),
+      ...pageJit(() => e).imports,
       host_irq_pin: () => (host.irqPin ? (host.irqPin() ? 1 : 0) : (e ? Number(e.krnl_get_state(6)) : 0)),
     },
   });

@@ -17,6 +17,34 @@ const i64 = v => BigInt.asIntN(64, BigInt(v));
 const WASM = process.env.KRNL_WASM || path.join(__dirname, "../wasm/target/wasm32-unknown-unknown/release/krnl_core.wasm");
 let module_ = null;
 
+// Host side of the page JIT (wasm/src/jit.rs). Batches of compiled pages arrive as one module over the core's memory; its functions go
+// into the core's function table, where the core calls them by index. exports: () => the core's exports.
+function pageJit(exports) {
+  const stats = { compiled: 0, ms: 0, bytes: 0, failed: 0 };
+  // go(machine, left, f): tail-calls table function f with (machine, left); compiled pages reach each other through it.
+  const HUB = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 14, 2, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, 2, 13, 1, 3, 0x65, 0x6e, 0x76, 3, 0x74, 0x61, 0x62, 1, 0x70, 0, 0,
+    3, 2, 1, 1, 7, 6, 1, 2, 0x67, 0x6f, 0, 0, 10, 13, 1, 11, 0, 0x20, 0, 0x20, 1, 0x20, 2, 0x13, 0, 0, 0x0b]);
+  let tailCalls = false; try { tailCalls = WebAssembly.validate(HUB); } catch (_) {}
+  let env = null;
+  const imports = {
+    host_jit_table: n => exports().__indirect_function_table.grow(n),
+    host_jit: (ptr, len, at, n) => {
+      const t0 = performance.now(), e = exports(), t = e.__indirect_function_table;
+      try {
+        if (!env) env = { mem: e.memory, step: e.krnl_jit_step, cond: e.krnl_jit_cond, simd: e.krnl_jit_simd,
+          go: tailCalls ? new WebAssembly.Instance(new WebAssembly.Module(HUB), { env: { tab: t } }).exports.go : () => 0 };
+        const x = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr >>> 0, len).slice()), { env }).exports;
+        const slots = new Uint32Array(e.memory.buffer, at >>> 0, n);
+        for (let i = 0; i < n; i++) t.set(slots[i], x[i]);
+      } catch (err) { if (!stats.failed++) console.warn("page JIT: " + err.message + " (those pages stay interpreted)"); return 0; }
+      stats.bytes += len; stats.compiled++; stats.ms += performance.now() - t0;
+      return 1;
+    },
+    host_jit_drop: f => exports().__indirect_function_table.set(f, null),   // a module's code goes once all its functions are dropped
+  };
+  return { imports, stats, tailCalls };
+}
+
 function createMachine(onUart = () => {}, onLog = () => {}) {
   if (!module_) { const bin = fs.readFileSync(WASM); module_ = new WebAssembly.Module(bin); module_.hash = require("crypto").createHash("sha1").update(bin).digest("hex"); }
   const devices = [], mmioLog = new Map(), uartRxQueue = [];
@@ -60,35 +88,21 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     const k = "0x" + addr.toString(16);
     mmioLog.set(k, (mmioLog.get(k) || 0) + 1);
   }
+  const jit = pageJit(() => e);
   const instance = new WebAssembly.Instance(module_, { env: {
     host_uart_tx: b => onUart(b),
     host_mmio_read: (a, s) => i64(ctx ? cpRead(u(a), s) : mmioRead(u(a), s)),
     host_mmio_write: (a, v, s) => ctx ? cpWrite(u(a), u(v), s) : mmioWrite(u(a), u(v), s),
     host_irq_pin: () => ((ctx ? cp.irqPin : irqPin) ? 1 : 0),
-    host_jit_table: n => e.__indirect_function_table.grow(n),
-    host_jit: (ptr, len) => jitInstall(ptr, len),
-    host_jit_drop: f => e.__indirect_function_table.set(f, null),   // a module's code goes once all its functions are dropped
+    ...jit.imports,
   } });
   const e = instance.exports;
-  // Page JIT (wasm/src/jit.rs): batches of compiled pages arrive as one module over the core's memory, which puts its
-  // functions into the core's function table; the core calls them by index.
-  let jitModules = 0, jitFailed = 0, jitMs = 0, jitBytes = 0;
-  function jitInstall(ptr, len) {
-    const t0 = performance.now();
-    try {
-      const mod = new WebAssembly.Module(new Uint8Array(e.memory.buffer, ptr >>> 0, len).slice());
-      new WebAssembly.Instance(mod, { env: { mem: e.memory, tab: e.__indirect_function_table, step: e.krnl_jit_step, cond: e.krnl_jit_cond, simd: e.krnl_jit_simd } });
-    } catch (err) { if (!jitFailed++) console.warn("page JIT: " + err.message + " (those pages stay interpreted)"); return 0; }
-    jitBytes += len; jitModules++; jitMs += performance.now() - t0;
-    return 1;
-  }
   e.krnl_reset();
   e.krnl_set_state(13, 1n);
-  const TAILCALL = (() => { try { return WebAssembly.validate(new Uint8Array([0,0x61,0x73,0x6d,1,0,0,0, 1,4,1,0x60,0,0, 3,2,1,0, 4,4,1,0x70,0,1, 10,9,1,7,0,0x41,0,0x13,0,0,0x0b])); } catch (_) { return false; } })();
   // Pages chain into each other by tail calls where the engine has them.
   let jitOn = true;
   if (process.env.KJIT === '0') jitOn = false;   // Node only: interpreter alone
-  if (jitOn) { e.krnl_set_state(15, 1n); if (TAILCALL) e.krnl_set_state(19, 1n); }
+  if (jitOn) { e.krnl_set_state(15, 1n); if (jit.tailCalls) e.krnl_set_state(19, 1n); }
   if (process.env.POLLSKIP) e.krnl_set_state(20, BigInt(process.env.POLLSKIP));   // poll fast-forward chunk (virtual-time units); opt-in, shifts icount milestones
   const isRam = a => a >= DRAM_BASE && a < DRAM_END;
   const sizeMask = s => (s >= 8 ? M64 : (1n << BigInt(8 * s)) - 1n);
@@ -226,9 +240,9 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
     },
     queueUartRx(text) { for (const ch of String(text)) uartRxQueue.push(ch.charCodeAt(0) & 0xFF); },
     getV(i) { return u(e.krnl_get_v(i, 0)) | (u(e.krnl_get_v(i, 1)) << 64n); },
-    get jitStats() { return { compiled: jitModules, ms: Math.round(jitMs), bytes: jitBytes, failed: jitFailed }; },
+    get jitStats() { return { ...jit.stats, ms: Math.round(jit.stats.ms) }; },
     setJit() {},                                  // emu.js's own JIT switch; ours is KJIT
-    get jitCompiled() { return jitModules; },
+    get jitCompiled() { return jit.stats.compiled; },
     run(max) {
       const s = this.status;
       if (s !== "ready") return s;
@@ -239,4 +253,4 @@ function createMachine(onUart = () => {}, onLog = () => {}) {
   };
 }
 
-module.exports = { createMachine, DRAM_BASE, UART_BASE };
+module.exports = { pageJit, createMachine, DRAM_BASE, UART_BASE };
