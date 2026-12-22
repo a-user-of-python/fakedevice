@@ -1470,6 +1470,10 @@ function makeDispVsync(m, aic, win, cfg = {}) {
   win.snapshot = () => Object.assign(snap(), { vs: { ...s, st: s.st.toString() } });
   win.restore = x => { rest(x); if (x.vs) { Object.assign(s, x.vs, { st: BigInt(x.vs.st) }); aic.raise(IRQ, s.high ? 1 : 0); } };
   win.vsync = s;
+  // Wall-clock display refresh while the CPU idles with no scheduled wake (WFI, fire_at_vt=INFINITY):
+  // advance virtual idle time by one refresh period and fire the vsync, so the idle CPU still gets its
+  // frame-start IRQ and rendering/animation can continue (a real panel refreshes regardless of the CPU).
+  win.idleRefresh = () => { if (m.advanceIdle) m.advanceIdle(PERIOD); win.slice(Number(m.icount) + Number(m.idleSkip || 0)); };
   win.slice = ic => {
     if (s.high && ic - s.high >= PULSE) { s.high = 0; aic.raise(IRQ, 0); }
     if (ic >= START && ic >= s.next) { s.next = ic + PERIOD; s.st |= BIT; s.count++; if (!s.high) { s.high = ic || 1; aic.raise(IRQ, 1); } }
@@ -1595,7 +1599,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   if ((tickers.length || blockers.length) && !m.__ticked) {
     const rawRun = m.run.bind(m); m.__ticked = true;
     m.run = max => {
-      let left = Math.max(0, Math.floor(max)), st = m.status;
+      let left = Math.max(0, Math.floor(max)), st = m.status, idleKicks = 0;
       while (left > 0) {
         if (m.hostBlocked()) return m.status;
         if (m.__hostStopped) { m.__hostStopped = false; m.resume(); }
@@ -1604,7 +1608,14 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
         const ran = Number(m.icount - before); left -= ran;
         if (pend) for (const d of tickers) d.tick(m.icount);
         if (out.dispVsync) out.dispVsync.slice(Number(m.icount) + Number(m.idleSkip || 0));
-        if (st !== 'ready' || ran <= 0) break;
+        if (ran > 0) idleKicks = 0;
+        if (st !== 'ready' || ran <= 0) {
+          // CPU idle (WFI) with nothing scheduled to wake it: refresh the display on wall-clock so
+          // its vsync IRQ wakes the CPU and rendering continues. Bounded per call so the host loop
+          // yields; the outer run loop re-enters and keeps the panel refreshing.
+          if (st === 'wfi' && out.dispVsync && idleKicks < (m.__idleKickCap ?? 256)) { idleKicks++; out.dispVsync.idleRefresh(); m.resume(); continue; }
+          break;
+        }
       }
       return st;
     };
