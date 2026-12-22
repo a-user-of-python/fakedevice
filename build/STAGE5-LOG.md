@@ -2349,3 +2349,14 @@ the IPSW in a fresh container (Appendix A, ~10 min).
 - Tests: tools/sks_test.cjs (signatures and shared secrets checked with OpenSSL). In the boot: one key is made instead of one after another, its signature is accepted, and an item is
   wrapped and read back.
 - Boots from before this have an empty keychain; start from power-on.
+
+- Result in the boot continued from 3.3e11: the location step is over at 3.4e11 (its process has exited), Photos and others follow, SpringBoard.migrator runs at 3.5e11.
+
+## r152 (2026-12-22): BGR10_XR, linear render targets
+
+- SpringBoard.migrator lets backboardd draw a launch image for each app, into 828x1792 IOSurfaces the CPU reads. Three GPU jobs an image failed: "format channels 0x13 type 5 not
+  modelled". Channels 0x13 is half of G13's R10G10B10A2 (as for the other G12 formats), type 5 is XR: BGR10_XR, 32 bits, value = (n - 384) / 510.
+- These targets are linear. The PBE descriptor holds the row length at word 1 bits 44..61, as the texture descriptor does at 46..63; the earlier width * 4 was wrong (3312, real 3328).
+- A target without alpha names memory channel 0 for alpha as well (swizzle 2 1 0 0): the colour stays, alpha is dropped. Before, alpha would have replaced blue.
+- The page and the frame files take only twiddled screen-sized targets as the screen; a launch image has the screen's size but is not the screen (build/gpu_present.js).
+- Checked: tools/agx_jit_test.cjs has the format, linear block writes and that swizzle; the first two images of the boot show an empty list with a navigation bar.

@@ -28,7 +28,7 @@ const dumpRt = file => {
 console.log('frame_run: draw', !!D, 'vsync', !!(m.dev && m.dev.dispVsync));
 while (m.icount < max && (m.status === 'ready' || m.status === 'wfi')) {
   m.run(Number(process.env.SLICE || 8e6));
-  if (D && D.drawn > lastDrawn) { lastDrawn = D.drawn; const L = D.last; if (L && L.width * L.height >= 1e5 && L.surface) { const f = `${prefix}.frame${D.drawn}.raw`; fs.writeFileSync(f, D.lastBytes()); console.log(`[${(m.icount / 1e9).toFixed(3)}e9] frame ${D.drawn}: ${L.width}x${L.height} ${L.triangles} triangles -> ${f} `); } }
+  if (D && D.drawn > lastDrawn) { lastDrawn = D.drawn; const L = D.last; if (L && L.width * L.height >= 1e5 && L.surface && L.surface.layout) { const f = `${prefix}.frame${D.drawn}.raw`; fs.writeFileSync(f, D.lastBytes()); console.log(`[${(m.icount / 1e9).toFixed(3)}e9] frame ${D.drawn}: ${L.width}x${L.height} ${L.triangles} triangles -> ${f} `); } }
   if (u.length > uSeen) flush();
   if (m.icount >= next) {
     S.save(m, prefix + '.' + next + '.snap', u);

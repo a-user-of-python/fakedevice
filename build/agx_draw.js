@@ -172,7 +172,7 @@ function attachGpuDraw(m, g, opts = {}) {
     const base = ta || f, c = ctxRoot(u32le(base, 4), u64le(base, ta ? 0xc8 : 0x1b0) & 0xffffffffffn);
     return { mem: gpuMem(c.root), ta, rec3d: f, usc: u64le(base, ta ? 0xc8 : 0x1b0) & 0xffffffffffn, vdm: ta ? u64le(ta, 0x88) & 0xffffffffffn : null, ctx: c.ctx };
   };
-  st.lastBytes = () => { const L = st.last; if (!L || L.rt === null) return null; const S = L.surface, n = S ? S.tilesX * S.tw * Math.ceil(S.h / S.th) * S.th * S.fmt.bpp : L.width * L.height * 4; return gpuMem(L.root).bytes(L.rt, n); };
+  st.lastBytes = () => { const L = st.last; if (!L || L.rt === null) return null; const S = L.surface, n = S && S.layout === 0 ? S.stride * S.h : S ? S.tilesX * S.tw * Math.ceil(S.h / S.th) * S.th * S.fmt.bpp : L.width * L.height * 4; return gpuMem(L.root).bytes(L.rt, n); };
   // read back the last render target (backdoor command / tests): counts of each pixel value, bytes in memory order
   st.lastPixels = () => {
     const L = st.last; if (!L || L.rt === null) return null;

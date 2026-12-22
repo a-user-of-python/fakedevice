@@ -41,14 +41,14 @@ for (const [name, mk] of Object.entries(OPS)) {
 const ram = new Uint8Array(1 << 22); for (let i = 0; i < ram.length; i++) ram[i] = rnd(256);
 const mem = { bytes: (va, n) => ram.slice(Number(va), Number(va) + n), write: (va, d) => ram.set(d, Number(va)) };
 const put = (at, v) => { for (let i = 0; i < 8; i++) ram[at + i] = Number((v >> BigInt(8 * i)) & 255n); };
-for (const [ch, ty] of [[0x19, 5], [0x19, 4], [0x14, 0], [0, 0], [5, 0]]) for (const layout of [0, 1]) for (const [w, h] of [[128, 1], [129, 158], [900, 70], [7, 9], [40, 33]]) {
-  const bpp = { 0x19: 8, 0x14: 4, 0: 1, 5: 2 }[ch], stride = Math.ceil(w * bpp / 16) * 16, addr = 0x10000n;
+for (const [ch, ty] of [[0x19, 5], [0x19, 4], [0x13, 5], [0x14, 0], [0, 0], [5, 0]]) for (const layout of [0, 1]) for (const [w, h] of [[128, 1], [129, 158], [900, 70], [7, 9], [40, 33]]) {
+  const bpp = { 0x19: 8, 0x13: 4, 0x14: 4, 0: 1, 5: 2 }[ch], stride = Math.ceil(w * bpp / 16) * 16, addr = 0x10000n;
   put(0, BigInt(2 | layout << 4 | ch << 6 | ty << 12) | 0x60an << 15n | BigInt(w - 1) << 27n | BigInt(h - 1) << 41n); put(8, (addr >> 4n) << 2n | BigInt((stride - 16) >> 4) << 46n); put(16, 0n);
   const S = new G12Surface(mem, 0n, 'tex'); let fail = null; const out = [0, 0, 0, 0];
   for (const sw of [0n, 1n << 23n, 1n << 23n | 1n << 38n, 1n << 29n | 1n << 32n | 1n << 23n]) { const f = S.sampler(sw), pix = !!((sw >> 38n) & 1n);
     for (let k = 0; k < 60 && !fail; k++) { const u = (rnd(3000) / 1000 - 1) * (pix ? w : 1), v = (rnd(3000) / 1000 - 1) * (pix ? h : 1), r = S.sample(sw, u, v); f(u, v, out); if (r.some((x, i) => !Object.is(x, out[i]) && !(x !== x && out[i] !== out[i]))) fail = `sampler ${sw.toString(16)} at ${u},${v}: ${r} vs ${out}`; } }
-  if (layout === 1) {
-    put(0, BigInt(2 | 1 << 4 | ch << 6 | ty << 12) | 0xc6n << 15n | BigInt(w - 1) << 23n | BigInt(h - 1) << 37n); put(8, addr >> 4n);
+  for (const swz of [0xc6n, 0x06n]) {      // BGRA, and BGR with alpha naming channel 0
+    put(0, BigInt(2 | layout << 4 | ch << 6 | ty << 12) | swz << 15n | BigInt(w - 1) << 23n | BigInt(h - 1) << 37n); put(8, addr >> 4n | BigInt((stride - 16) >> 4) << 44n);
     const P = new G12Surface(mem, 0n, 'pbe'), t16 = new Uint16Array(4096); fill(t16); const keep = ram.slice();
     for (let by = 0; by * 32 < h; by++) for (let bx = 0; bx * 32 < w; bx++) {
       ram.set(keep); if (!P.writeHalfBlock(bx, by, t16, 0, 4)) continue; const a = ram.slice(); ram.set(keep);

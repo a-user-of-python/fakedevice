@@ -33,6 +33,8 @@ function attachGpuPresent(m, g, opts = {}) {
     if (prev) prev(info);
     try {
       if (!st.on || !m.dev || !m.dev.display) return;
+      // A linear target is one the CPU reads (an app's launch image is 828x1792 too, r152): the screen's own surfaces are twiddled.
+      if (info && info.surface && info.surface.layout === 0) { st.skipped++; return; }
       if (!(info && info.surface && info.width >= minW && info.height >= minH)) { st.skipped++; return; }
       const r = readTarget({ surface: info.surface }); m.dev.display.putFrame(r.out); st.frames++; st.last = { w: r.w, h: r.h, icount: m.icount, ctx: info.ctx };
       log(`gpu present: ${r.w}x${r.h} render target (context ${info.ctx}) shown as "GPU render target" (frame ${st.frames}, AP icount ${m.icount})`);

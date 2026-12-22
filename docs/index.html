@@ -8267,7 +8267,7 @@ function attachGpuDraw(m, g, opts = {}) {
     const base = ta || f, c = ctxRoot(u32le(base, 4), u64le(base, ta ? 0xc8 : 0x1b0) & 0xffffffffffn);
     return { mem: gpuMem(c.root), ta, rec3d: f, usc: u64le(base, ta ? 0xc8 : 0x1b0) & 0xffffffffffn, vdm: ta ? u64le(ta, 0x88) & 0xffffffffffn : null, ctx: c.ctx };
   };
-  st.lastBytes = () => { const L = st.last; if (!L || L.rt === null) return null; const S = L.surface, n = S ? S.tilesX * S.tw * Math.ceil(S.h / S.th) * S.th * S.fmt.bpp : L.width * L.height * 4; return gpuMem(L.root).bytes(L.rt, n); };
+  st.lastBytes = () => { const L = st.last; if (!L || L.rt === null) return null; const S = L.surface, n = S && S.layout === 0 ? S.stride * S.h : S ? S.tilesX * S.tw * Math.ceil(S.h / S.th) * S.th * S.fmt.bpp : L.width * L.height * 4; return gpuMem(L.root).bytes(L.rt, n); };
   // read back the last render target (backdoor command / tests): counts of each pixel value, bytes in memory order
   st.lastPixels = () => {
     const L = st.last; if (!L || L.rt === null) return null;
@@ -8404,15 +8404,24 @@ module.exports = { Texture, morton };
 const FORMATS = {
   '19:5': { bpp: 8, order: [0, 1, 2, 3], dec: v => ((v >> 6) - 384) / 510, enc: f => Math.max(0, Math.min(1023, Math.round(f * 510 + 384))) << 6, bits: 16 },   // BGRA10_XR
   '19:4': { bpp: 8, order: [0, 1, 2, 3], dec: v => halfToFloat(v), enc: f => floatToHalf(f), bits: 16 },                                   // RGBA16F
+  // BGR10_XR (r152; G13 R10G10B10A2 0x26 / 2): 32 bits, blue in bits 0..9, green 10..19, red 20..29, the same XR value; bits 30..31 a 2-bit channel 3.
+  // SpringBoard's launch images: IOSurfaces of 828x1792, linear, 3328 bytes a row.
+  '13:5': { bpp: 4, order: [0, 1, 2, 3], dec: (v, k) => k === 3 ? v / 3 : (v - 384) / 510, enc: (f, k) => k === 3 ? Math.max(0, Math.min(3, Math.round(f * 3))) : Math.max(0, Math.min(1023, Math.round(f * 510 + 384))), bits: 10 },
   '14:0': { bpp: 4, order: [0, 1, 2, 3], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },           // RGBA8 unorm
   '0:0': { bpp: 1, order: [0], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                     // R8 unorm
   '5:0': { bpp: 2, order: [0, 1], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                  // R8G8 unorm
 };
+// The integer in channel k of the pixel at b[o], and the reverse (b's pixel bytes start at zero for packed formats).
+const chan = (F, b, o, k) => F.bits === 16 ? b[o + 2 * k] | b[o + 2 * k + 1] << 8 : F.bits === 8 ? b[o + k] : ((b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> (10 * k)) & (k === 3 ? 3 : 1023);
+const putChan = (F, b, o, k, v) => {
+  if (F.bits === 16) { b[o + 2 * k] = v; b[o + 2 * k + 1] = v >> 8; } else if (F.bits === 8) b[o + k] = v;
+  else { const x = ((k ? b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24 : 0) | v << (10 * k)) >>> 0; b[o] = x; b[o + 1] = x >>> 8; b[o + 2] = x >>> 16; b[o + 3] = x >>> 24; }
+};
 function halfToFloat(h) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023; if (e === 0) return s * m * 2 ** -24; if (e === 31) return m ? NaN : s * Infinity; return s * (1 + m / 1024) * 2 ** (e - 15); }
 function floatToHalf(f) { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, f); const x = b.getUint32(0), s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 255) - 112, m = x & 0x7fffff; if (e <= 0) return s; if (e >= 31) return s | 0x7c00; return s | (e << 10) | (m >> 13); }
 const DEC = new Map(), ENC = new Map();              // per format: every container value decoded, every half value encoded
-const decTable = (key, F) => { let t = DEC.get(key); if (!t) { t = new Float64Array(F.bits === 16 ? 65536 : 256); for (let i = 0; i < t.length; i++) t[i] = F.dec(i); DEC.set(key, t); } return t; };
-const encTable = (key, F) => { let t = ENC.get(key); if (!t) { t = new Uint16Array(65536); for (let i = 0; i < 65536; i++) t[i] = F.enc(halfToFloat(i)); ENC.set(key, t); } return t; };
+const decTable = (key, F) => { let t = DEC.get(key); if (!t) { t = new Float64Array(F.bits === 16 ? 65536 : F.bits === 10 ? 1024 : 256); for (let i = 0; i < t.length; i++) t[i] = F.dec(i, 0); DEC.set(key, t); } return t; };
+const encTable = (key, F) => { let t = ENC.get(key); if (!t) { t = new Uint16Array(65536); for (let i = 0; i < 65536; i++) t[i] = F.enc(halfToFloat(i), 0); ENC.set(key, t); } return t; };
 class G12Surface {
   // kind 'tex' (24-byte texture descriptor) or 'pbe'; mem: { bytes(va: bigint, n), write(va: bigint, Uint8Array) }
   constructor(mem, va, kind) {
@@ -8432,8 +8441,8 @@ class G12Surface {
     // bytes with its metadata right after, which 64x32 tiles would overrun)
     const bpp = this.fmt.bpp, [tw, th] = bpp === 8 ? [32, 32] : MAXTILE[bpp] || [32, 32];
     this.tw = Math.min(tw, pot(this.w)); this.th = Math.min(th, pot(this.h)); this.tilesX = Math.ceil(this.w / this.tw);
-    // linear: G13 texture stride field (bits 110.. = word1 bits 46..63, shr 4); PBE linear stride not seen yet: width * bpp
-    this.stride = this.layout === 0 ? (kind === 'tex' ? (Number((w1 >> 46n) & 0x3ffffn) << 4) + 16 : this.w * bpp) : 0;
+    // linear: the row length, (bytes - 16) >> 4, at word 1 bits 46..63 of a texture and 44..61 of a PBE (r152: both descriptors of one launch image say 3328 for 828 x 4)
+    this.stride = this.layout === 0 ? (Number((w1 >> (kind === 'tex' ? 46n : 44n)) & 0x3ffffn) << 4) + 16 : 0;
   }
   offset(x, y) {
     const bpp = this.fmt.bpp;
@@ -8443,7 +8452,7 @@ class G12Surface {
   }
   read(x, y) {                                          // -> [r, g, b, a] floats
     const F = this.fmt, b = this.mem.bytes(this.addr + BigInt(this.offset(x, y)), F.bpp), n = F.order.length, ch = [0, 0, 0, 1];
-    for (let k = 0; k < n; k++) ch[k] = F.dec(F.bits === 16 ? b[2 * k] | b[2 * k + 1] << 8 : b[k]);
+    for (let k = 0; k < n; k++) ch[k] = F.dec(chan(F, b, 0, k), k);
     return this.swz.map(z => z < 4 ? ch[z] : z === 4 ? 1 : 0);
   }
   // Fast paths (same results as read / write / sample, checked by tools/agx_jit_test.cjs).
@@ -8459,7 +8468,7 @@ class G12Surface {
     else { const base = this.offset(0, 0); buf = this.mem.bytes(this.addr + BigInt(base), this.tilesX * this.tw * Math.ceil(this.h / this.th) * this.th * bpp); at = (x, y) => this.offset(x0 + x, y0 + y); }
     for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
       const o = at(x, y), d = (y * 32 + x) * 4;
-      for (let k = 0; k < n; k++) ch[k] = dec[F.bits === 16 ? buf[o + 2 * k] | buf[o + 2 * k + 1] << 8 : buf[o + k]];
+      for (let k = 0; k < n; k++) ch[k] = F.bits === 10 ? (k === 3 ? F.dec(chan(F, buf, o, 3), 3) : dec[chan(F, buf, o, k)]) : dec[F.bits === 16 ? buf[o + 2 * k] | buf[o + 2 * k + 1] << 8 : buf[o + k]];
       for (let c = 0; c < 4; c++) { const z = this.swz[c]; t[d + c] = z < 4 ? ch[z] : z === 4 ? 1 : 0; }
     }
     B.set(key, t); return t;
@@ -8486,20 +8495,23 @@ class G12Surface {
   }
   // write a 32x32 block of half-float rgba colours (tile16[at + stride * (y * 32 + x) + c]); false if this surface has no contiguous 32x32 blocks
   writeHalfBlock(bx, by, tile16, at, stride) {
-    if (this.layout !== 1 || this.tw < 32 || this.th < 32) return false;
+    const linear = this.layout === 0; if (!linear && (this.tw < 32 || this.th < 32)) return false;
     const F = this.fmt, bpp = F.bpp, n = F.order.length, x0 = bx * 32, y0 = by * 32, nx = Math.min(32, this.w - x0), ny = Math.min(32, this.h - y0); if (nx <= 0 || ny <= 0) return true;
-    const va = this.addr + BigInt(this.offset(x0, y0)), buf = nx === 32 && ny === 32 ? new Uint8Array(1024 * bpp) : this.mem.bytes(va, 1024 * bpp), enc = encTable(this.key, F), zero = F.enc(0);
-    const from = [-1, -1, -1, -1]; this.swz.forEach((z, c) => { if (z < 4) from[z] = c; });
+    const va = this.addr + BigInt(this.offset(x0, y0)), buf = linear || (nx === 32 && ny === 32) ? new Uint8Array(1024 * bpp) : this.mem.bytes(va, 1024 * bpp), enc = encTable(this.key, F), zero = F.enc(0, 0);
+    const from = [-1, -1, -1, -1]; this.swz.forEach((z, c) => { if (z < 4 && from[z] < 0) from[z] = c; });   // a surface without alpha names channel 0 for it: the first colour that names a channel is the one stored
     for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
-      const s = at + stride * (y * 32 + x), o = morton(x, y) * bpp;
-      for (let k = 0; k < n; k++) { const v = from[k] < 0 ? zero : enc[tile16[s + from[k]]]; if (F.bits === 16) { buf[o + 2 * k] = v; buf[o + 2 * k + 1] = v >> 8; } else buf[o + k] = v; }
+      const s = at + stride * (y * 32 + x), o = (linear ? y * 32 + x : morton(x, y)) * bpp;
+      for (let k = 0; k < n; k++) { if (F.bits === 10 && k === 3) { putChan(F, buf, o, 3, from[3] < 0 ? 0 : F.enc(halfToFloat(tile16[s + from[3]]), 3)); continue; }
+        const v = from[k] < 0 ? zero : enc[tile16[s + from[k]]]; if (F.bits === 16) { buf[o + 2 * k] = v; buf[o + 2 * k + 1] = v >> 8; } else if (F.bits === 8) buf[o + k] = v; else putChan(F, buf, o, k, v); }
     }
-    this.mem.write(va, buf); return true;
+    if (linear) for (let y = 0; y < ny; y++) this.mem.write(va + BigInt(y * this.stride), buf.subarray(y * 32 * bpp, (y * 32 + nx) * bpp));
+    else this.mem.write(va, buf);
+    return true;
   }
   write(x, y, rgba) {
     const F = this.fmt, n = F.order.length, out = new Uint8Array(F.bpp), ch = [0, 0, 0, 0];
-    this.swz.forEach((z, c) => { if (z < 4) ch[z] = rgba[c]; });
-    for (let k = 0; k < n; k++) { const v = F.enc(ch[k]); if (F.bits === 16) { out[2 * k] = v & 0xff; out[2 * k + 1] = v >> 8; } else out[k] = v; }
+    for (let c = 3; c >= 0; c--) if (this.swz[c] < 4) ch[this.swz[c]] = rgba[c];
+    for (let k = 0; k < n; k++) putChan(F, out, 0, k, F.enc(ch[k], k));
     this.mem.write(this.addr + BigInt(this.offset(x, y)), out);
   }
   // sampler: G13 Sampler layout (Magnify 23..24, Minify 25..26, Wrap S 29..31, Wrap T 32..34, pixel coordinates bit 38)
@@ -8555,6 +8567,8 @@ function attachGpuPresent(m, g, opts = {}) {
     if (prev) prev(info);
     try {
       if (!st.on || !m.dev || !m.dev.display) return;
+      // A linear target is one the CPU reads (an app's launch image is 828x1792 too, r152): the screen's own surfaces are twiddled.
+      if (info && info.surface && info.surface.layout === 0) { st.skipped++; return; }
       if (!(info && info.surface && info.width >= minW && info.height >= minH)) { st.skipped++; return; }
       const r = readTarget({ surface: info.surface }); m.dev.display.putFrame(r.out); st.frames++; st.last = { w: r.w, h: r.h, icount: m.icount, ctx: info.ctx };
       log(`gpu present: ${r.w}x${r.h} render target (context ${info.ctx}) shown as "GPU render target" (frame ${st.frames}, AP icount ${m.icount})`);
