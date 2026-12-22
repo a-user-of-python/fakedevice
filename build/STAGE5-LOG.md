@@ -2444,3 +2444,10 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Not reused: a tile whose programs load or store GPU memory, or sample the target outside the tile. The tile's counters are added as if it had run, because the GPU's timing uses them.
 - The page's read-back (gpu_present.js) uses a table per format: 38 ms instead of 156 ms a frame, same bytes.
 - Checked: tools/frame_check.cjs from 1.40e11 to 1.418e11, with and without (GFX_TILECACHE=0): 24 frames and the final state (registers, RAM) are identical; 32,706 of 34,944 tiles reused.
+## r160 (2026-12-22): long pipelines, and 8-bit tiles stored in the target's own format
+
+- After its wallpapers (4.702e11) SpringBoard's process starts a new kind of drawing. Two vertex jobs were refused with "has no shader word": their pipelines are 20 words long (17 uniform
+  ranges before the shader) and parsePipeline stopped at 16, a limit of ours. It is 64 now; an unknown word still ends the job with an error.
+- A one-channel 396x396 target failed with "GPU VA not mapped": `imgwblk` with u8norm tile data always stored four BGRA bytes per pixel, a leftover of r138, when descriptors were not decoded.
+  The target's descriptor now decides, as for the 16-bit formats. The made-up descriptors in agx_draw_test and agx_ta_test lacked the colour order (0xc6 on real BGRA targets) and have it now;
+  agx_draw_test also runs with a one-channel target (fails on the old code: 4 bytes per pixel, 12,288 bytes past the image).

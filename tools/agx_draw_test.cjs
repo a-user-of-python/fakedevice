@@ -9,6 +9,8 @@ const { attachGpuDraw } = require(path.join(__dirname, '..', 'build', 'agx_draw.
 const { fToHalf } = require(path.join(__dirname, '..', 'build', 'agx_usc.js'));
 let fails = 0; const check = (what, ok, extra = '') => { if (!ok) fails++; console.log((ok ? 'PASS ' : 'FAIL ') + what + (extra ? ' ' + extra : '')); };
 
+// render target: BGRA8 (swizzle 0xc6), or with R8=1 a one-channel image (this file runs itself again that way at the end)
+const R8 = !!process.env.R8, FORMAT = R8 ? 0x12n : 0xc6n << 15n | 0x512n;
 const PG = 0x4000n, phys = new Map();
 const pg = p => { const b = p & ~(PG - 1n); if (!phys.has(b)) phys.set(b, new Uint8Array(Number(PG))); return phys.get(b); };
 const wp = (p, v, n) => { for (let i = 0; i < n; i++) { const a = p + BigInt(i); pg(a)[Number(a & (PG - 1n))] = Number((BigInt(v) >> BigInt(8 * i)) & 0xffn); } };
@@ -54,7 +56,7 @@ const usc = (tag, start, size, addr) => ((addr >> 2n) << 26n) | (BigInt(size) <<
 wp(pipes + 0x40n, usc(0x03, 4, 4, 0x15000a8038n), 8); wp(pipes + 0x48n, (0x241n << 32n) | 0x1fn, 8); wp(pipes + 0x50n, 0x01080000n, 8);
 wp(pipes + 0x80n, usc(0x17, 0, 1, 0x15000a8048n), 8); wp(pipes + 0x88n, usc(0x03, 4, 4, 0x15000a8060n), 8);
 wp(pipes + 0x90n, (0x3c1n << 32n) | 0x1fn, 8); wp(pipes + 0x98n, 0x01080000n, 8);
-wp(data + 0x48n, (63n << 23n) | (63n << 37n) | 0x512n, 8); wp(data + 0x50n, (0x9n << 60n) | (0x1500088000n >> 4n), 8);
+wp(data + 0x48n, (63n << 23n) | (63n << 37n) | FORMAT, 8); wp(data + 0x50n, (0x9n << 60n) | (0x1500088000n >> 4n), 8);
 // firmware side: S, frag channel of pipe 0 (pair 1), its ring entry {type, queue, write index}, queue {index block (size +0x50), ring of jobs} -> 3D record (type 1)
 const S = FWBASE + 0x100000n, state = FWBASE + 0x101000n, ring = FWBASE + 0x102000n, cmd = FWBASE + 0x103000n, stamp = FWBASE + 0x104000n, rec = FWBASE + 0x105000n;
 fw(S_ADDR, S); fw(S + 16n, state); fw(S + 24n, ring); fw(state, 0n, 4);
@@ -74,8 +76,14 @@ check("a 3D job with no TA job waits for its geometry", st.pending.size === 1 &&
 for (let i = 0; i < 51; i++) m.run(1);   // no TA job comes: drawn without triangles after the wait
 logs.forEach(s => console.log('  ' + s));
 check('one fragment job drawn', st.drawn === 1 && st.failed === 0, JSON.stringify({ jobs: st.jobs, drawn: st.drawn, failed: st.failed }));
-const counts = st.lastPixels() || new Map(), want = [0.75, 0.5, 0.25, 1].map(f => Math.round(f * 255).toString(16).padStart(2, '0')).join(' ');
-check('all 4096 render-target pixels are the clear colour as BGRA8 (' + want + ')', counts.size === 1 && counts.get(want) === 4096, JSON.stringify([...counts]));
-check('pixels are in guest memory at the render target page', rp(rt, 4) === 0xff4080bfn, '0x' + rp(rt, 4).toString(16));
+if (R8) {                                                  // until r160 every pixel was stored as four BGRA bytes, past the end of the image
+  let red = 0, past = 0; for (let i = 0; i < 0x4000; i++) { const v = rp(rt + BigInt(i), 1); if (i < 4096) red += v === 0x40n; else past += v !== 0n; }
+  check('R8 target: one byte per pixel, the red channel', red === 4096, String(red)); check('R8 target: nothing written past its 4096 bytes', past === 0, String(past));
+} else {
+  const counts = st.lastPixels() || new Map(), want = [0.75, 0.5, 0.25, 1].map(f => Math.round(f * 255).toString(16).padStart(2, '0')).join(' ');
+  check('all 4096 render-target pixels are the clear colour as BGRA8 (' + want + ')', counts.size === 1 && counts.get(want) === 4096, JSON.stringify([...counts]));
+  check('pixels are in guest memory at the render target page', rp(rt, 4) === 0xff4080bfn, '0x' + rp(rt, 4).toString(16));
+}
 m.run(1); check('the same entry is not drawn twice', st.jobs === 1);
+if (!R8) check('the same job with a one-channel target', require('child_process').spawnSync(process.execPath, [__filename], { env: { ...process.env, R8: '1' }, stdio: 'inherit' }).status === 0);
 console.log(fails ? fails + ' failed' : 'all passed'); process.exit(fails ? 1 : 0);

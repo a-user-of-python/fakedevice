@@ -55,7 +55,7 @@ const usc = (tag, start, size, addr) => ((addr >> 2n) << 26n) | (BigInt(size) <<
 wp(pipes + 0x40n, usc(0x03, 4, 4, 0x15000a8038n), 8); wp(pipes + 0x48n, (0x241n << 32n) | 0x1fn, 8); wp(pipes + 0x50n, 0x01080000n, 8);
 wp(pipes + 0x80n, usc(0x17, 0, 1, 0x15000a8048n), 8); wp(pipes + 0x88n, usc(0x03, 4, 4, 0x15000a8060n), 8);
 wp(pipes + 0x90n, (0x3c1n << 32n) | 0x1fn, 8); wp(pipes + 0x98n, 0x01080000n, 8);
-wp(data + 0x48n, (63n << 23n) | (63n << 37n) | 0x512n, 8); wp(data + 0x50n, (0x9n << 60n) | (0x1500088000n >> 4n), 8);
+wp(data + 0x48n, (63n << 23n) | (63n << 37n) | (0xc6n << 15n) | 0x512n, 8); wp(data + 0x50n, (0x9n << 60n) | (0x1500088000n >> 4n), 8);
 
 // ---- the triangle: vertex shader picks output k of vertex id from uniforms 3k..3k+2 (halves), as capture 5's compiled one ----
 const r = (value, size32 = 0) => ({ kind: 'reg', value, size32 }), u = (value) => ({ kind: 'uniform', value, size32: 0 });

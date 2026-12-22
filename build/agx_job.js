@@ -24,7 +24,7 @@ const M40 = (1n << 40n) - 1n;
 function u64(mem, va) { const b = mem.bytes(va, 8); let v = 0n; for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[i]); return v; }
 function u32(buf, off) { return (buf[off] | buf[off + 1] << 8 | buf[off + 2] << 16 | buf[off + 3] << 24) >>> 0; }
 
-function parsePipeline(mem, va, max = 16) {
+function parsePipeline(mem, va, max = 64) {
   const p = { va, uniforms: [], textures: [], samplers: [], shader: null, preshader: null, words: [], props: [] };
   for (let i = 0; i < max && p.shader === null; i++) {
     const v = u64(mem, va + BigInt(8 * i)), tag = Number(v & 0xffn); p.words.push(v);
@@ -170,7 +170,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const eotUni = new Uint16Array(512); loadUniforms(mem, eot, eotUni);
   const textures = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => parseTexture(mem, t.addr + BigInt(24 * k))));
   const surfaces = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => { try { return new G12Surface(mem, t.addr + BigInt(24 * k), 'pbe'); } catch (e) { log('render target: ' + e.message); return null; } }));
-  for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)})`);
+  for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)}, words ${t.words.map(x => x.toString(16)).join(' ')})`);
 
   // reuse: the tiles of the last job with a target of this shape (null: this job is drawn without the cache)
   const target = surfaces[0], texHash = new Map(), surfaceBytes = S => S.layout === 0 ? S.stride * S.h : S.tilesX * S.tw * Math.ceil(S.h / S.th) * S.th * S.fmt.bpp;
@@ -325,6 +325,9 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
             S.write(x, y, c); stats.pixels++; continue;
           }
           if (fmt !== 'u8norm') throw new Error('imgwblk format ' + fmt + ' not modelled');
+          // 8-bit tile data (r160): the target's descriptor says what a pixel looks like in memory, as for the 16-bit formats. Until r160 this always stored
+          // four BGRA bytes, which ran past the end of SpringBoard's one-channel 396x396 images. A target that is not decoded keeps the old way.
+          if (S) { S.write(x, y, [tb[s0] / 255, tb[s0 + 1] / 255, tb[s0 + 2] / 255, tb[s0 + 3] / 255]); stats.pixels++; continue; }
           const px = Uint8Array.of(tb[s0], tb[s0 + 1], tb[s0 + 2], tb[s0 + 3]);
           const out = rtFormat === 'bgra8' ? Uint8Array.of(px[2], px[1], px[0], px[3]) : px;
           const o = layout === 'linear' ? (y * t.width + x) * 4 : (Math.floor(y / 64) * Math.ceil(t.width / 64) + Math.floor(x / 64)) * 64 * 64 * 4 + morton(x % 64, y % 64) * 4;
