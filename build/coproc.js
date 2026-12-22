@@ -160,8 +160,13 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
   g.hw.timerEvent = () => { if (!timer.pending) return false; timer.pending = false; timer.armed = false; g.hw.refresh(); return true; };
   g.hw.timerPending = () => timer.on && timer.pending;
   let lastExc = 0;
+  // The GPU's processor uses page tables that iOS edits. On hardware iOS's TLBI ...OS (outer shareable) reaches it too; here the two CPU contexts have a TLB each and the AP's
+  // TLBI only empties its own. So the firmware starts with an empty one whenever the AP has run (r157). A page that iOS mapped again at an old firmware address was
+  // otherwise read at its old place: a firmware data abort at 0xffffffa000698138, and a compute queue whose index block at 0xffffffa000698000 never moved.
+  let apRan = true;
   g.step = n => {
     if (!g.running) return 'idle';
+    if (apRan) { apRan = false; m.runCoproc(0, c => c.exports.krnl_flush_tlb()); }
     let st = m.runCoproc(n, c => {
       g.icount = c.icount; g.pc = c.pc;
       const ex = c.exceptions;
@@ -180,7 +185,7 @@ function attachGfxCoproc(m, asc, pack, opts = {}, log = () => {}) {
     return st;
   };
   // Time slicing: wrap run() (outermost, after attachDevices' tick wrapper).
-  const apRun = m.run.bind(m), BURST = Number(cfg.burst || 5e6), IDLE_CAP = Number(cfg.idleCap || 5e7);
+  const apRun0 = m.run.bind(m), apRun = max => { apRan = true; return apRun0(max); }, BURST = Number(cfg.burst || 5e6), IDLE_CAP = Number(cfg.idleCap || 5e7);
   m.run = max => {
     if (!g.running) {
       let st = apRun(max);

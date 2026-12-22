@@ -95,7 +95,15 @@ function samplerFor(mem, p) {
     if (ts.kind !== 'ts' || ss.kind !== 'ss') throw new Error('texture/sampler from registers not modelled');
     const S = surf(ts.value), sw = smp[ss.value] === undefined ? 0n : smp[ss.value];
     let u, v;
-    if (I.name === 'smpi') { u = Number(G.read(l, { ...coord, size32: 0 }, 16)); v = Number(G.read(l, { ...coord, value: coord.value + 1, size32: 0 }, 16)); }
+    if (I.name === 'smpi') {                                 // whole texel coordinates, in 32-bit registers (seen, r157) or 16-bit ones
+      const c = G.regs[l], v0 = coord.value; if (coord.kind !== 'reg') throw new Error('smpi coordinates from ' + coord.kind + ' not modelled');
+      if (coord.size32) { u = (c[v0] | c[v0 + 1] << 16) >>> 0; v = (c[v0 + 2] | c[v0 + 3] << 16) >>> 0; } else { u = c[v0]; v = c[v0 + 1]; }
+      if (S.fmt.uint) {                                      // integers come back as they are
+        const t = S.readUint(Math.min(S.w - 1, u), Math.min(S.h - 1, v)), mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw'; let k = 0;
+        for (const ch of mask) { const w = t['xyzw'.indexOf(ch)]; if (D.size32) { c[D.value + 2 * k] = w; c[D.value + 2 * k + 1] = w >>> 16; } else c[D.value + k] = w; k++; }
+        return;
+      }
+    } else if (S.fmt.uint) throw new Error('filtered read of an integer texture not modelled');
     else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
     const c = I.name === 'smpi' ? S.read(Math.max(0, Math.min(S.w - 1, u)), Math.max(0, Math.min(S.h - 1, v))) : S.sample(sw, u, v);
     const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
@@ -107,7 +115,7 @@ function samplerFor(mem, p) {
     const [, ts, ss, coord] = I.srcs, D = I.dests[0];
     if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg') { G.forLanes(l => lane(G, l, I)); return; }
     const key = ts.value * 256 + ss.value; let f = fast.get(key);
-    if (!f) { f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
+    if (!f) { if (surf(ts.value).fmt.uint) throw new Error('filtered read of an integer texture not modelled'); f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
     const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32, F = G.file, em = G.execMask, c = coord.value, c32 = coord.size32;
     const chans = I.chans || (I.chans = Array.from(mask, ch => 'xyzw'.indexOf(ch)));
     for (let l = 0, b = 0; l < 32; l++, b += 256) {

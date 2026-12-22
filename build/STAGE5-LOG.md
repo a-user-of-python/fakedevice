@@ -2428,3 +2428,10 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Wrap modes were read backwards: 0 is clamp to edge, 1 repeat. It showed as a wrong line on two edges of each converted tile, and launch images made before r157 may have it too.
 - Checked: the 128x256-thread kernel writes 65,536 texels (a 512x512 tile), the scaling kernel 91,876 (206x446), and the result is the iOS 14 wallpaper. Test: tools/agx_cs_test.cjs.
 - Not modelled, and reported as failed when met: threadgroup memory, indirect launches, tiled uncompressed images over 32x32, integer textures as input. Where the hardware puts chroma samples is not known.
+
+## r159 (2026-12-22): the GPU firmware sees iOS's page table changes
+
+- After the wallpaper SpringBoard hung closing a Metal queue: the kernel driver polls the queue's done index, and that never moved. Its index block was at firmware address 0xffffffa000698000, a page iOS had just mapped
+  again somewhere else; the firmware still used the old translation. On hardware the AP's TLBI ...OS reaches the GPU's processor. Here each CPU context has its own TLB, so the firmware's is now emptied whenever the AP has
+  run (build/coproc.js). Before r153 the cache was dropped so often that this hardly showed. The firmware data abort at 0xffffffa000698138 (r157) was on the same page.
+- Integer textures can be read by whole texel (`smpi` with 32-bit coordinates). A replay from 4.54e11: 77 compute jobs, none stuck.

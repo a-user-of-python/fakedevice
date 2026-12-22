@@ -76,7 +76,7 @@ const FORMATS = {
   '0:0': { bpp: 1, order: [0], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                     // R8 unorm
   // R16F (r157): code 4 is read from the order the known codes share with G13's list (R16 comes right before R8G8 = 5); the job stores one 16-bit value from the tile
   '4:4': { bpp: 2, order: [0], dec: v => halfToFloat(v), enc: f => floatToHalf(f), bits: 16 },
-  // RGBA32 uint (r157, G13 R32G32B32A32 0x38 / Uint): integers, no conversion. Written by compute kernels; reading it as a texture is not modelled
+  // RGBA32 uint (r157, G13 R32G32B32A32 0x38 / Uint): integers, no conversion. Written by compute kernels and read back by whole texel
   // R32 uint (r157, G13 R32 0x21 / Uint): a 206-pixel wide image with 832 bytes a row whose swizzle names one channel; kernels store a packed BGRA8 pixel in it
   '10:2': { bpp: 4, order: [0], uint: true, bits: 32 },
   '1c:2': { bpp: 16, order: [0, 1, 2, 3], uint: true, bits: 32 },
@@ -116,7 +116,6 @@ class G12Surface {
     this.key = this.channels.toString(16) + ':' + this.type;
     if (kind === 'tex' && this.key === '21:0' && this.layout === 0) { this.twoPlanes(w1, w2); return; }
     this.fmt = FORMATS[this.key];
-    if (this.fmt && this.fmt.uint && kind === 'tex') throw new Error('integer texture ' + this.key + ' not modelled');
     if (!this.fmt) throw new Error(`${kind} format channels 0x${this.channels.toString(16)} type ${this.type} not modelled (descriptor 0x${va.toString(16)}: ${w0.toString(16)} ${w1.toString(16)} ${w2.toString(16)})`);
     // Bit 5 set (r157: values 2 and 3 of this field): seen on images that shaders write and that have no compression data (second address 0), linear with a row length or tiled. Bit 4 alone
     // says tiled. Up to 32x32 a tiled one is a single tile; larger ones wait for a case that shows whether their tiles are those of the compressed ones.
@@ -206,6 +205,11 @@ class G12Surface {
     if (linear) for (let y = 0; y < ny; y++) this.mem.write(va + BigInt(y * this.stride), buf.subarray(y * 32 * bpp, (y * 32 + nx) * bpp));
     else this.mem.write(va, buf);
     return true;
+  }
+  readUint(x, y) {                                     // four 32-bit integers through the swizzle (missing channels 0, 0, 1)
+    const n = this.fmt.order.length, b = this.mem.bytes(this.addr + BigInt(this.offset(x, y)), 4 * n), ch = [0, 0, 0, 1];
+    for (let k = 0; k < n; k++) ch[k] = (b[4 * k] | b[4 * k + 1] << 8 | b[4 * k + 2] << 16 | b[4 * k + 3] << 24) >>> 0;
+    return this.swz.map(z => z < 4 ? ch[z] : z === 4 ? 1 : 0);
   }
   writeUint(x, y, v) {                                 // up to four 32-bit integers, stored as they are
     const n = this.fmt.order.length, out = new Uint8Array(4 * n); for (let k = 0; k < n; k++) { const z = this.swz.indexOf(k), w = z < 0 ? 0 : v[z]; for (let b = 0; b < 4; b++) out[4 * k + b] = w >>> (8 * b); }
