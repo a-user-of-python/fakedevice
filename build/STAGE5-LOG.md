@@ -2461,3 +2461,9 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Not read from a real A13: the root port's device id (the M1's is used) and its capability offsets (DesignWare's defaults, which AppleT8030PCIe's checks accept).
 - `nodeRegs`: child addresses from 0x600000000 up map one to one (arm-io's second range).
 - Checked from power-on: AppleBasebandI19 registers itself at 3.85e9, and the boot goes on past launchd. Test: tools/pcie_test.cjs. Whether CommCenter is then satisfied is only seen after the data migration (4.4e11).
+
+## Timed cold boot (2026-12-22, r160)
+
+- Power-on to 3e11 instructions in 2,556 s (42.6 min), 117 MIPS on average, alone on a 4-core 2.1 GHz Xeon (tools/frame_run.cjs, GFX_COST=400). It was about 2.5 hours at 32-55 MIPS before r153. No panic.
+- The GFX DATA ABORT a boot of r158 hit at 76,100,864,518 (same instruction with GFX_TILECACHE=0) is the stale firmware translation that r159 fixes; r153's longer-lived caches exposed it.
+- 584 frames; 8 3D jobs failed.
