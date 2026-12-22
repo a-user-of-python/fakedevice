@@ -1466,7 +1466,7 @@ function makeDispVsync(m, aic, win, cfg = {}) {
   const rd = win.read.bind(win), wr = win.write.bind(win), snap = win.snapshot.bind(win), rest = win.restore.bind(win);
   const s = { st: 0n, next: 0, high: 0, count: 0, acks: 0 };
   win.read = (o, sz) => Number(o) === OFF ? s.st : rd(o, sz);
-  win.write = (o, v, sz) => { if (Number(o) === OFF + 0x200000) { s.st &= ~BigInt(v); s.acks++; return; } return wr(o, v, sz); };
+  win.write = (o, v, sz) => { if (Number(o) === OFF + 0x200000) { s.st &= ~BigInt(v); s.acks++; if (s.high && !(s.st & BIT)) { s.high = 0; aic.raise(IRQ, 0); } return; } return wr(o, v, sz); };
   win.snapshot = () => Object.assign(snap(), { vs: { ...s, st: s.st.toString() } });
   win.restore = x => { rest(x); if (x.vs) { Object.assign(s, x.vs, { st: BigInt(x.vs.st) }); aic.raise(IRQ, s.high ? 1 : 0); } };
   win.vsync = s;
