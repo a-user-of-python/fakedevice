@@ -585,7 +585,7 @@ function createMachine(onUart, onLog, opts = {}) {
       case "3,3,0,0,1": return 0x8444C004n;              // CTR_EL0 (plausible)
       case "3,0,0,4,0": return 0x111111n;                // ID_AA64PFR0_EL1 (plausible)
       case "3,0,0,6,0": return 0x201120n;                // ID_AA64ISAR0_EL1 (r18): AES+PMULL=2, SHA1=1, SHA2=1, LSE atomics=2 — exactly what this core implements (no CRC32)
-      case "3,3,13,0,2": return ticksNow();              // CNTPCT_EL0
+      case "3,3,14,0,1": return ticksNow();              // CNTPCT_EL0
       case "3,3,14,0,2": return ticksNow();              // CNTVCT_EL0: the kernel's timebase (was unmodelled -> read 0 forever)
       case "3,3,14,3,0":                                 // CNTV_TVAL_EL0: signed ticks remaining
         return cntvDeadline === null ? (sysregs.get("3,3,14,3,0") || 0n) : ((cntvDeadline - ticksNow()) & 0xFFFFFFFFn);

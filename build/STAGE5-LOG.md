@@ -2378,3 +2378,10 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   address, so any later core build can restore them (port_core.sh / port_snap.cjs are only for older ones).
 - Fixed: pointers above 2 GB came back negative from the core, so a run with more than 2 GB of core memory died in readBlock ("Start offset -2009968200").
 - Tests: build/jit_diff.mjs (random programs, JIT against interpreter), build/lockstep_jit.cjs <limit> (the boot, from power-on), tools/boot_bench.cjs <snap> <insns> (speed and state hash).
+
+## r154 (2026-12-22): TPIDR_EL0 is a register, not the clock
+
+- S3_3_C13_C0_2 is TPIDR_EL0; both cores answered it with the timebase (labelled CNTPCT, which is S3_3_C14_C0_1). The kernel only writes it. Programs do read it: from a snapshot at 1.0e11 the
+  old and the r153 core stay equal for 1.5e9 instructions, and with this fix the path differs within 5e8. Seen by the speed thread.
+- Old whole-memory snapshots were moved to the portable format by building the r152 core with r153's save function (same static layout, port_core.sh) and saving again. Checked: registers and
+  exception count equal at 5e7, 5e8 and 1.5e9 instructions after the move, r149 against r153.
