@@ -2531,3 +2531,16 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
   wrong branch and gave NaN as the color of empty pixels: a dark patch behind the "swipe up / press home to open" label. Test in tools/agx_usc_test.cjs.
 - With these fixes the look-ahead boot shows iOS's setup lock screen as it should be: "Hola" / "Hallo" ... in the middle, label, info button and status bar. (Its device tree is the one from before r155, which had no
   home-button-type, so that boot says "Press home to open" and has the status bar of a phone with a home button.)
+## r169 (2026-12-22): touch screen
+
+- New models: the SPI controller of the touch screen (spi1, "spi-1,samsung"; registers as in Linux drivers/spi/spi-apple.c), its two channels of the SIO DMA engine (as in Asahi's apple-sio.c), the always-on GPIO
+  block (aop-gpio, pin 34 = touch interrupt) and the touch controller itself. Device tree nodes aop-gpio and spi1/multi-touch come from Apple's tree; a boot from power-on is needed.
+- iOS has two drivers. The one for Apple's own part first loads a firmware that the kernel checks against Apple's signature for the device, so it cannot run here. The other one (AppleGenericMultitouchHIDSPI) is for screens
+  without Apple's certificate chip, which an emulated screen is; Apple's boot-args `agm-genuine=0 agm-trusted=0` say so. It knows C1FC0,2 / C1FC1,1 / C1FC1,2 / C1FC2,3 only, so hid-merge-personality is C1FC2,3 instead of C1FC2,2.
+- Clock table entry 0x71 (SPI1) = 120 MHz, kind 2 (nclk); without it the driver stops with "start nclk == 0".
+- Positions: report 0x75, read by MultitouchSupport (MTParse_V4BinaryFrameHeader): 32-byte header, 30 bytes per finger, 1/100 mm, y up, visible area from the driver's own report 0xd9. Measured at
+  IOHIDEventCreateDigitizerFingerEventWithQuality in backboardd: within 0.0002 of the wanted position, after iOS's own 1.3 mm upward correction.
+- The generic driver's service leaves the reset pin asserted for good after its start and still expects answers, so the model restarts on a change of the pin and runs at either level.
+- iOS drops touches ("preventing dispatch", touch mode 254) until its user interface switches them on.
+- A gesture made on a page that runs slower than a phone is replayed at the guest's pace, so a swipe stays a swipe.
+- Saves hold devices by position: new devices are added last. Test: tools/touch_test.cjs.

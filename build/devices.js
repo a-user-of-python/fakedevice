@@ -911,12 +911,26 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
 // Message layout (AppleSmartIO2 / mainline apple-sio, behaviour reference): EP 7:0, TAG 13:8,
 // TYPE 23:16, PARAM 31:24, DATA 63:32. START (2) -> STARTED (0x67) with the protocol version in
 // DATA; any other command -> ACK (0x65), same TAG/EP (pack.sioModel.asio, stage-5 f341-f368).
-function sioApp(version = 9) {
-  return (msg, ep, push) => {
-    const type = Number((msg >> 16n) & 0xFFn), keep = msg & 0xFF3Fn;
-    if (type === 2) push(keep | (0x67n << 16n) | (BigInt(version) << 32n), ep);
-    else push(keep | (0x65n << 16n), ep);
+// DMA (as in Asahi's drivers/dma/apple-sio.c): SETUP (3) PARAM 1 = shared memory page, 2 = its size; ISSUE (6) on a channel names a
+// descriptor there by DATA * 12 + 56: flag +4, iova +16, size +24. The peripheral behind the channel (`peers`, channel ->
+// { tx | rx }) takes it; when the bytes have moved a REPORT (0x68) follows: the request's
+// TAG, PARAM bit 7 = finished, DATA = bytes moved (AppleSmartIODMA 0x863b400).
+function sioApp(version = 9, peers = null, pa = null, m = null) {
+  let shmem = 0n;
+  const fn = (msg, ep, push) => {
+    const type = Number((msg >> 16n) & 0xFFn), keep = msg & 0xFF3Fn, ch = Number(msg & 0xFFn), param = Number((msg >> 24n) & 0xFFn), data = msg >> 32n;
+    if (type === 2) return push(keep | (0x67n << 16n) | (BigInt(version) << 32n), ep);
+    if (type === 3 && param === 1 && ch === 0) shmem = data << 12n;
+    push(keep | (0x65n << 16n), ep);
+    const peer = type === 6 && peers && peers(ch);
+    if (peer && pa) {
+      const d = pa(shmem + 56n + data * 12n); if (d === null) return;
+      const iova = m.readPhys(d + 16n, 8), size = Number(m.readPhys(d + 24n, 8));
+      peer.dma({ rx: !!(ch & 1), iova, size, tag: keep, ep });
+    }
   };
+  fn.snapshot = () => ({ shmem }); fn.restore = s => { shmem = s.shmem; };
+  return fn;
 }
 
 // ---------------- SMC application endpoint ----------------
@@ -1104,7 +1118,7 @@ function makeGpio(m, aic, base, size, bm, log) {
     write(off, val, sz) {
       off = Number(off); const v = Number(BigInt(val) & 0xFFFFFFFFn);
       if (dev.log.length < 4096) dev.log.push(['w', off, sz, v]);
-      if (off < NP * 4) { const p = off >> 2; cfg[p] = v; evalLevel(p); }
+      if (off < NP * 4) { const p = off >> 2, was = cfg[p]; cfg[p] = v; evalLevel(p); if (dev.onPin && ((was ^ v) & 0xf)) dev.onPin(p, v, was); }
       else if (off >= 0x800 && off < 0x800 + 8 * 0x40) {
         const r = off - 0x800, g = r >> 6, w = (r & 0x3f) >> 2; pend[g * 8 + w] &= ~v;
         for (let b = 0; b < 32; b++) if (v & (1 << b)) { const p = w * 32 + b; if (p < NP && grp(p) === g) evalLevel(p); }
@@ -1132,6 +1146,148 @@ function makeGpio(m, aic, base, size, bm, log) {
       log('button ' + name + (s.down ? ' down' : ' up') + ' pin ' + p + ' mode ' + mo + ' grp ' + g + ' status ' + pend[w].toString(16));
       return true;
     },
+  };
+  return dev;
+}
+
+// A t8020 DART's translation for stream 0: TTBR (PA >> 12 | valid bit 31) at +0x200, 16 KiB pages, two levels.
+function dart8020(m, d, iova) {
+  if (!d) return null; const ttbr = BigInt(d.regs.get(0x200) || 0n); if (!(ttbr & 0x80000000n)) return null;
+  const e1 = m.readPhys(((ttbr & 0x7ffffffn) << 12n) + ((iova >> 25n) & 0x7ffn) * 8n, 8); if (!(e1 & 1n)) return null;
+  const e2 = m.readPhys((e1 & 0xFFFFFFC000n) + ((iova >> 14n) & 0x7ffn) * 8n, 8); return e2 & 1n ? (e2 & 0xFFFFFFC000n) | (iova & 0x3fffn) : null;
+}
+
+// ---------------- SPI controller (spi-1,samsung) ----------------
+// Registers as in Linux drivers/spi/spi-apple.c. Words move the moment the controller runs: one byte out, one byte in, for as
+// long as the counts, the 16-entry FIFOs and the peer (`dev.peer.xfer(byte) -> byte`) allow.
+function makeSpi(m, aic, base, size, irq) {
+  const regs = new Map(), tx = [], rx = [], R = o => regs.get(o) || 0; let ifx = 0, iff = 0;
+  const line = () => { const f = iff | (rx.length >= th() ? 16 : 0) | (tx.length <= 16 - th() ? 32 : 0) | (tx.length ? 0 : 512); dev.fifoNow = f; if (aic) aic.raise(irq, ((R(0x130) & ifx) | (R(0x138) & f)) ? 1 : 0); };
+  const th = () => [8, 4, 1, 1][(R(4) >> 17) & 3];
+  const wsz = () => 1 << ((R(4) >> 15) & 3);
+  function shift() {
+    if (!(R(0) & 1) || ((R(4) >> 5) & 3) === 2) return line();
+    let t = R(0x4c), r = R(0x34); const w = wsz();
+    while (t || r) {
+      if (t && !tx.length) break;
+      if (r && rx.length >= 16) break;
+      const out = t ? tx.shift() : 0; let v = 0;
+      for (let i = 0; i < w; i++) { const b = dev.peer ? dev.peer.xfer((out >>> (8 * (w - 1 - i))) & 255) : 0; v = ((v << 8) | b) >>> 0; }
+      if (r) { rx.push(v); if (!--r) ifx |= 1; }
+      if (t && !--t) ifx |= 2;
+    }
+    regs.set(0x4c, t); regs.set(0x34, r); line();
+  }
+  // DMA mode (configuration bits 6:5 = 2): both directions' requests are taken together once the controller runs and every counted side has one.
+  let dtx = null, drx = null;
+  function runDma() {
+    const t = R(0x4c), r = R(0x34); if (!(R(0) & 1) || ((R(4) >> 5) & 3) !== 2 || !(t || r) || (t && !dtx) || (r && !drx)) return;
+    const n = Math.max(t, r) * wsz(), page = 0x4000n, rx8 = new Uint8Array(n), T = dtx, X = drx; let tp = -1n, tb = 0n;
+    for (let i = 0; i < n; i++) {
+      let o = 0; if (T && i < T.size) { const a = T.iova + BigInt(i); if (a / page !== tp) { tp = a / page; tb = dev.link.pa(tp * page); } o = tb === null ? 0 : Number(m.readPhys(tb + a % page, 1)); }
+      rx8[i] = dev.peer ? dev.peer.xfer(o) : 0;
+    }
+    if (X) { let xp = -1n, xb = 0n; for (let i = 0; i < Math.min(n, X.size); i++) { const a = X.iova + BigInt(i); if (a / page !== xp) { xp = a / page; xb = dev.link.pa(xp * page); } if (xb !== null) m.writePhys(xb + a % page, BigInt(rx8[i]), 1); } }
+    regs.set(0x4c, 0); regs.set(0x34, 0); if (t) ifx |= 2; if (r) ifx |= 1; dtx = drx = null;
+    for (const q of [T, X]) if (q) dev.link.done(q, Math.min(n, q.size)); line();
+  }
+  const dev = {
+    dma(q) { if (q.rx) drx = q; else dtx = q; runDma(); },
+    name: 'spi1', base, size, log: [], peer: null, link: null, fifoNow: 0, shift, rx, tx,
+    read(off, sz) {
+      off = Number(off); let v;
+      if (off === 0x20) { v = rx.length ? rx.shift() : 0; shift(); }
+      else if (off === 0x8) v = (ifx & 1) | ((ifx & 2) << 1) | (dev.fifoNow & 0x30 ? 2 : 0);
+      else if (off === 0x10c) v = (tx.length >= 16 ? 16 : 0) | (tx.length << 8) | (rx.length ? 0 : 1 << 20) | (rx.length << 24);
+      else if (off === 0x134) v = ifx;
+      else if (off === 0x13c) { line(); v = dev.fifoNow; }
+      else v = R(off);
+      if (dev.log.length < 4096) dev.log.push([Number(m.icount), 'r', off, v >>> 0]);
+      return BigInt(v >>> 0);
+    },
+    write(off, val, sz) {
+      off = Number(off); const v = Number(BigInt(val) & 0xFFFFFFFFn);
+      if (dev.log.length < 4096) dev.log.push([Number(m.icount), 'w', off, v]);
+      if (off === 0x10) { if (tx.length < 16) tx.push(v); else iff |= 1 << 17; return shift(); }
+      if (off === 0x134) { ifx &= ~v; return line(); }
+      if (off === 0x13c) { iff &= ~v; return line(); }
+      if (off === 0x8) { if (v & 1) ifx &= ~1; if (v & 4) ifx &= ~2; return line(); }
+      if (off === 0) { if (v & 4) tx.length = 0; if (v & 8) rx.length = 0; regs.set(0, v & ~12); return shift(); }
+      regs.set(off, v); if (off === 4 && ((v >> 5) & 3) !== 2) shift(); else line(); runDma();   // the counts alone start nothing: the driver writes them with RUN already set, then turns DMA on
+    },
+    snapshot() { return { regs: [...regs], tx: tx.slice(), rx: rx.slice(), ifx, iff, dtx: dtx && { ...dtx }, drx: drx && { ...drx }, peer: dev.peer && dev.peer.snapshot ? dev.peer.snapshot() : null }; },
+    restore(s) { regs.clear(); for (const [k, v] of s.regs) regs.set(k, v); tx.length = 0; tx.push(...s.tx); rx.length = 0; rx.push(...s.rx); ifx = s.ifx; iff = s.iff; dtx = s.dtx || null; drx = s.drx || null; if (s.peer && dev.peer) dev.peer.restore(s.peer); line(); },
+  };
+  return dev;
+}
+
+// ---------------- Touch screen controller (multi-touch on SPI bus 1) ----------------
+// iOS has two drivers for it. The one for Apple's own part first downloads a signed firmware; the one for a screen without Apple's
+// certificate chip (AppleGenericMultitouchHIDSPI, boot-args agm-genuine=0 agm-trusted=0) uses the controller as it is. An emulated screen
+// has no certificate, so it is the second. Packets: EF BE AD DE, then 512 bytes: type, interface, offset, bytes left, length (16 bit each), data,
+// CRC-16 in the last two. Type 0x40 = request with an answer, 0x80 = read only, 0x20 = data from the screen. Data = HID message: type, report id, status,
+// frame, length asked, length, bytes, CRC-16. The chip acknowledges a request with EF BE AD DE AC 27 68 D5.
+function makeTouch(m, irqLine, log) {
+  const crc = (b, n, from = 0) => { let c = 0; for (let i = from; i < n; i++) { c ^= b[i]; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xA001 : c >>> 1; } return c; };
+  const MAGIC = [0xef, 0xbe, 0xad, 0xde], ACK = [0xef, 0xbe, 0xad, 0xde, 0xac, 0x27, 0x68, 0xd5];
+  let inb = [], out = null, pos = 0, on = false, frame = 0; const queue = [];
+  const wrap = (type, body) => { const p = new Uint8Array(516); p.set(MAGIC, 0); p[4] = type; p[10] = body.length & 255; p[11] = body.length >> 8; p.set(body, 12); const c = crc(p, 514, 4); p[514] = c & 255; p[515] = c >> 8; return p; };
+  const hid = (type, id, f, asked, data) => { const b = new Uint8Array(10 + data.length); b.set([type, id, 0, f, asked & 255, asked >> 8, data.length & 255, data.length >> 8]); b.set(data, 8); const c = crc(b, 8 + data.length); b[8 + data.length] = c & 255; b[9 + data.length] = c >> 8; return b; };
+  const line = () => irqLine(on && !out && queue.length > 0);
+  // Fingers. x and y run from 0 to 1 over the screen (y down). A contact goes through the stages iOS knows (3 = first touch, 4 = touching, 5 = lifting, 7 = gone), one report a frame.
+  // Report 0x75 (MultitouchSupport, MTParse_V4BinaryFrameHeader): 32 bytes of header, then 30 bytes per finger, positions in 1/100 mm, y up. The visible screen is the
+  // rectangle in the driver's own report 0xd9: x -226 to 6223, y -228 to 13739. iOS moves a touch 1.3 mm up (people aim above the middle of their finger), so the finger is that much lower.
+  const LEFT = -226, W = 6449, TOP = 13739, H = 13967, AIM = 126, FRAME = 1 / 60, contacts = new Map(); let next = 0;
+  const seconds = () => (m.icount + (m.idleSkip || 0)) * (m.ticksPerInsn || 1) / (m.tickDiv || 1) / 24e6;
+  // A host far from the guest's speed gives its own times (ms): the gesture then plays in guest time, sample by sample, and stays a swipe instead of a jump.
+  const take = (c, s) => { c.x = s.x; c.y = s.y; if (s.up) c.up = true; };
+  const add = (id, s, ms) => { const c = contacts.get(id); if (!c || c.up || (c.q.length && c.q.at(-1).up)) return false; if (ms === undefined) take(c, { x: c.x, y: c.y, ...s }); else c.q.push({ x: c.lx, y: c.ly, ...s, t: (ms - c.ms) / 1000 }); if (s.x !== undefined) { c.lx = s.x; c.ly = s.y; } return true; };
+  function report() {
+    const t = seconds(); for (const c of contacts.values()) while (c.q.length && c.q[0].t <= t - c.t && !c.up) take(c, c.q.shift());
+    const list = [...contacts.values()].slice(0, 10), b = new Uint8Array(32 + 30 * list.length), v = new DataView(b.buffer);
+    b[0] = 0x75; b[1] = frame; b[2] = 32; v.setUint32(4, Math.floor(t * 1000) >>> 0, true);
+    v.setUint16(12, 2, true); v.setUint16(16, 30 * list.length, true); b[22] = list.length;   // flags: finger records follow
+    list.forEach((c, i) => { const o = 32 + 30 * i, x = Math.round(LEFT + 2 + c.x * W), y = Math.round(TOP - AIM - c.y * H), dt = c.last === undefined ? 0 : FRAME;
+      b[o] = c.path; b[o + 1] = c.stage; b[o + 2] = 2 + i; b[o + 3] = 1;                       // path, stage, finger, hand
+      v.setInt16(o + 4, x, true); v.setInt16(o + 6, y, true);
+      const vel = d => dt ? Math.max(-32768, Math.min(32767, Math.round(d / dt / 12.5))) : 0;
+      v.setInt16(o + 8, vel(x - (c.last ? c.last[0] : x)), true); v.setInt16(o + 10, vel(y - (c.last ? c.last[1] : y)), true);
+      const down = c.stage === 7 ? 0 : 1; v.setUint16(o + 12, 900 * down, true); v.setUint16(o + 14, 800 * down, true); v.setInt16(o + 16, 16384, true);   // size 9 x 8 mm, upright
+      v.setUint16(o + 18, 256 * down, true); v.setUint16(o + 20, 256 * down, true); c.last = [x, y]; });
+    queue.push(wrap(0x20, hid(0x10, 0x75, frame, 0, b))); frame = (frame + 1) & 255;
+    for (const [id, c] of contacts) { if (c.stage === 7) contacts.delete(id); else if (c.stage === 5) c.stage = 7; else if (c.up) c.stage = 5; else c.stage = 4; }
+    if (!contacts.size) gone = true;
+    line();
+  }
+  let gone = false;   // one empty report after the last finger
+  const FEATURE = { 0xda: [0xda, 0x1a, 0x80, 0x2f, 0x01] };   // identification report, as the driver expects it
+  function request(p) {
+    const type = p[4], len = p[10] | (p[11] << 8), b = p.subarray(12, 12 + len);
+    if (type !== 0x40) { if (type !== 0x80) log('touch: packet type ' + type.toString(16)); return; }
+    const data = FEATURE[b[1]];
+    log('touch: request ' + Array.from(b, v => v.toString(16).padStart(2, '0')).join(''));
+    if (b[0] === 0x32 && data) queue.push(wrap(0x40, hid(0x32, b[1], b[3], 0, data)));
+    line();
+  }
+  const dev = {
+    xfer(v) {   // one byte each way; an answer waiting is sent from the first byte of a read, an acknowledgement right after a whole request
+      if (!on) return 0;
+      const k = inb.length; inb.push(v); let r = 0;
+      if (k < 516) { if (!out && queue.length && k === 4 && v === 0x80) { out = queue.shift(); line(); } r = k < 4 ? MAGIC[k] : out ? out[k] : 0; }
+      else if (k < 524) r = ACK[k - 516];
+      if (k === 515) { const p = Uint8Array.from(inb); if (crc(p, 514, 4) === (p[514] | (p[515] << 8))) request(p); else log('touch: bad checksum'); }
+      return r;
+    },
+    select(cs) { if (!cs) { inb = []; out = null; line(); } else line(); },
+    reset() { on = true; inb = []; out = null; queue.length = 0; contacts.clear(); gone = false; line(); },
+    ready: () => on,
+    down(id, x, y, ms) { if (!on) return false; const used = new Set([...contacts.values()].map(c => c.path)); let path = 1; while (used.has(path)) path++; contacts.set(id, { path, stage: 3, x, y, up: false, q: [], ms, t: seconds(), lx: x, ly: y }); gone = false; next = 0; return true; },
+    move: (id, x, y, ms) => add(id, { x, y }, ms),
+    up: (id, ms) => add(id, { up: true }, ms),
+    pending: () => on && (contacts.size > 0 || gone) && !queue.length && !out && seconds() >= next,
+    tick() { if (!dev.pending()) return; next = seconds() + FRAME; const last = gone; report(); if (last) gone = false; },
+    snapshot() { return { inb: inb.slice(), out: out && [...out], on, frame, queue: queue.map(q => [...q]), contacts: [...contacts].map(([k, c]) => [k, { ...c, q: c.q.slice() }]), gone, next }; },
+    restore(s) { inb = s.inb.slice(); out = s.out && Uint8Array.from(s.out); on = s.on; frame = s.frame; contacts.clear(); for (const [k, c] of s.contacts || []) contacts.set(k, { ...c, q: c.q.slice() }); gone = !!s.gone; next = s.next || 0; queue.length = 0; for (const q of s.queue) queue.push(Uint8Array.from(q)); line(); },
   };
   return dev;
 }
@@ -1333,7 +1489,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     if (!cfg || !out.aic) continue;
     const r = nodeRegs(pack, cfg.node, armIoBase); if (!r) continue;
     const o = Object.assign({}, cfg);
-    if (key === 'sio' && cfg.asio) o.onApp = sioApp();
+    if (key === 'sio' && cfg.asio) o.onApp = sioApp(9, ch => (pack.touchModel && (ch & ~1) === pack.touchModel.dmaChannel ? out.spi1 : null), iova => dart8020(m, out['dart-sio#0'], iova), m);
     if (key === 'sep' && cfg.os) { const lg = []; o.raw = true; o.helloAtReset = false; o.onApp = sepOS(cfg.os, lg, m, pack); o.onEnable = o.onApp.onEnable; o.appLog = lg; }
     if (key === 'pmp' && cfg.pmpApp) { const lg = []; const a = pmpApp(cfg.pmpApp, lg, m, (pack.buttonsModel && pack.buttonsModel.enabled) ? Number(pack.buttonsModel.pmpReplyDelay || 0) : 0); o.onApp = a; o.onApPwr = a.onApPwr; o.appLog = lg; }
     if (key === 'smc' && cfg.smcApp) { const lg = []; o.onApp = smcApp(cfg.sramAddr || (cfg.sram || {}).base, lg); o.appLog = lg; }
@@ -1386,6 +1542,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const r = nodeRegs(pack, 'gpio', armIoBase);
     if (r) { out['gpio#0'] = makeGpio(m, out.aic, r[0][0], r[0][1], bm, log); m.addDevice(out['gpio#0']); claimed.add('gpio#0'); out.buttons = out['gpio#0'].buttons; }
   }
+  if (pack.touchModel && out.aic) for (const n of [pack.touchModel.gpioNode, pack.touchModel.node]) claimed.add(n + '#0');
   if (!out.buttons) out.buttons = { names: () => [], state: () => ({}), press() { return false; }, enabled: false };
   // Every other reg window of every mirrored node is a logged window until a model claims it.
   for (const n of pack.armIoMirror || []) {
@@ -1417,6 +1574,17 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   // Display scanout helper (inert unless called); its register block only with opts.displayScanout / DISP_SCANOUT=1.
   out.display = makeDisplay(m, opts.framebuffer);
   if (opts.displayScanout || (typeof process !== 'undefined' && process.env && process.env.DISP_SCANOUT === '1')) { out.displayRegs = makeDisplayRegs(m, out.display); m.addDevice(out.displayRegs); }
+  // Last, so that every other device keeps its place in saves made before the touch screen existed (a save holds devices by position).
+  if (pack.touchModel && out.aic) {
+    const tm = pack.touchModel, g = nodeRegs(pack, tm.gpioNode, armIoBase), r = nodeRegs(pack, tm.node, armIoBase);
+    if (g && r) {
+      out.aopGpio = makeGpio(m, out.aic, g[0][0], g[0][1], { gpioIrqs: tm.gpioIrqs, buttons: [{ name: 'touch-irq', pin: tm.irqPin }] }, log); out.aopGpio.name = 'aop-gpio'; m.addDevice(out.aopGpio);
+      out.spi1 = makeSpi(m, out.aic, r[0][0], r[0][1], tm.irq); m.addDevice(out.spi1);
+      out.touch = makeTouch(m, v => out.aopGpio.buttons.press('touch-irq', v, true), log); out.spi1.peer = out.touch;
+      out.spi1.link = { pa: iova => dart8020(m, out['dart-sio#0'], iova), done: (q, n) => out.sio.pushLater(q.tag | (0x8068n << 16n) | (BigInt(n) << 32n), q.ep, 2000) };
+      if (out['gpio#0']) out['gpio#0'].onPin = (p, v) => { if (p === tm.csPin) out.touch.select(!(v & 1)); else if (p === tm.resetPin) out.touch.reset(); };
+    }
+  }
   // Devices with replies in flight: run in short slices and tick them (core-agnostic; no effect when none is pending).
   // Devices waiting on the host (the page's on-demand disk): the guest does not run at all until they are done, so
   // host latency never becomes guest time (otherwise idle-skip would jump to the I/O timeout while a chunk loads).
@@ -1468,4 +1636,5 @@ if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay
 if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };
 if (typeof module !== 'undefined') module.exports.__sepOS = sepOS;
 if (typeof module !== 'undefined') module.exports.__makeSpmi = makeSpmi;
+if (typeof module !== 'undefined') module.exports.__touch = { makeTouch, makeSpi };
 if (typeof module !== 'undefined') module.exports.__pcie = { makeApcie, makePcieConfig };
