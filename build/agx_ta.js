@@ -19,9 +19,9 @@
 // Vertex shader: one lane per vertex, vertex id in r5, instance id in r6 (Mesa convention, confirmed by capture 5's
 // program selecting its constants on r5l); st_var writes output slots. Slots 0..3 = clip position (x, y, z, w), the rest
 // varyings in slot order (capture 5: positions and colours come out exactly as the Metal source gives them).
-// Varyings to coefficient registers (r167): the fourth word of the fragment state is the offset of a table, two header words (byte 1: number of coefficient registers, cf0 included) and one word a binding:
+// Varyings to coefficient registers (r167): the fourth word of the fragment state is the offset of a table, a header word (byte 1: number of coefficient registers, cf0 included) and one word a binding:
 //   bits 0..1 components - 1, 2..4 how it changes over the triangle (0, 6, 2 = flat from vertex 0, 1, 2; 3 linear; 7 perspective), 5..7 source (0 varying, 1 depth, 2 point coordinate), 8..15 first
-//   varying slot (from 1: slot n is vertex output 3 + n), 16..23 first coefficient register. As G13's (cmdbuf.xml CF binding) apart from the second header word (0xc in both tables read) and slots from 1.
+//   varying slot (from 1: slot n is vertex output 3 + n), 16..23 first coefficient register. As G13's (cmdbuf.xml CF binding) apart from slots from 1.
 //   cf0 = 1/w. Until r167 cf n was taken to be output 3 + n, which holds for simple shaders; CoreAnimation's general one mixes the order
 const { SimdGroup, bitsToF, halfToF } = require('./agx_usc.js');
 const { parsePipeline, loadUniforms, program } = require('./agx_job.js');
@@ -78,12 +78,15 @@ function parseVdm(mem, va, maxWords = 65536) {
   throw new Error('VDM stream at 0x' + va.toString(16) + ' did not end');
 }
 
+/** The fragment stage's varying table: header (byte 1 = number of coefficient registers), then one word per entry until every register has one.
+ * An entry names its first register itself, so the order is free; the one of register 0 is 1/w. */
 function parseBindings(mem, va) {
-  const n = u32m(mem, va) >>> 8 & 255, out = []; let cf = 1;
-  for (let i = 0; cf < n; i++) {
-    const w = u32m(mem, va + BigInt(8 + 4 * i)), b = { comps: (w & 3) + 1, shade: w >>> 2 & 7, source: w >>> 5 & 7, slot: w >>> 8 & 255, cf: w >>> 16 & 255 };
-    if (b.cf !== cf || w >>> 24 || ![0, 2, 3, 6, 7].includes(b.shade) || b.source > 2) throw new Error('varying binding 0x' + w.toString(16) + ' at 0x' + va.toString(16) + ' not understood');
-    out.push(b); cf += b.comps;
+  const n = u32m(mem, va) >>> 8 & 255, out = [], seen = new Set();
+  for (let i = 0; seen.size < n; i++) {
+    const w = u32m(mem, va + BigInt(4 + 4 * i)), b = { comps: (w & 3) + 1, shade: w >>> 2 & 7, source: w >>> 5 & 7, slot: w >>> 8 & 255, cf: w >>> 16 & 255 };
+    const regs = Array.from({ length: b.comps }, (_, k) => b.cf + k);
+    if (regs.some(r => r >= n || seen.has(r)) || w >>> 24 || ![0, 2, 3, 6, 7].includes(b.shade) || b.source > 2) throw new Error('varying binding 0x' + w.toString(16) + ' at 0x' + va.toString(16) + ' not understood');
+    regs.forEach(r => seen.add(r)); if (b.cf) out.push(b);
   }
   return out;
 }

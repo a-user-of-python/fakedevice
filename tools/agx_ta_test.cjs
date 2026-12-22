@@ -126,4 +126,9 @@ check('pixel near the centroid is about a third of each', cen.slice(0, 3).every(
 check('outside the triangle stays the clear colour', same(at(2, 2), clearPx) && same(at(60, 60), clearPx) && same(at(10, 30), clearPx));
 m.run(1); check('nothing runs twice', st.taJobs === 1 && st.jobs === 1);
 { const c = require('child_process').spawnSync(process.execPath, [__filename], { env: { ...process.env, CLIP: '1' } }); console.log(String(c.stdout).split('\n').filter(l => /region clip/.test(l)).join('')); if (c.status !== 0) fails++; }
+{ // varying table: entries in any order; both layouts are from iOS (1/w first in SpringBoard's jobs, last in backboardd's at 5.15e10)
+  const { parseBindings } = require('../build/agx_ta.js'), tab = ws => { const b = Buffer.alloc(64); ws.forEach((w, i) => b.writeUInt32LE(w, 4 * i)); return { bytes: (va, n) => b.subarray(Number(va), Number(va) + n), u32: va => b.readUInt32LE(Number(va)) }; };
+  const a = parseBindings(tab([0x303, 0xc, 0x1011d]), 0n), z = parseBindings(tab([0x303, 0x1011d, 0xc]), 0n);
+  check('varying table in either order', JSON.stringify(a) === JSON.stringify(z) && a.length === 1 && a[0].cf === 1 && a[0].comps === 2, JSON.stringify(z));
+}
 console.log(fails ? fails + ' failed' : 'all passed'); process.exit(fails ? 1 : 0);

@@ -2526,3 +2526,4 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - A boot that ran on an older core keeps what it computed with it (cached pictures, layouts), so the boot that counts starts again from power-on.
 - The tiler's region clip (state words 0x0c00: tiles 0..n, enable bit 31) was read but not applied. CoreAnimation redraws only the changed part of the screen and leaves the clipping to the GPU, so the wallpaper
   spilled past the changed area on the "Hello" screen. Test in tools/agx_ta_test.cjs.
+- The varying table's entries may stand in any order, and 1/w is an ordinary entry (r167 took the first word for a header word): backboardd's jobs at 5.15e10 have it last and were refused, which stops the vertex queue for good.
