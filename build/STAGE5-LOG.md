@@ -2461,3 +2461,11 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Not read from a real A13: the root port's device id (the M1's is used) and its capability offsets (DesignWare's defaults, which AppleT8030PCIe's checks accept).
 - `nodeRegs`: child addresses from 0x600000000 up map one to one (arm-io's second range).
 - Checked from power-on: AppleBasebandI19 registers itself at 3.85e9, and the boot goes on past launchd. Test: tools/pcie_test.cjs. Whether CommCenter is then satisfied is only seen after the data migration (4.4e11).
+## r162 (2026-12-22): the small GPU jobs of the data migration that could not be drawn
+
+- Every boot refused some jobs at about 2.5e11 and 3.03e11, and left six of them stuck: RG16F (channels 0x11 type 4) and R16 unorm (0x4 type 0) render targets of 1x1, `imgwblk` with u16norm, an integer texture read
+  through a sampler, a tiled 98x12 image without compression, and sampler wrap mode 3.
+- The two formats follow from G13's channel list (halved, as all others). u16norm tile data is value * 65535. An integer texel is given back as it is, and only with a nearest sampler; a linear one is still an error.
+  The 98x12 image fits in one tile of 128x16, so there is only one order it can have (Mesa's layout.c); images of several tiles are still refused. Wrap 3 is Mesa's "clamp to border", with the colour in sampler
+  bits 55..56 and the image's swizzle applied, which gives Metal's clampToZero.
+- Test: tools/agx_cs_test.cjs.

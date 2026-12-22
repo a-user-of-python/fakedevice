@@ -121,13 +121,12 @@ function samplerFor(mem, p) {
     if (I.name === 'smpi') {                                 // whole texel coordinates, in 32-bit registers (seen, r157) or 16-bit ones
       const c = G.regs[l], v0 = coord.value; if (coord.kind !== 'reg') throw new Error('smpi coordinates from ' + coord.kind + ' not modelled');
       if (coord.size32) { u = (c[v0] | c[v0 + 1] << 16) >>> 0; v = (c[v0 + 2] | c[v0 + 3] << 16) >>> 0; } else { u = c[v0]; v = c[v0 + 1]; }
-      if (S.fmt.uint) {                                      // integers come back as they are
-        const t = S.readUint(Math.min(S.w - 1, u), Math.min(S.h - 1, v)), mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw'; let k = 0;
-        for (const ch of mask) { const w = t['xyzw'.indexOf(ch)]; if (D.size32) { c[D.value + 2 * k] = w; c[D.value + 2 * k + 1] = w >>> 16; } else c[D.value + k] = w; k++; }
-        return;
-      }
-    } else if (S.fmt.uint) throw new Error('filtered read of an integer texture not modelled');
-    else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
+    } else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
+    if (S.fmt.uint) {                                        // integers come back as they are
+      const t = I.name === 'smpi' ? S.readUint(Math.min(S.w - 1, u), Math.min(S.h - 1, v)) : S.sampleUint(sw, u, v), r = G.regs[l], mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw'; let k = 0;
+      for (const ch of mask) { const w = t['xyzw'.indexOf(ch)]; if (D.size32) { r[D.value + 2 * k] = w; r[D.value + 2 * k + 1] = w >>> 16; } else r[D.value + k] = w; k++; }
+      return;
+    }
     const c = I.name === 'smpi' ? S.read(Math.max(0, Math.min(S.w - 1, u)), Math.max(0, Math.min(S.h - 1, v))) : S.sample(sw, u, v);
     const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
     let k = 0; for (const ch of mask) { const val = c['xyzw'.indexOf(ch)]; G.writeF(l, { kind: 'reg', value: D.value + k * (d32 ? 2 : 1), size32: d32 }, val); k++; }
@@ -136,9 +135,9 @@ function samplerFor(mem, p) {
   const fast = new Map(), out = new Float64Array(4);
   const group = (G, I) => {
     const [, ts, ss, coord] = I.srcs, D = I.dests[0];
-    if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg') { G.forLanes(l => lane(G, l, I)); return; }
+    if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg' || surf(ts.value).fmt.uint) { G.forLanes(l => lane(G, l, I)); return; }
     const key = ts.value * 256 + ss.value; let f = fast.get(key);
-    if (!f) { if (surf(ts.value).fmt.uint) throw new Error('filtered read of an integer texture not modelled'); f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
+    if (!f) { f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
     const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32, F = G.file, em = G.execMask, c = coord.value, c32 = coord.size32;
     const chans = I.chans || (I.chans = Array.from(mask, ch => 'xyzw'.indexOf(ch)));
     for (let l = 0, b = 0; l < 32; l++, b += 256) {
@@ -224,9 +223,9 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   stats.reused = 0;
   stats.fragGroups = 0; stats.fragPixels = 0;
   const TB = 128;                                           // tile buffer bytes per pixel (st_tile offsets are in bytes)
-  // Tile buffer formats (r141): u8norm stores bytes (value * 255), i16 / f16 store the register's raw 16-bit halves
+  // Tile buffer formats (r141): u8norm stores bytes (value * 255), u16norm two (value * 65535), i16 / f16 store the register's raw 16-bit halves
   // (backboardd's shaders keep f16 colours there and its end-of-tile program writes them with imgwblk format i16), i32 raw 32-bit.
-  const TFMT = { u8norm: 1, i16: 2, f16: 2, i32: 4, i8: 1 };
+  const TFMT = { u8norm: 1, u16norm: 2, i16: 2, f16: 2, i32: 4, i8: 1 };
   const tb = new Uint8Array(T * T * TB), tb16 = new Uint16Array(tb.buffer);
   // st_tile / ld_tile and iter for a whole group (one tile row); the per-lane versions below are the reference
   const tileGroup = row => (G, I) => {
@@ -276,6 +275,9 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
         if (fmt === 'u8norm') {
           if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))); tb[o] = Math.round(Math.min(1, Math.max(0, f)) * 255); }
           else G.writeF(l, reg, tb[o] / 255);
+        } else if (fmt === 'u16norm') {                       // value * 65535, as u8norm with 255
+          if (st) { const f = r.size32 ? bitsToF(Number(G.read(l, reg, 32))) : halfToF(Number(G.read(l, reg, 16))), v = Math.round(Math.min(1, Math.max(0, f)) * 65535); tb[o] = v; tb[o + 1] = v >> 8; }
+          else G.writeF(l, reg, (tb[o] | tb[o + 1] << 8) / 65535);
         } else if (st) { let v = Number(G.read(l, reg, 8 * esz)); for (let b = 0; b < esz; b++) { tb[o + b] = v & 0xff; v = Math.floor(v / 256); } }
         else { let v = 0; for (let b = esz - 1; b >= 0; b--) v = v * 256 + tb[o + b]; G.write(l, reg, BigInt(v)); }
       }
@@ -323,6 +325,10 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
             if (!S) throw new Error('imgwblk format ' + fmt + ' to an undecoded render target');
             const c = [0, 1, 2, 3].map(k => halfToF(tb[s0 + 2 * k] | tb[s0 + 2 * k + 1] << 8));
             S.write(x, y, c); stats.pixels++; continue;
+          }
+          if (fmt === 'u16norm') {                            // 16-bit normalized tile data (r162): the target's descriptor decides, as below
+            if (!S) throw new Error('imgwblk format ' + fmt + ' to an undecoded render target');
+            S.write(x, y, [0, 1, 2, 3].map(k => (tb[s0 + 2 * k] | tb[s0 + 2 * k + 1] << 8) / 65535)); stats.pixels++; continue;
           }
           if (fmt !== 'u8norm') throw new Error('imgwblk format ' + fmt + ' not modelled');
           // 8-bit tile data (r160): the target's descriptor says what a pixel looks like in memory, as for the 16-bit formats. Until r160 this always stored

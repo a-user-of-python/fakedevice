@@ -80,6 +80,9 @@ const FORMATS = {
   // R32 uint (r157, G13 R32 0x21 / Uint): a 206-pixel wide image with 832 bytes a row whose swizzle names one channel; kernels store a packed BGRA8 pixel in it
   '10:2': { bpp: 4, order: [0], uint: true, bits: 32 },
   '1c:2': { bpp: 16, order: [0, 1, 2, 3], uint: true, bits: 32 },
+  // R16 unorm and RG16F (r162; G13 R16 = 9 / 2, R16G16 = 0x23 / 2): 1x1 images of the first boot's CoreImage work. The RG16F one is stored from two raw 16-bit tile values, the R16 one from u16norm.
+  '4:0': { bpp: 2, order: [0], dec: v => v / 65535, enc: f => Math.max(0, Math.min(65535, Math.round(f * 65535))), bits: 16 },
+  '11:4': { bpp: 4, order: [0, 1], dec: v => halfToFloat(v), enc: f => floatToHalf(f), bits: 16 },
   '5:0': { bpp: 2, order: [0, 1], dec: v => v / 255, enc: f => Math.max(0, Math.min(255, Math.round(f * 255))), bits: 8 },                  // R8G8 unorm
 };
 // The integer in channel k of the pixel at b[o], and the reverse (b's pixel bytes start at zero for packed formats).
@@ -93,12 +96,13 @@ function floatToHalf(f) { const b = new DataView(new ArrayBuffer(4)); b.setFloat
 const DEC = new Map(), ENC = new Map();              // per format: every container value decoded, every half value encoded
 const decTable = (key, F) => { let t = DEC.get(key); if (!t) { t = new Float64Array(F.bits === 16 ? 65536 : F.bits === 10 ? 1024 : 256); for (let i = 0; i < t.length; i++) t[i] = F.dec(i, 0); DEC.set(key, t); } return t; };
 const encTable = (key, F) => { let t = ENC.get(key); if (!t) { t = new Uint16Array(65536); for (let i = 0; i < 65536; i++) t[i] = F.enc(halfToFloat(i), 0); ENC.set(key, t); } return t; };
-// Sampler wrap modes (cmdbuf.xml): 0 clamp to edge, 1 repeat, 2 mirrored repeat, 5 mirrored clamp to edge. Until r157 0 was taken for repeat: with it the edges of a converted
+// Sampler wrap modes (cmdbuf.xml): 0 clamp to edge, 1 repeat, 2 mirrored repeat, 3 clamp to border (r162), 5 mirrored clamp to edge. Until r157 0 was taken for repeat: with it the edges of a converted
 // HEIC tile showed the opposite side's colour.
-const wrapMode = w => { const v = Number(w & 7n); if (v > 2 && v !== 5) throw new Error('sampler wrap mode ' + v + ' not modelled'); return v; };
+const wrapMode = w => { const v = Number(w & 7n); if (v > 3 && v !== 5) throw new Error('sampler wrap mode ' + v + ' not modelled'); return v; };
 const wrapIndex = (i, n, m) => {
   if (m === 1) return ((i % n) + n) % n;
   if (m === 2) { const k = ((i % (2 * n)) + 2 * n) % (2 * n); return k < n ? k : 2 * n - 1 - k; }
+  if (m === 3 && !(i >= 0 && i < n)) return -1;             // the border colour
   if (m === 5 && i < 0) i = -1 - i;
   return Math.max(0, Math.min(n - 1, i));
 };
@@ -118,8 +122,9 @@ class G12Surface {
     this.fmt = FORMATS[this.key];
     if (!this.fmt) throw new Error(`${kind} format channels 0x${this.channels.toString(16)} type ${this.type} not modelled (descriptor 0x${va.toString(16)}: ${w0.toString(16)} ${w1.toString(16)} ${w2.toString(16)})`);
     // Bit 5 set (r157: values 2 and 3 of this field): seen on images that shaders write and that have no compression data (second address 0), linear with a row length or tiled. Bit 4 alone
-    // says tiled. Up to 32x32 a tiled one is a single tile; larger ones wait for a case that shows whether their tiles are those of the compressed ones.
-    if (this.layout === 3 && (this.w > 32 || this.h > 32)) throw new Error('tiled uncompressed ' + this.w + 'x' + this.h + ' image not modelled (' + [w0, w1, w2].map(x => x.toString(16)).join(' ') + ')');
+    // says tiled. Up to 32x32 a tiled one is a single tile; those of several tiles wait for a case that shows whether their tiles are those of the compressed ones.
+    // A larger one that fits in one of Mesa's 16 KB tiles (r162: 98x12, two bytes a pixel, so 128x16) has only one possible order, too.
+    const one = MAXTILE[this.fmt.bpp]; if (this.layout === 3 && (this.w > 32 || this.h > 32) && (this.fmt.bpp === 8 || this.w > one[0] || this.h > one[1])) throw new Error('tiled uncompressed ' + this.w + 'x' + this.h + ' image not modelled (' + [w0, w1, w2].map(x => x.toString(16)).join(' ') + ')');
     this.layout &= 1;
     // tiles: Mesa's 16 KB tiles, except 8 bytes/pixel: 32x32 (backboardd's 900x1792 BGRA10_XR target is allocated 928x1792x8
     // bytes with its metadata right after, which 64x32 tiles would overrun)
@@ -138,7 +143,7 @@ class G12Surface {
     this.luma = plane(this.addr, this.stride, this.w, this.h, '0:0'); this.chroma = plane((w2 & 0xfffffffffn) << 4n, (Number((w2 >> 36n) & 0x1ffffn) << 4) + 16, cw, ch, '5:0');
     const order = (y, c, out) => { const px = [y[0], c[0], c[1], 1]; for (let k = 0; k < 4; k++) { const z = this.swz[k]; out[k] = z < 4 ? px[z] : z === 4 ? 1 : 0; } return out; };
     this.read = (x, y) => order(this.luma.read(x, y), this.chroma.read(x >> 1, y >> 1), [0, 0, 0, 0]);
-    this.sampler = sw => { const pix = !!((BigInt(sw) >> 38n) & 1n), fy = this.luma.sampler(sw), fc = this.chroma.sampler(sw), a = [0, 0, 0, 0], b = [0, 0, 0, 0];
+    this.sampler = sw => { if (wrapMode(BigInt(sw) >> 29n) === 3 || wrapMode(BigInt(sw) >> 32n) === 3) throw new Error('border colour of a two-plane image not modelled'); const pix = !!((BigInt(sw) >> 38n) & 1n), fy = this.luma.sampler(sw), fc = this.chroma.sampler(sw), a = [0, 0, 0, 0], b = [0, 0, 0, 0];
       return (u, v, out) => { fy(u, v, a); if (pix) fc(u / 2, v / 2, b); else fc(u, v, b); order(a, b, out); }; };
     this.sample = (sw, u, v) => { const out = [0, 0, 0, 0]; this.sampler(sw)(u, v, out); return out; };
   }
@@ -173,6 +178,7 @@ class G12Surface {
   }
   // sampler(word) -> (u, v, out): sample() with the sampler word decoded once; out gets r g b a
   sampler(samplerWord) {
+    if (wrapMode(BigInt(samplerWord) >> 29n) === 3 || wrapMode(BigInt(samplerWord) >> 32n) === 3) return (u, v, out) => { const r = this.sample(samplerWord, u, v); for (let k = 0; k < 4; k++) out[k] = r[k]; };
     const sw = BigInt(samplerWord), pix = !!((sw >> 38n) & 1n), linear = Number((sw >> 23n) & 3n) === 1, W = this.w, H = this.h;
     const wS = wrapMode(sw >> 29n), wT = wrapMode(sw >> 32n);
     const wrap = wrapIndex;
@@ -221,15 +227,27 @@ class G12Surface {
     for (let k = 0; k < n; k++) putChan(F, out, 0, k, F.enc(ch[k], k));
     this.mem.write(this.addr + BigInt(this.offset(x, y)), out);
   }
+  // Border colour (sampler bits 55..56: transparent black, opaque black, opaque white, custom), through the image's swizzle, so that an image without alpha gives alpha 1 (Metal's clampToZero)
+  border(sw) {
+    const c = Number((sw >> 55n) & 3n); if (c === 3) throw new Error('custom border colour not modelled');
+    const px = [[0, 0, 0, 0], [0, 0, 0, 1], [1, 1, 1, 1]][c]; return this.swz.map(z => z < 4 ? px[z] : z === 4 ? 1 : 0);
+  }
+  // an integer image read through a sampler (r162): only the nearest texel makes sense, and it comes back as it is
+  sampleUint(samplerWord, u, v) {
+    const sw = BigInt(samplerWord), pix = !!((sw >> 38n) & 1n); if ((sw >> 23n) & 15n) throw new Error('filtered read of an integer texture not modelled (sampler 0x' + sw.toString(16) + ')');
+    const x = wrapIndex(Math.floor(pix ? u : u * this.w), this.w, wrapMode(sw >> 29n)), y = wrapIndex(Math.floor(pix ? v : v * this.h), this.h, wrapMode(sw >> 32n));
+    return x < 0 || y < 0 ? this.border(sw) : this.readUint(x, y);
+  }
   // sampler: G13 Sampler layout (Magnify 23..24, Minify 25..26, Wrap S 29..31, Wrap T 32..34, pixel coordinates bit 38)
   sample(samplerWord, u, v) {
     const sw = BigInt(samplerWord), pix = !!((sw >> 38n) & 1n), linear = Number((sw >> 23n) & 3n) === 1;
     const wrapS = wrapMode(sw >> 29n), wrapT = wrapMode(sw >> 32n);
     let x = pix ? u : u * this.w, y = pix ? v : v * this.h;
     const wrap = wrapIndex;
-    if (!linear) return this.read(wrap(Math.floor(x), this.w, wrapS), wrap(Math.floor(y), this.h, wrapT));
+    const read = (i, j) => i < 0 || j < 0 ? this.border(sw) : this.read(i, j);
+    if (!linear) return read(wrap(Math.floor(x), this.w, wrapS), wrap(Math.floor(y), this.h, wrapT));
     x -= 0.5; y -= 0.5; const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-    const t = (i, j) => this.read(wrap(i, this.w, wrapS), wrap(j, this.h, wrapT));
+    const t = (i, j) => read(wrap(i, this.w, wrapS), wrap(j, this.h, wrapT));
     const a = t(x0, y0), b = t(x0 + 1, y0), c = t(x0, y0 + 1), d = t(x0 + 1, y0 + 1);
     return a.map((_, k) => (a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy);
   }

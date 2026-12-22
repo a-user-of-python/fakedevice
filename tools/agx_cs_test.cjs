@@ -22,9 +22,17 @@ ok('integer images and the flag next to the tiled bit', () => {
   const B = at(0x37a066802422n, 0x3300150109000n, 0n, 'pbe'); assert.deepEqual([B.key, B.w, B.h, B.layout, B.stride], ['10:2', 206, 446, 0, 832]);
   const C = at(0x4132n, 0x150007000n, 0n, 'pbe'); assert.deepEqual([C.key, C.w, C.h, C.layout], ['4:4', 1, 1, 1]);
 });
-ok('wrap modes: 0 clamp, 1 repeat, 2 mirrored', () => {
+ok('wrap modes: 0 clamp, 1 repeat, 2 mirrored, 3 border', () => {
   const S = at(0x2702n | 0xe4n << 15n, 0n, 0n, 'pbe'); Object.assign(S, { w: 4, h: 1, key: '0:0', fmt: { bpp: 1, order: [0], dec: v => v, enc: v => v, bits: 8 }, swz: [0, 0, 0, 0], stride: 16, layout: 0, addr: 0x90000n }); ram.set([10, 20, 30, 40], 0x90000);
-  const s = (mode, x) => S.sample(1n << 38n | BigInt(mode) << 29n, x, 0)[0]; assert.deepEqual([s(0, -1), s(0, 5), s(1, -1), s(1, 5), s(2, -1), s(2, 5)], [10, 40, 40, 20, 10, 30]); assert.throws(() => s(3, 0), /wrap mode/);
+  const s = (mode, x) => S.sample(1n << 38n | BigInt(mode) << 29n, x, 0)[0]; assert.deepEqual([s(0, -1), s(0, 5), s(1, -1), s(1, 5), s(2, -1), s(2, 5)], [10, 40, 40, 20, 10, 30]); assert.throws(() => s(4, 0), /wrap mode/);
+  assert.deepEqual([s(3, -1), s(3, 0), s(3, 3), s(3, 4)], [0, 10, 40, 0], '3: border'); assert.equal(S.sample(1n << 38n | 3n << 29n | 2n << 55n, 9, 0)[0], 1, 'white border');
+  const o = [0, 0, 0, 0]; S.sampler(1n << 38n | 3n << 29n | 1n << 23n)(0, 0.5, o); assert.equal(o[0], 5, 'half border, half first texel'); S.swz = [0, 5, 5, 4]; assert.deepEqual(S.border(0n), [0, 0, 0, 1], 'no alpha channel: opaque');
+});
+ok('images of the first boot at 2.49e11: RG16F, R16 unorm, a 98x12 tiled one, integers through a sampler (r162)', () => {
+  const A = at(0x24472n, 0x150009000n, 0n, 'pbe'); assert.deepEqual([A.key, A.w, A.h, A.fmt.bpp], ['11:4', 1, 1, 4]); A.addr = 0xa0000n; A.write(0, 0, [1, -2, 7, 7]); assert.deepEqual([...ram.subarray(0xa0000, 0xa0005)], [0x00, 0x3c, 0x00, 0xc0, 0]);
+  const B = at(0x132n, 0x150007000n, 0n, 'pbe'); assert.equal(B.key, '4:0'); B.addr = 0xa0100n; B.write(0, 0, [1, 0, 0, 0]); assert.deepEqual([...ram.subarray(0xa0100, 0xa0103)], [255, 255, 0]); assert.equal(B.read(0, 0)[0], 1);
+  const C = at(0x16030804132n, 0x15005e000n, 0n, 'pbe'); assert.deepEqual([C.key, C.w, C.h, C.tw, C.th], ['4:4', 98, 12, 128, 16]); const seen = new Set(); for (let y = 0; y < 12; y++) for (let x = 0; x < 98; x++) seen.add(C.offset(x, y)); assert.equal(seen.size, 98 * 12); assert.ok(Math.max(...seen) < 128 * 16 * 2);
+  const D = at(0x2702n | 0xe4n << 15n, 0n, 0n, 'pbe'); Object.assign(D, { w: 2, h: 1, stride: 32, layout: 0, addr: 0xa0200n }); D.writeUint(1, 0, [5, 6, 7, 0xffffffff]); assert.deepEqual(D.sampleUint(0n, 0.9, 0.5), [5, 6, 7, 0xffffffff]); assert.throws(() => D.sampleUint(1n << 23n, 0, 0), /filtered/);
 });
 ok('scratch: u8norm x4 stored, read back as one i32, separate per lane', () => {   // two instructions of the kind the kernel uses, then the G12 stop word
   const code = Uint8Array.from('4512001500c0f000' .match(/../g).concat('0549001500c01200'.match(/../g), ['08', '01']), h => parseInt(h, 16)), g = new SimdGroup({ code, mem, lanesActive: 3 });
