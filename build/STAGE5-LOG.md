@@ -2415,3 +2415,16 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - How to find such a thing: read pv_head_table for the page (x21 + 1480 at the panic), follow the entry to the PTE that maps it, then look at the whole range that table maps.
 - The page loads translator-pack-iphone11.json in place of the pack inside boot.js, and that file was old: no r146 maxvnodes and no r147 clock rate (tickDiv 16, now 64), so boots on the site
   ran with a guest clock 4 times too fast for the instruction rate. build_site.mjs now writes both JSON files from boot.js.
+
+## r157 (2026-12-22): the first boot's migration ends, SpringBoard starts, and the GPU runs compute jobs
+
+- A scouting boot (old device tree) finished the data migration at about 4.4e11 instructions. SpringBoard then runs `applicationDidFinishLaunching` and sets the default wallpaper, a HEIC image. With
+  the old tree it crashed there on the missing platform-name (r155 has it); one instruction was patched in the scout only, to see what follows. Pictures come from boots without that patch.
+- "TA job: no GPU context" at 4.516e11, then a GPU firmware data abort: a job was refused because the first page of its shader heap was not mapped. iOS frees such pages. The record names the context; a valid entry is now
+  enough. The firmware abort was a consequence.
+- Compute jobs (build/agx_cs.js, new). The wallpaper's tiles are decoded on the CPU and converted from YCbCr to BGRA by a compute kernel, the first compute job of the whole boot. Pipe rings 2, 5, 8, 11; record type 3;
+  the control stream is Mesa's CDM without a change. Start = +0x10180, slot = +0x100f0, done = status bit 17 (+0x10ac8): found by comparing the registers before and after, and by posting bit 11 and bit 17 on copies.
+- Surfaces: two-plane 4:2:0 textures, RGBA32 and R32 uint images, R16F; bit 5 of a descriptor is a flag, only bit 4 says tiled; image writes; per-thread scratch memory.
+- Wrap modes were read backwards: 0 is clamp to edge, 1 repeat. It showed as a wrong line on two edges of each converted tile, and launch images made before r157 may have it too.
+- Checked: the 128x256-thread kernel writes 65,536 texels (a 512x512 tile), the scaling kernel 91,876 (206x446), and the result is the iOS 14 wallpaper. Test: tools/agx_cs_test.cjs.
+- Not modelled, and reported as failed when met: threadgroup memory, indirect launches, tiled uncompressed images over 32x32, integer textures as input. Where the hardware puts chroma samples is not known.

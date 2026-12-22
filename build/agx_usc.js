@@ -30,12 +30,14 @@ function fToHalf(f) {
 function minifloat(imm) { const s = imm & 0x80 ? -1 : 1, e = (imm & 0x70) >> 4, m = imm & 15; return e ? s * (m | 16) * 2 ** (e - 7) : s * m * 2 ** -6; }
 const fround = Math.fround;
 
+const SCRATCH = 4096;                            // bytes of scratch memory per thread that this model keeps
 const REGPOOL = [];                              // register files of finished groups, reused (release())
 const DECODED = new WeakMap();                   // code buffer -> pc -> decoded instruction (programs are immutable while a job runs)
 const jit = makeJit({ HALF, fToHalf, minifloat });
 class SimdGroup {
   // mem: { read(addr: bigint, n) -> BigInt little-endian, write(addr, n, value: bigint) }
-  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, groupHooks, lanesActive = 0xffffffff }) {
+  constructor({ code, pc = 0, mem, uniforms, sr = () => 0, tile, block, varyings, vary, sample, imageWrite, groupHooks, lanesActive = 0xffffffff }) {
+    this.imageWrite = imageWrite; this.scratch = null;
     this.sample = sample; this.code = code; this.pc = pc; this.mem = mem; this.sr = sr; this.tile = tile; this.block = block; this.varyings = varyings; this.vary = vary;
     // groupHooks (optional): { iter, sample, tile } taking (G, I), which do an I/O instruction for all active lanes at once.
     this.hooks = groupHooks;
@@ -217,6 +219,19 @@ class SimdGroup {
         if (!esz) throw new AgxUnimplemented(n + ' format ' + fmt);
         const reg = I.name === 'load' ? D : S[0], base = S[I.name === 'load' ? 0 : 1], idx = S[I.name === 'load' ? 1 : 2];
         const rsz = fmt === 'i32' ? 2 : 1;                                   // register halves per component
+        // Address bits 27..28 = 2 (r157): the thread's own scratch memory at the index, no base register (1 = uniform base, 0 = register base). Seen in VideoToolbox's
+        // kernel, whose threads all store at the same few offsets and read them back as other types (four u8norm in, one i32 out).
+        if (((this.code[this.pc + 3] >> 3) & 3) === 2) {
+          const M8 = this.scratch || (this.scratch = new Uint8Array(LANES * SCRATCH)), sh = Number(shiftOf());
+          this.forLanes(l => {
+            const F = this.regs[l], at = Number(BigInt.asIntN(32, this.read(l, idx, 32))) * esz * 2 ** sh;
+            for (let k = 0; k < comps.length; k++) {
+              const o = at + comps[k] * esz, q = l * SCRATCH + o, r = reg.value + k * rsz; if (o < 0 || o + esz > SCRATCH) throw new AgxUnimplemented('scratch offset ' + o);
+              if (n === 'store') { let v = rsz === 2 ? (F[r] | F[r + 1] << 16) >>> 0 : F[r]; if (fmt === 'u8norm') { const f = halfToF(v); v = f > 0 ? Math.round(Math.min(1, f) * 255) : 0; } for (let b = 0; b < esz; b++) M8[q + b] = v >>> (8 * b); }
+              else { let v = 0; for (let b = esz - 1; b >= 0; b--) v = (v << 8 | M8[q + b]) >>> 0; if (fmt === 'u8norm') v = fToHalf(v / 255); F[r] = v; if (rsz === 2) F[r + 1] = v >>> 16; }
+            }
+          }); return;
+        }
         this.forLanes(l => {
           const b = base.kind === 'uniform' || base.kind === 'reg' ? this.getHalves(l, base, 4) : BigInt(base.value || 0);
           const addr0 = b + ((BigInt.asIntN(32, this.read(l, idx, 32)) * BigInt(esz)) << shiftOf());
@@ -243,6 +258,9 @@ class SimdGroup {
         if (!this.tile) throw new AgxUnimplemented(n + ' without tile buffer');
         if (this.hooks && this.hooks.tile) { this.hooks.tile(this, I); return; }
         this.forLanes(l => this.tile(this, l, I)); return;
+      case 'imgw':                                       // image write (compute, r157): the caller's hook stores one texel per lane
+        if (!this.imageWrite) throw new AgxUnimplemented(n + ' without images');
+        this.forLanes(l => this.imageWrite(this, l, I)); return;
       case 'imgwblk': {                                   // block image store (end-of-tile): the whole tile block at once,
         if (!this.block) throw new AgxUnimplemented(n + ' without block store');   // so it is done once per group, for the
         for (let l = 0; l < LANES; l++) if (this.active(l)) { this.block(this, l, I); return; }   // first active lane

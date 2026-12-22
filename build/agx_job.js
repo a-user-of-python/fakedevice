@@ -82,6 +82,43 @@ function setupTriangle(t) {
   return { a, b, c, persp, lin, covers, x0: Math.min(a.x, b.x, c.x), x1: Math.max(a.x, b.x, c.x), y0: Math.min(a.y, b.y, c.y), y1: Math.max(a.y, b.y, c.y) };
 }
 
+// texture sampling (smpf/smpi): texture and sampler state from the pipeline's texture (0x17) and sampler (0x13) words
+function samplerFor(mem, p) {
+  const tex = [], smp = [];
+  for (const t of p.textures) for (let k = 0; k < t.count; k++) tex[t.start + k] = t.addr + BigInt(24 * k);
+  for (const t of p.samplers) for (let k = 0; k < t.count; k++) smp[t.start + k] = u64(mem, t.addr + BigInt(8 * k));
+  const cache = new Map();
+  const surf = i => { if (!cache.has(i)) { if (tex[i] === undefined) throw new Error('texture ' + i + ' not bound'); cache.set(i, new G12Surface(mem, tex[i], 'tex')); } return cache.get(i); };
+  const lane = (G, l, I) => {
+    const [, ts, ss, coord, lod] = I.srcs, D = I.dests[0];
+    if (I.mods.dim !== '2d') throw new Error('texture dim ' + I.mods.dim + ' not modelled');
+    if (ts.kind !== 'ts' || ss.kind !== 'ss') throw new Error('texture/sampler from registers not modelled');
+    const S = surf(ts.value), sw = smp[ss.value] === undefined ? 0n : smp[ss.value];
+    let u, v;
+    if (I.name === 'smpi') { u = Number(G.read(l, { ...coord, size32: 0 }, 16)); v = Number(G.read(l, { ...coord, value: coord.value + 1, size32: 0 }, 16)); }
+    else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
+    const c = I.name === 'smpi' ? S.read(Math.max(0, Math.min(S.w - 1, u)), Math.max(0, Math.min(S.h - 1, v))) : S.sample(sw, u, v);
+    const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
+    let k = 0; for (const ch of mask) { const val = c['xyzw'.indexOf(ch)]; G.writeF(l, { kind: 'reg', value: D.value + k * (d32 ? 2 : 1), size32: d32 }, val); k++; }
+  };
+// all active lanes at once (32-bit or half register coordinates); anything else goes through the per-lane version above
+  const fast = new Map(), out = new Float64Array(4);
+  const group = (G, I) => {
+    const [, ts, ss, coord] = I.srcs, D = I.dests[0];
+    if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg') { G.forLanes(l => lane(G, l, I)); return; }
+    const key = ts.value * 256 + ss.value; let f = fast.get(key);
+    if (!f) { f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
+    const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32, F = G.file, em = G.execMask, c = coord.value, c32 = coord.size32;
+    const chans = I.chans || (I.chans = Array.from(mask, ch => 'xyzw'.indexOf(ch)));
+    for (let l = 0, b = 0; l < 32; l++, b += 256) {
+      if ((em >>> l & 1) === 0) continue;
+      if (c32) f(bitsToF((F[b + c] | F[b + c + 1] << 16) >>> 0), bitsToF((F[b + c + 2] | F[b + c + 3] << 16) >>> 0), out); else f(halfToF(F[b + c]), halfToF(F[b + c + 1]), out);
+      for (let k = 0; k < chans.length; k++) { const v = out[chans[k]]; if (d32) { const w = fToBits(v), o = b + D.value + 2 * k; F[o] = w; F[o + 1] = w >>> 16; } else F[b + D.value + k] = fToHalf(v); }
+    }
+  };
+  return { lane, group };
+}
+
 // prims: triangles from build/agx_ta.js runVertexJob (same tiler buffer); each is shaded with its own fragment pipeline
 // after the background program and before the end-of-tile program, in submission order, per tile (as a tile-based GPU).
 function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', tileSize, log = () => {}, prims = [] }) {
@@ -104,47 +141,11 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   const surfaces = eot.textures.flatMap(t => Array.from({ length: t.count }, (_, k) => { try { return new G12Surface(mem, t.addr + BigInt(24 * k), 'pbe'); } catch (e) { log('render target: ' + e.message); return null; } }));
   for (const t of textures) log(`render target texture: ${t.width}x${t.height} at 0x${t.addr.toString(16)} (descriptor 0x${t.va.toString(16)}, low bits 0x${t.low.toString(16)}, second address 0x${t.meta.toString(16)})`);
 
-  // texture sampling (smpf/smpi): texture and sampler state from the pipeline's texture (0x17) and sampler (0x13) words
-  const samplerFor = p => {
-    const tex = [], smp = [];
-    for (const t of p.textures) for (let k = 0; k < t.count; k++) tex[t.start + k] = t.addr + BigInt(24 * k);
-    for (const t of p.samplers) for (let k = 0; k < t.count; k++) smp[t.start + k] = u64(mem, t.addr + BigInt(8 * k));
-    const cache = new Map();
-    const surf = i => { if (!cache.has(i)) { if (tex[i] === undefined) throw new Error('texture ' + i + ' not bound'); cache.set(i, new G12Surface(mem, tex[i], 'tex')); } return cache.get(i); };
-    const lane = (G, l, I) => {
-      const [, ts, ss, coord, lod] = I.srcs, D = I.dests[0];
-      if (I.mods.dim !== '2d') throw new Error('texture dim ' + I.mods.dim + ' not modelled');
-      if (ts.kind !== 'ts' || ss.kind !== 'ss') throw new Error('texture/sampler from registers not modelled');
-      const S = surf(ts.value), sw = smp[ss.value] === undefined ? 0n : smp[ss.value];
-      let u, v;
-      if (I.name === 'smpi') { u = Number(G.read(l, { ...coord, size32: 0 }, 16)); v = Number(G.read(l, { ...coord, value: coord.value + 1, size32: 0 }, 16)); }
-      else { const c32 = coord.size32; const rd = k => c32 ? bitsToF(Number(G.read(l, { kind: coord.kind, value: coord.value + 2 * k, size32: 1 }, 32))) : halfToF(Number(G.read(l, { kind: coord.kind, value: coord.value + k, size32: 0 }, 16))); u = rd(0); v = rd(1); }
-      const c = I.name === 'smpi' ? S.read(Math.max(0, Math.min(S.w - 1, u)), Math.max(0, Math.min(S.h - 1, v))) : S.sample(sw, u, v);
-      const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32;
-      let k = 0; for (const ch of mask) { const val = c['xyzw'.indexOf(ch)]; G.writeF(l, { kind: 'reg', value: D.value + k * (d32 ? 2 : 1), size32: d32 }, val); k++; }
-    };
-  // all active lanes at once (32-bit or half register coordinates); anything else goes through the per-lane version above
-    const fast = new Map(), out = new Float64Array(4);
-    const group = (G, I) => {
-      const [, ts, ss, coord] = I.srcs, D = I.dests[0];
-      if (I.name !== 'smpf' || I.mods.dim !== '2d' || ts.kind !== 'ts' || ss.kind !== 'ss' || coord.kind !== 'reg' || D.kind !== 'reg') { G.forLanes(l => lane(G, l, I)); return; }
-      const key = ts.value * 256 + ss.value; let f = fast.get(key);
-      if (!f) { f = surf(ts.value).sampler(smp[ss.value] === undefined ? 0n : smp[ss.value]); fast.set(key, f); }
-      const mask = I.mods.mask && I.mods.mask !== 'none' ? I.mods.mask : 'xyzw', d32 = !!D.size32, F = G.file, em = G.execMask, c = coord.value, c32 = coord.size32;
-      const chans = I.chans || (I.chans = Array.from(mask, ch => 'xyzw'.indexOf(ch)));
-      for (let l = 0, b = 0; l < 32; l++, b += 256) {
-        if ((em >>> l & 1) === 0) continue;
-        if (c32) f(bitsToF((F[b + c] | F[b + c + 1] << 16) >>> 0), bitsToF((F[b + c + 2] | F[b + c + 3] << 16) >>> 0), out); else f(halfToF(F[b + c]), halfToF(F[b + c + 1]), out);
-        for (let k = 0; k < chans.length; k++) { const v = out[chans[k]]; if (d32) { const w = fToBits(v), o = b + D.value + 2 * k; F[o] = w; F[o + 1] = w >>> 16; } else F[b + D.value + k] = fToHalf(v); }
-      }
-    };
-    return { lane, group };
-  };
-  const bgSample = samplerFor(bg);
+  const bgSample = samplerFor(mem, bg);
   const tris = prims.map(t => {
     const st = setupTriangle(t), fp = t.frag, uni = new Uint16Array(512); loadUniforms(mem, fp, uni);
     if (fp.preshader) { const g = new SimdGroup({ code: code(fp.preshader), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
-    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni, sample: samplerFor(fp) };
+    return { ...st, code: mem.bytes(usc + BigInt(fp.shader), 0x1000), uni, sample: samplerFor(mem, fp) };
   });
   stats.fragGroups = 0; stats.fragPixels = 0;
   const TB = 128;                                           // tile buffer bytes per pixel (st_tile offsets are in bytes)
@@ -252,4 +253,4 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
   return { width, height, tile: T, bg, eot, textures, surfaces, stats };
 }
 
-module.exports = { runFragmentJob, parsePipeline, parseTexture, morton };
+module.exports = { runFragmentJob, parsePipeline, loadUniforms, samplerFor, parseTexture, morton };
