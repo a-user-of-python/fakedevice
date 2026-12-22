@@ -82,7 +82,8 @@ wp(pipes + 0xc0n, (0x28251n << 32n) | 0x1fn, 8); wp(pipes + 0xc8n, 0x01080000n, 
 // VDM stream and PPP blocks
 const vdm = gpuPage(0x15000b8000n), ppp = gpuPage(0x1500098000n), f2w = f => { const b = Buffer.alloc(4); b.writeFloatLE(f); return BigInt(b.readUInt32LE()); };
 [0x00800000n, 0x00020002n, 0x500c4n, 0x282c0n, 0n].forEach((w, i) => wp(ppp + BigInt(4 * i), w, 4));
-[0x00000c00n, 0x80000000n, 0n, 0n, f2w(32), f2w(32), f2w(32), f2w(-32), 0n, f2w(1)].forEach((w, i) => wp(ppp + 0x20n + BigInt(4 * i), w, 4));
+const CLIP = process.env.CLIP === '1';                                 // region clip: the whole picture, or only its first 32 px tile
+[0x00000c00n, CLIP ? 0x80000000n : 0x80000001n, CLIP ? 0n : 1n, 0n, f2w(32), f2w(32), f2w(32), f2w(-32), 0n, f2w(1)].forEach((w, i) => wp(ppp + 0x20n + BigInt(4 * i), w, 4));
 [0x4000000en, 2n, 0x40004n, 0x8008n, 0n, 0x00000515n, 0x00098000n, 0x00000a15n, 0x00098020n, 0x90000015n, 0x000b8100n, 0xc0000000n].forEach((w, i) => wp(vdm + BigInt(4 * i), w, 4));
 // the draw sits in a second buffer: stream link with the return bit, draw, barrier with Returns, then the first stream terminates
 [0x61c00600n, 3n, 1n, 0n, 0x28000000n].forEach((w, i) => wp(vdm + 0x100n + BigInt(4 * i), w, 4));
@@ -112,6 +113,10 @@ check('one fragment job drawn with the triangle', st.drawn === 1 && st.failed ==
 const at = (x, y) => { let o = 0; for (let i = 0; i < 6; i++) o |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1); const v = rp(rt + BigInt(o * 4), 4); return [Number((v >> 16n) & 0xffn), Number((v >> 8n) & 0xffn), Number(v & 0xffn), Number(v >> 24n)]; };
 const clearPx = [64, 128, 191, 255], same = (a, b, tol = 0) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
 let inside = 0; for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) if (!same(at(x, y), clearPx)) inside++;
+if (CLIP) {
+  let out = 0; for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) if ((x > 31 || y > 31) && !same(at(x, y), clearPx)) out++;
+  check('region clip: drawn in the first tile only', inside === 64 && out === 0, `${inside} pixels, ${out} outside`); process.exit(fails ? 1 : 0);
+}
 check('512 pixels covered (base 32, height 32)', inside === 512, String(inside));
 check('corner pixel near the red vertex is mostly red', (p => p[0] > 200 && p[1] < 40 && p[2] < 40)(at(16, 47)), JSON.stringify(at(16, 47)));
 check('corner pixel near the green vertex is mostly green', (p => p[1] > 200 && p[0] < 40 && p[2] < 40)(at(47, 47)), JSON.stringify(at(47, 47)));
@@ -120,4 +125,5 @@ const cen = at(32, 37), want = [0.333, 0.333, 0.333].map(f => f * 255);
 check('pixel near the centroid is about a third of each', cen.slice(0, 3).every((v, i) => Math.abs(v - want[i]) < 30), JSON.stringify(cen));
 check('outside the triangle stays the clear colour', same(at(2, 2), clearPx) && same(at(60, 60), clearPx) && same(at(10, 30), clearPx));
 m.run(1); check('nothing runs twice', st.taJobs === 1 && st.jobs === 1);
+{ const c = require('child_process').spawnSync(process.execPath, [__filename], { env: { ...process.env, CLIP: '1' } }); console.log(String(c.stdout).split('\n').filter(l => /region clip/.test(l)).join('')); if (c.status !== 0) fails++; }
 console.log(fails ? fails + ' failed' : 'all passed'); process.exit(fails ? 1 : 0);

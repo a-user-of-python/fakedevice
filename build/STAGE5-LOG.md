@@ -2524,3 +2524,5 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Why it stayed hidden: tools/isa_diff/compare.cjs did not compare the condition flags. It does now, and all FCCMP forms match QEMU. Left over: FMAXNM / FMINNM with a signaling NaN, and the sign of one NaN result in FMLS.
 - `mrs` / `msr nzcv` were missing in both cores (read 0). Test for both: tools/fccmp_test.cjs.
 - A boot that ran on an older core keeps what it computed with it (cached pictures, layouts), so the boot that counts starts again from power-on.
+- The tiler's region clip (state words 0x0c00: tiles 0..n, enable bit 31) was read but not applied. CoreAnimation redraws only the changed part of the screen and leaves the clipping to the GPU, so the wallpaper
+  spilled past the changed area on the "Hello" screen. Test in tools/agx_ta_test.cjs.

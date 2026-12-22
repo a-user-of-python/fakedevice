@@ -75,6 +75,12 @@ function loadUniforms(mem, p, uni) {
 // iter with a W coefficient (srcs[1]) divides by the interpolated 1/w, without it reads the screen-linear plane.
 const edgeF = (a, b, x, y) => (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
 const topLeft = (a, b) => (a.y === b.y && b.x < a.x) || b.y > a.y;
+/** The tiler's region clip (Mesa agx: Region clip) in pixels: 32 px tiles, max x - 1 in bits 0..8, min x in bits 16..24, enable in bit 31; y in the second word. */
+function regionClip(state) {
+  const c = state && state.viewport && state.viewport.clip;
+  if (!c || !(c[0] >>> 31)) return { cx0: 0, cy0: 0, cx1: Infinity, cy1: Infinity };
+  return { cx0: (c[0] >>> 16 & 511) * 32, cy0: (c[1] >>> 16 & 511) * 32, cx1: ((c[0] & 511) + 1) * 32, cy1: ((c[1] & 511) + 1) * 32 };
+}
 function setupTriangle(t) {
   let [a, b, c] = t.v; if (edgeF(a, b, c.x, c.y) < 0) [b, c] = [c, b];          // both windings drawn (cull mode not decoded)
   const det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
@@ -295,7 +301,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     const st = setupTriangle(t), fp = t.frag, uni = new Uint16Array(512); loadUniforms(mem, fp, uni);
     if (fp.preshader) { const g = new SimdGroup({ code: code(fp.preshader), mem, uniforms: uni, lanesActive: 1 }); g.run(1e5); stats.preshader++; }
     const prog = progOf(fp.shader), sample = samplerFor(mem, fp);
-    return { ...st, code: prog.code, codeKey: prog.key, uni, sample, quad: prog.quads || sample.tex.some((_, i) => sample.surf(i).levels > 1) };
+    return { ...st, ...regionClip(t.state), code: prog.code, codeKey: prog.key, uni, sample, quad: prog.quads || sample.tex.some((_, i) => sample.surf(i).levels > 1) };
   });
   let jobKey = '';
   if (reuse) {
@@ -361,7 +367,7 @@ function runFragmentJob({ mem, record, rtFormat = 'bgra8', layout = 'twiddled', 
     }
   };
   for (let ty = 0; ty * T < height; ty++) for (let tx = 0; tx * T < width; tx++) {
-    const binned = tris.filter(t => !(t.x1 < tx * T || t.x0 > (tx + 1) * T || t.y1 < ty * T || t.y0 > (ty + 1) * T));   // in order
+    const binned = tris.filter(t => !(t.x1 < tx * T || t.x0 > (tx + 1) * T || t.y1 < ty * T || t.y0 > (ty + 1) * T) && tx * T >= t.cx0 && tx * T < t.cx1 && ty * T >= t.cy0 && ty * T < t.cy1);   // in order; blocks are at most 32 px, so the clip never cuts one
     const whole = reuse && tx * T < target.w && ty * T < target.h, edge = whole && ((tx + 1) * T > target.w || (ty + 1) * T > target.h);   // an edge block keeps its old bytes past the edge
     const at = ty * 4096 + tx, tileVa = whole ? target.addr + BigInt(target.offset(tx * T, ty * T)) : 0n, tileBytes = whole ? T * T * target.fmt.bpp : 0;
     const tileKey = whole ? binned.reduce((s, t) => s + '|' + t.key, jobKey) + (loadsOwn || edge ? '<' + new Hash().bytes(mem.bytes(tileVa, tileBytes)).key : '') : '';
