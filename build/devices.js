@@ -225,6 +225,9 @@ function pmpApp(cfg, lg, m, replyDelay = 0) {
     lg.push(['a2i', msg.toString(16), Number(e)]);
     const type = (msg >> 52n) & 0xFn, sub = (msg >> 48n) & 0xFn;
     if (e === ep && type === 0n && sub === 1n) { writeTables(msg & 0xFFFFFFFFFFFFn); push(2n << 48n, ep); lg.push(['i2a', (2n << 48n).toString(16), Number(ep)]); }
+    // type 6 = sampling of the modem's power (AppleFermiumBTM, r164): sub 0 starts it (bit 32 and a period) or stops it (all zero), sub 1 confirms (IOP -> AP, 0x9093fbc), sub 2 carries
+    // a sample. Until it is confirmed the power manager (ApplePPM) keeps its lock, and CommCenter hangs in its first power budget request. No samples: the modem is silent.
+    if (e === ep && type === 6n && sub === 0n) { push(0x61n << 48n, e); lg.push(['i2a', (0x61n << 48n).toString(16), Number(e)]); }
     // type 2 = command (ApplePMP 0x9095ab4): bits 51:44 cmd, 43:40 slot, 39:32 id, 31:16 / 15:0 args.
     // The kernel accepts a reply whose cmd field is cmd+1 with slot and id echoed, low 16 bits non-zero
     // (status), and for cmd 10 bits 31:16 non-zero too (0x9095b70..0x9095be0). Args are echoed, status 1.

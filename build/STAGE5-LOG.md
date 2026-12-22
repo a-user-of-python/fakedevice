@@ -2480,3 +2480,10 @@ The boot ran at 32-55 MIPS, about 2.5 hours to 3e11 instructions. Two causes, bo
 - Kernels can use tile memory: st_tile with a position, then one `imgwblk` with a position and a size. That form has bits 67:68 = 2, where every end-of-tile program has 1 (changed in agx/AGX2.xml).
 - R32F and RG16 unorm images; tiled images without compression of any size, in Mesa's layout.
 - Tests: tools/agx_cs_test.cjs, tools/agx_jit_test.cjs.
+## r164 (2026-12-22): the power coprocessor confirms the modem's power sampling
+
+- With a modem driver present, ApplePPM starts to sample the modem's power (AppleFermiumBTM) through the PMP: message type 6, sub-type 0 on the application endpoint. Our PMP model did not answer, so ApplePPM slept with its
+  lock held from before 5e10 on, and a CommCenter thread hung in its first power budget request (CPMSModule). The model now confirms (type 6, sub-type 1). It never sends a sample (sub-type 2): the modem is silent.
+- Needs a boot from power-on: the command goes out once, early.
+- Scout boot, past the icons: SpringBoard reaches the end of applicationDidFinishLaunching at 4.92e11, goes into setup mode (SBSetupManager, SBDashBoardSetupViewController), and asks CommCenter for the SIM's language.
+  So the first screen of an erased phone will be the setup lock screen, not the home screen.
