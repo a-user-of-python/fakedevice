@@ -360,7 +360,7 @@ impl Machine {
             k if k == k5(3, 3, 0, 0, 1) => 0x8444_C004, // CTR_EL0
             k if k == k5(3, 0, 0, 4, 0) => 0x111111,    // ID_AA64PFR0_EL1
             k if k == k5(3, 0, 0, 6, 0) => 0x201120,    // ID_AA64ISAR0_EL1
-            k if k == k5(3, 3, 13, 0, 2) || k == k5(3, 3, 14, 0, 2) => self.ticks_now() as u64, // CNTPCT / CNTVCT
+            k if k == k5(3, 3, 14, 0, 1) || k == k5(3, 3, 14, 0, 2) => self.ticks_now() as u64, // CNTPCT / CNTVCT
             CNTV_TVAL => match self.cntv_deadline { None => self.sr(CNTV_TVAL), Some(d) => ((d - self.ticks_now()) as u64) & 0xFFFF_FFFF },
             CNTV_CVAL => self.cntv_deadline.map_or(0, |d| d as u64),
             CNTV_CTL => {
