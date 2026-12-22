@@ -780,8 +780,11 @@ function makeNvme(m, aic, base, size, irq, opts = {}) {
         if (sq) while (sq.tail !== Number(val)) { st.sqHead[id] = (sq.tail + 1) % sq.size; exec(id, sq.base + BigInt(sq.tail * 64)); sq.tail = (sq.tail + 1) % sq.size; }
       }
     },
-    snapshot() { return { regs: [...regs], st: JSON.parse(JSON.stringify(st, (k, v) => typeof v === 'bigint' ? 'B' + v : v)) }; },
-    restore(s) { regs.clear(); for (const [k, v] of Object.entries(opts.resets || {})) regs.set(Number(k), BigInt(v)); for (const [k, v] of s.regs) regs.set(k, v); if (s.st) { const r = JSON.parse(JSON.stringify(s.st), (k, v) => typeof v === 'string' && /^B\d+$/.test(v) ? BigInt(v.slice(1)) : v); for (const k of Object.keys(st)) st[k] = r[k] ?? st[k]; } },
+    snapshot() { return { regs: [...regs], st: JSON.parse(JSON.stringify(st, (k, v) => typeof v === 'bigint' ? 'B' + v : v)), disk: opts.media && opts.media.snapshot ? opts.media.snapshot() : null }; },
+    // The disk writes belong to the machine state (r146): without them the guest resumes over the original image and APFS finds
+    // blocks that are not what it wrote. ALLOW_NO_DISK=1 restores such an old snapshot for looking at only.
+    restore(s) { if (opts.media && opts.media.restore) { if (s.disk) opts.media.restore(s.disk); else if (!(typeof process !== "undefined" && process.env && process.env.ALLOW_NO_DISK)) throw new Error('restore: this snapshot has no disk writes (made before r146); running on from it corrupts the file system'); }
+      regs.clear(); for (const [k, v] of Object.entries(opts.resets || {})) regs.set(Number(k), BigInt(v)); for (const [k, v] of s.regs) regs.set(k, v); if (s.st) { const r = JSON.parse(JSON.stringify(s.st), (k, v) => typeof v === 'string' && /^B\d+$/.test(v) ? BigInt(v.slice(1)) : v); for (const k of Object.keys(st)) st[k] = r[k] ?? st[k]; } },
   };
   return dev;
 }
@@ -874,6 +877,9 @@ function makeAes(aic, base, size, irq, resets) {
 // ---------------- Disk image backing: read-only image + copy-on-write overlay ----------------
 // The image is never opened writable. Writes land in a sparse in-memory overlay keyed by block;
 // the overlay can be saved to / loaded from its own file (overlay persistence across boots).
+// Written blocks as two flat arrays (block numbers, data), the form machine snapshots store them in.
+function packBlocks(map, bs) { const k = new Float64Array(map.size), d = new Uint8Array(map.size * bs); let i = 0; for (const [n, b] of map) { k[i] = n; d.set(b, i++ * bs); } return { k, d }; }
+function unpackBlocks(p, bs, map) { map.clear(); p.k.forEach((n, i) => map.set(n, p.d.slice(i * bs, (i + 1) * bs))); }
 function makeCowDisk(path, lbaShift = 12) {
   const fs = require('fs');
   const fd = path && fs.existsSync(path) ? fs.openSync(path, 'r') : null;
@@ -899,8 +905,8 @@ function makeCowDisk(path, lbaShift = 12) {
     },
     saveOverlay(file) { const parts = []; for (const [k, v] of [...ov].sort((a, b) => a[0] - b[0])) { const h = Buffer.alloc(8); h.writeBigUInt64LE(BigInt(k)); parts.push(h, Buffer.from(v)); } fs.writeFileSync(file, Buffer.concat(parts)); },
     loadOverlay(file) { const b = fs.readFileSync(file); for (let o = 0; o + 8 + bs <= b.length; o += 8 + bs) ov.set(Number(b.readBigUInt64LE(o)), new Uint8Array(b.subarray(o + 8, o + 8 + bs))); },
-    snapshot() { return { ov: [...ov] }; },
-    restore(s) { ov.clear(); for (const [k, v] of s.ov) ov.set(k, v); },
+    snapshot() { return { ov: packBlocks(ov, bs) }; },
+    restore(s) { unpackBlocks(s.ov, bs, ov); },
   };
 }
 
@@ -940,6 +946,8 @@ function makeGptDisk(inner, gpt, lbaShift = 12) {
     if (inMeta) { vols[1][w ? 'writes' : 'reads']++; vols[1].lastAccessIc = ic; } };
   return Object.assign(Object.create(inner), {
     blocks, stats, volumes: vols, icNow: null,
+    snapshot() { return { ...inner.snapshot(), gpt: packBlocks(meta, bs) }; },
+    restore(s) { inner.restore(s); unpackBlocks(s.gpt, bs, meta); },
     read(lba, n) { touch(Number(lba), n, false, this); const out = new Uint8Array(n * bs); const f = Number(lba);
       for (let i = 0; i < n; i++) { const b = f + i; if (meta.has(b)) out.set(meta.get(b), i * bs);
         else if (b >= first && b < first + inner.blocks) { let j = 1; while (i + j < n && f + i + j < first + inner.blocks && !meta.has(f + i + j)) j++; out.set(inner.read(b - first, j), i * bs); i += j - 1; } }
@@ -1133,7 +1141,7 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
     const nsHex = ((pack.armIoMirror || []).find(n => n.name === nm.node) || { props: [] }).props.find(p => p.name === 'namespaces');
     const nsTable = [];
     if (nsHex) for (let i = 0; i + 24 <= nsHex.hex.length; i += 24) { const w3 = [0, 8, 16].map(o => parseInt(nsHex.hex.substr(i + o, 8).match(/../g).reverse().join(''), 16)); nsTable.push({ nsid: w3[0], type: w3[1], blocks: w3[2] }); }
-    out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: media.blocks || nm.blocks, read: media.read.bind(media), write: nm.cow ? media.write.bind(media) : null,
+    out.nvme = makeNvme(m, out.aic, r[w][0], r[w][1], nm.irq, Object.assign({}, nm, { blocks: media.blocks || nm.blocks, media, read: media.read.bind(media), write: nm.cow ? media.write.bind(media) : null,
       nsTable, nsTyped: (typeof process !== "undefined" && process.env && process.env.NS_TYPED) ? process.env.NS_TYPED.split(',').map(Number) : undefined, nsStore: nm.cow ? (disk.ov || new Map()) : null }));
     m.addDevice(out.nvme); claimed.add(nm.node + '#' + w);
   }
@@ -1221,5 +1229,5 @@ function attachDevices(m, pack, log = () => {}, opts = {}) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk };
+if (typeof module !== "undefined") module.exports = { attachDevices, makeDisplay, makeAIC, makeLogged, makeAscIop, makeNvme, makeCowDisk, makeGptDisk, packBlocks, unpackBlocks };
 if (typeof module !== 'undefined') module.exports.__p256 = { p256mul, P256, be32, fromBE };

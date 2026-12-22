@@ -2275,3 +2275,17 @@ the IPSW in a fresh container (Appendix A, ~10 min).
   keystore's lock state (AppleSEPKeyStore selector 7 -> sks cmd 4). The model called cmd 4 "poll events" and always answered 0.
 - The model's phone has no passcode, so the state is now 6 (no passcode | unlocked since boot). cmd 25 (selector 17) returns the device state dictionary (ss, sls = 3, ...) and
   cmd 35 (selector 31, "operation failed (sel: 31)") an empty configuration. MKB_INIT in a cold boot is unchanged by this.
+
+## r146 (2026-12-22): resumed boots lost the disk; the open-file limit was the kernel's fallback
+
+- Symptom: a boot resumed at 210e9 logged APFS checksum failures on the data volume from 250e9 (oid 0xc363, 0xc371;
+  paddr 0x1ea954, 0x1ea95d). Those blocks still held the original image's bytes: machine snapshots stored the NVMe
+  registers and queues but not the copy-on-write disk, so every write made before the save was gone after a resume.
+  Not an iOS, image or controller fault. The snapshot now carries the disk writes and the GPT blocks (NVMe `disk`);
+  snapshots without them are refused (`ALLOW_NO_DISK=1` restores one for looking only). Findings from boots resumed
+  after /private/var was mounted (including the c boot past 210e9) are suspect for this reason.
+  Test: `tools/disk_snapshot_test.cjs`; `tools/snaptest.cjs 3.6e9 3.7e9` MATCH.
+- `vnode: table is full, 1024 desired`: the kernel reads `kern.maxvnodes` from the device tree's /defaults
+  (0xfffffff007c3d8d4) and falls back to 1024. Apple's n104ap tree says 5700; carried, with `kern.maxkfsevents` 1024.
+  Other /defaults values of that tree still not carried: max_task_pmem 2098, entitled_max_task_pmem 2348, secluded_mem_mb
+  150, vm_compressor 0x20, io_throttle_*, thread_group_extra_bytes, cpx-encryption-mode, content-protect, data-journaling.

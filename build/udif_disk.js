@@ -73,6 +73,8 @@ async function makeUdifDisk(reader, base, decoders, opts = {}) {
     },
     write(lba, data) { stats.writes++; const f = Number(lba); for (let i = 0; i * bs < data.length; i++) ov.set(f + i, data.slice(i * bs, (i + 1) * bs)); },
     loadOverlay() {}, saveOverlay() {},
+    snapshot() { const k = new Float64Array(ov.size), d = new Uint8Array(ov.size * bs); let i = 0; for (const [n, b] of ov) { k[i] = n; d.set(b, i++ * bs); } return { ov: { k, d } }; },   // same form as makeCowDisk's
+    restore(s) { ov.clear(); s.ov.k.forEach((n, i) => ov.set(n, s.ov.d.slice(i * bs, (i + 1) * bs))); },
   };
 }
 if (typeof module !== "undefined") module.exports = { makeUdifDisk };
